@@ -7,7 +7,7 @@ use super::parts_new::{INBOX, Making, text_of};
 use super::*;
 
 /// The inbox without the lines that link `note`.
-fn without_line_of(text: &str, note: &Path) -> String {
+pub(super) fn without_line_of(text: &str, note: &Path) -> String {
     let name = note.file_name().unwrap().to_string_lossy().into_owned();
     text.lines()
         .filter(|l| !l.contains(&format!("/{name})")))
@@ -17,7 +17,7 @@ fn without_line_of(text: &str, note: &Path) -> String {
 
 /// A later run of parts, from another source in the same folder, that makes `m.new[i]` again
 /// with the same text and lists it with the same line. Gives its record's path.
-fn later_run_making(m: &Making, i: usize) -> PathBuf {
+pub(super) fn later_run_making(m: &Making, i: usize) -> PathBuf {
     let note = &m.new[i];
     let source = RewriteFile {
         path: m.source.path.with_file_name("b-dump.md"),
@@ -62,7 +62,7 @@ fn later_run_making(m: &Making, i: usize) -> PathBuf {
 
 /// The record at `path`, written again as if its run had started ten seconds earlier, so that a
 /// run started since is a later one.
-fn started_earlier(path: &Path, library: &Path) -> Record {
+pub(super) fn started_earlier(path: &Path, library: &Path) -> Record {
     let mut record = load(path, library).unwrap();
     record.started_secs -= 10;
     record.started = utc(record.started_secs);
@@ -114,7 +114,7 @@ fn undo_of_an_earlier_parts_run_leaves_a_note_a_later_parts_run_made_again() {
 
 /// The record at `path` moved to the name `name` in the runs folder and written again as
 /// started in the second `secs`. Gives its new path.
-fn renamed_to(path: &Path, library: &Path, name: &str, secs: u64) -> PathBuf {
+pub(super) fn renamed_to(path: &Path, library: &Path, name: &str, secs: u64) -> PathBuf {
     let to = path.with_file_name(name);
     std::fs::rename(path, &to).unwrap();
     let mut record = load(&to, library).unwrap();
@@ -128,7 +128,10 @@ fn renamed_to(path: &Path, library: &Path, name: &str, secs: u64) -> PathBuf {
 /// Finding 4's setting, with the later run in the earlier run's second: the owner took
 /// `rust.md` away, file and line, and another run made it again. Gives the earlier record's
 /// path and the later run's record path, named `later_name(stem)` in the same second.
-fn later_in_the_same_second(m: &Making, later_name: impl Fn(&str) -> String) -> (PathBuf, PathBuf) {
+pub(super) fn later_in_the_same_second(
+    m: &Making,
+    later_name: impl Fn(&str) -> String,
+) -> (PathBuf, PathBuf) {
     let earlier = m.complete();
     let rust = m.new[0].path.clone();
     std::fs::remove_file(&rust).unwrap();

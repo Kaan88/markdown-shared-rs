@@ -290,23 +290,51 @@ fn publish_with(
         done => return done,
     }
     match link(temp, path) {
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => Err(no_safe_way(path)),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => Err(no_safe_way(path, &e)),
         done => done,
     }
 }
 
 /// What [`create_new`] says when the file system has no way to add a file that refuses a
-/// taken name: nothing was written, and why, in words an application can show.
-fn no_safe_way(path: &Path) -> io::Error {
+/// taken name: nothing was written, and why, in words an application can show, with what the
+/// system said of the hard link (`link`) after them, so its own cause (a Linux `EPERM` has more
+/// than one) is not lost (review of toolkit #371, finding 10). The error inside is `link`'s,
+/// for an application that reads it ([`std::error::Error::source`]).
+fn no_safe_way(path: &Path, link: &io::Error) -> io::Error {
+    let said = link
+        .get_ref()
+        .map_or_else(|| link.to_string(), ToString::to_string);
     io::Error::new(
         io::ErrorKind::Unsupported,
-        format!(
-            "this drive cannot add a file without the risk of replacing one of the same name \
-             (it has no hard links and no rename that refuses a taken name), so nothing was \
-             written: {}",
-            path.display()
-        ),
+        NoSafeWay {
+            words: format!(
+                "this drive cannot add a file without the risk of replacing one of the same \
+                 name (it has no hard links and no rename that refuses a taken name), so \
+                 nothing was written: {} (the system said: {said})",
+                path.display()
+            ),
+            link: io::Error::new(link.kind(), said),
+        },
     )
+}
+
+/// The error of [`no_safe_way`]: its words, and the hard link's own error as its source.
+#[derive(Debug)]
+struct NoSafeWay {
+    words: String,
+    link: io::Error,
+}
+
+impl std::fmt::Display for NoSafeWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.words)
+    }
+}
+
+impl std::error::Error for NoSafeWay {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.link)
+    }
 }
 
 /// The first way of [`publish`]: the system's rename that refuses a taken name, with the
@@ -330,9 +358,27 @@ fn native_rename(temp: &Path, path: &Path) -> io::Result<()> {
 /// the system gave it.
 fn publish_by_link(temp: &Path, path: &Path) -> io::Result<()> {
     link_answer(std::fs::hard_link(temp, path))?;
-    // The file is under its name, whole; a temporary name left behind is only clutter.
-    let _ = std::fs::remove_file(temp);
+    // The file is under its name, whole; a temporary name left behind is only clutter, and the
+    // answer stays that the file is made: an error here would have the caller think it was not
+    // (review of toolkit #371, finding 11; ROADMAP has what saying so would need).
+    let _ = remove_temporary(temp);
     Ok(())
+}
+
+/// Removes the temporary name `temp` that [`publish_by_link`] leaves beside a made file. A test
+/// can make it fail ([`TEMPORARY_STAYS`]), as a scanner holding the file open does on Windows.
+fn remove_temporary(temp: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if TEMPORARY_STAYS.with(std::cell::Cell::get) {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    std::fs::remove_file(temp)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether [`remove_temporary`] fails in this test.
+    static TEMPORARY_STAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// What a hard link's answer means for [`publish_by_link`]: a refusal that says the file
@@ -781,6 +827,66 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::Unsupported, "{err}");
         assert!(err.to_string().contains("nothing was written"), "{err}");
         assert!(names(&dir).is_empty(), "{:?}", names(&dir));
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review of toolkit #371, findings 11 and 13: the hard link made the file and its
+    /// temporary name could not be removed after. The file is made, whole, and that is the
+    /// answer; the temporary name stays beside it with the same bytes, the one thing left. A
+    /// later `create_new` of that name takes another temporary and leaves the old one alone.
+    #[test]
+    fn a_temporary_name_that_cannot_be_removed_after_the_link_stays_and_the_file_is_made() {
+        let dir = scratch("link-cleanup");
+        let path = dir.join("note.md");
+        TEMPORARY_STAYS.with(|s| s.set(true));
+        let (made, asked) = create_new_with(&path, answer(io::ErrorKind::Unsupported), None);
+        TEMPORARY_STAYS.with(|s| s.set(false));
+        assert!(asked);
+        made.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"ours");
+        let left = names(&dir);
+        assert_eq!(left.len(), 2, "{left:?}");
+        let part = left.iter().find(|n| n.as_str() != "note.md").unwrap();
+        assert!(
+            part.starts_with("note.md") && part.ends_with(".part"),
+            "{left:?}"
+        );
+        assert_eq!(std::fs::read(dir.join(part)).unwrap(), b"ours");
+        // The name made free again is made again; the old temporary is not touched.
+        std::fs::remove_file(&path).unwrap();
+        create_new(&path, b"again").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"again");
+        assert_eq!(std::fs::read(dir.join(part)).unwrap(), b"ours");
+        assert_eq!(names(&dir).len(), 2, "{:?}", names(&dir));
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review of toolkit #371, finding 10: the hard link's own refusal, which said the drive has
+    /// none (a Linux `EPERM`, which can mean more), is kept in the answer's words and as its
+    /// source, not lost behind "no safe way".
+    #[test]
+    fn no_safe_way_keeps_what_the_system_said_of_the_link() {
+        let dir = scratch("no-way-cause");
+        let path = dir.join("note.md");
+        let cause = io::Error::new(
+            io::ErrorKind::Unsupported,
+            io::Error::other("Operation not permitted (os error 1)"),
+        );
+        let (made, _) =
+            create_new_with(&path, answer(io::ErrorKind::Unsupported), Some(Err(cause)));
+        let err = made.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported, "{err}");
+        assert!(err.to_string().contains("nothing was written"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("Operation not permitted (os error 1)"),
+            "{err}"
+        );
+        let source = std::error::Error::source(err.get_ref().unwrap()).map(ToString::to_string);
+        assert_eq!(
+            source.as_deref(),
+            Some("Operation not permitted (os error 1)")
+        );
         _ = std::fs::remove_dir_all(&dir);
     }
 

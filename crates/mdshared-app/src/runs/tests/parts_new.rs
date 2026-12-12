@@ -389,6 +389,13 @@ fn no_made_note_goes_while_the_source_cannot_go_back() {
     assert_eq!(text_of(&m.source.path), m.source.before);
 }
 
+/// The first note made, marked and listed, the second written and the run dead before it was
+/// marked: undo leaves the second alone. The first note's line was added by the application
+/// itself and the run died before its outcome, so the record cannot show that line is the
+/// run's (review of toolkit #371, finding 4): the line stays, and the note it lists with it.
+/// Before that review undo took that line and note; with the lines added through
+/// `link_made_notes`, it still does
+/// (`a_run_that_died_after_its_own_add_takes_the_line_it_added`).
 #[test]
 fn a_run_that_died_before_marking_its_note_leaves_that_note_alone() {
     let m = Making::new();
@@ -398,7 +405,9 @@ fn a_run_that_died_before_marking_its_note_leaves_that_note_alone() {
     std::fs::write(&m.new[1].path, &m.new[1].text).unwrap();
     let report = m.undo(&path);
     assert!(report.refusal.is_none());
-    assert_eq!(report.removed_notes, [m.new[0].path.clone()]);
+    assert!(report.removed_notes.is_empty(), "{report:?}");
+    assert_eq!(report.held_back, [m.new[0].path.clone()], "{report:?}");
+    assert_eq!(text_of(&m.new[0].path), m.new[0].text);
     assert_eq!(text_of(&m.new[1].path), m.new[1].text);
     assert_eq!(text_of(&m.source.path), m.source.before);
 }

@@ -36,7 +36,7 @@ pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
     let wide = |path: &Path| -> io::Result<Vec<u16>> {
-        let mut units: Vec<u16> = verbatim(path).as_os_str().encode_wide().collect();
+        let mut units: Vec<u16> = verbatim(path)?.as_os_str().encode_wide().collect();
         if units.contains(&0) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -117,9 +117,11 @@ fn answer(error: io::Error) -> io::Result<()> {
 /// reading), and only then given the `\\?\` form (`\\?\UNC\` for a share), which lifts the
 /// old limit of 260 characters and is read as it is written. The UTF-16 units are kept as they
 /// are, a name that is not valid Unicode included. A path already in that form, or a device
-/// path (`\\.\`), goes as it was.
+/// path (`\\.\`), goes as it was. A path the system cannot make whole (empty, say) is the
+/// system's error: it is not given as it was, which would leave the system to read it some
+/// other way (review of toolkit #371, finding 10).
 #[cfg(windows)]
-fn verbatim(path: &Path) -> std::path::PathBuf {
+fn verbatim(path: &Path) -> io::Result<std::path::PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     /// The standard library's threshold: a folder's path must leave room for an 8.3 name.
@@ -130,14 +132,12 @@ fn verbatim(path: &Path) -> std::path::PathBuf {
     };
     let given: Vec<u16> = path.as_os_str().encode_wide().collect();
     if starts(&given, r"\\?\") || starts(&given, r"\\.\") {
-        return path.to_path_buf();
+        return Ok(path.to_path_buf());
     }
-    let Ok(whole) = std::path::absolute(path) else {
-        return path.to_path_buf();
-    };
+    let whole = std::path::absolute(path)?;
     let whole: Vec<u16> = whole.as_os_str().encode_wide().collect();
     if whole.len() < LONG {
-        return path.to_path_buf();
+        return Ok(path.to_path_buf());
     }
     let mut out: Vec<u16>;
     if starts(&whole, r"\\?\") || starts(&whole, r"\\.\") {
@@ -149,9 +149,9 @@ fn verbatim(path: &Path) -> std::path::PathBuf {
         out = r"\\?\".encode_utf16().collect();
         out.extend_from_slice(&whole);
     } else {
-        return path.to_path_buf();
+        return Ok(path.to_path_buf());
     }
-    std::path::PathBuf::from(OsString::from_wide(&out))
+    Ok(std::path::PathBuf::from(OsString::from_wide(&out)))
 }
 
 /// The C string of a path, or `InvalidInput` when it holds a NUL byte.
@@ -319,24 +319,24 @@ mod tests {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
         let long = "a".repeat(250);
         assert_eq!(
-            verbatim(Path::new(&format!(r"C:\x\{long}\b.md"))),
+            verbatim(Path::new(&format!(r"C:\x\{long}\b.md"))).unwrap(),
             std::path::PathBuf::from(format!(r"\\?\C:\x\{long}\b.md"))
         );
         assert_eq!(
-            verbatim(Path::new(&format!("C:/x/./y/../{long}/b.md"))),
+            verbatim(Path::new(&format!("C:/x/./y/../{long}/b.md"))).unwrap(),
             std::path::PathBuf::from(format!(r"\\?\C:\x\{long}\b.md"))
         );
         assert_eq!(
-            verbatim(Path::new(&format!(r"\\server\share\{long}\b.md"))),
+            verbatim(Path::new(&format!(r"\\server\share\{long}\b.md"))).unwrap(),
             std::path::PathBuf::from(format!(r"\\?\UNC\server\share\{long}\b.md"))
         );
         // The system drops a trailing dot of a name in a long path as in a short one.
         assert_eq!(
-            verbatim(Path::new(&format!(r"C:\x\{long}\b.md."))),
+            verbatim(Path::new(&format!(r"C:\x\{long}\b.md."))).unwrap(),
             std::path::PathBuf::from(format!(r"\\?\C:\x\{long}\b.md"))
         );
         // A long relative path is made whole against the current folder.
-        let relative = verbatim(Path::new(&format!(r"{long}\b.md")));
+        let relative = verbatim(Path::new(&format!(r"{long}\b.md"))).unwrap();
         assert!(
             relative.to_string_lossy().starts_with(r"\\?\"),
             "{relative:?}"
@@ -346,7 +346,7 @@ mod tests {
         units.push(0xD800);
         units.extend(format!(r"re\{long}\b.md").encode_utf16());
         let odd = std::path::PathBuf::from(std::ffi::OsString::from_wide(&units));
-        let wide: Vec<u16> = verbatim(&odd).as_os_str().encode_wide().collect();
+        let wide: Vec<u16> = verbatim(&odd).unwrap().as_os_str().encode_wide().collect();
         assert!(wide.contains(&0xD800), "{:?}", verbatim(&odd));
         // Short paths, and paths already in a verbatim or device form, go as they were.
         for kept in [
@@ -358,7 +358,19 @@ mod tests {
             r"\\?\C:\a\b.md",
             r"\\.\pipe\x",
         ] {
-            assert_eq!(verbatim(Path::new(kept)), std::path::PathBuf::from(kept));
+            assert_eq!(
+                verbatim(Path::new(kept)).unwrap(),
+                std::path::PathBuf::from(kept)
+            );
         }
+    }
+
+    /// Windows: a path the system cannot make whole is the system's error, not a path given as
+    /// it was (review of toolkit #371, finding 10).
+    #[cfg(windows)]
+    #[test]
+    fn a_path_the_system_cannot_make_whole_is_an_error() {
+        assert!(verbatim(Path::new("")).is_err());
+        assert!(rename(Path::new("a.part"), Path::new("")).is_err());
     }
 }

@@ -156,6 +156,55 @@ fn stamp(secs: u64, kind: Kind) -> String {
     format!("{stem}Z-{}", kind.as_str())
 }
 
+/// The most records of one second and kind: the highest number a record's name takes.
+const RECORD_NUMBERS: u32 = 99;
+
+/// A record's file name: `<stem>.json` for the first of its second and kind, `<stem>-<n>.json`
+/// after it ([`Record::create`]).
+fn record_name(stem: &str, n: u32) -> String {
+    if n <= 1 {
+        format!("{stem}.json")
+    } else {
+        format!("{stem}-{n}.json")
+    }
+}
+
+/// The number a file name in the runs folder holds as a record of `stem` (a second and a kind,
+/// [`stamp`]): 1 for `<stem>.json`, `n` for `<stem>-<n>.json`, letters of either case; `None`
+/// for any other name.
+fn number_of(name: &str, stem: &str) -> Option<u32> {
+    let body = name.get(..name.len().checked_sub(5)?)?;
+    if !name.get(body.len()..)?.eq_ignore_ascii_case(".json") {
+        return None;
+    }
+    let head = body.get(..stem.len())?;
+    if !head.eq_ignore_ascii_case(stem) {
+        return None;
+    }
+    let rest = body.get(stem.len()..)?;
+    if rest.is_empty() {
+        return Some(1);
+    }
+    let digits = rest.strip_prefix('-')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The highest number of a record of `stem` in the runs folder `dir`, 0 for none. Any entry
+/// that cannot be read is the error: a number it hid could be higher.
+fn highest_number(dir: &Path, stem: &str) -> io::Result<u32> {
+    let mut highest = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        if let Some(n) = name.to_str().and_then(|name| number_of(name, stem)) {
+            highest = highest.max(n);
+        }
+    }
+    Ok(highest)
+}
+
 // ---- the record -----------------------------------------------------------------------------------
 
 /// What a run did to the owner's files.
@@ -1208,7 +1257,16 @@ impl Record {
     }
 
     /// Writes the record as a new file in `<library>/.runs`, and gives its path. A name that is
-    /// taken is another run's record: the next number is used, and no file is ever replaced.
+    /// taken is another run's record, and no file is ever replaced.
+    ///
+    /// The name is the run's second and kind, numbered after the highest number the runs
+    /// folder holds for that second and kind: `<stamp>-<kind>.json` when it holds none, then
+    /// `-2`, `-3`, and so on. A number freed since (a record taken away) is never used again
+    /// while a higher one is there, so of two records of one second and kind the higher number
+    /// was made later (review of toolkit #371, finding 1: the lowest free number gave a newer run
+    /// the name of an older one that was gone, and undo then read it as the earlier run). A
+    /// runs folder that cannot be listed in full is the error, and nothing is written: the
+    /// number could not be known to come after the others.
     ///
     /// The file is signed with the account's key when there is one (`runs/seal.rs`), and the
     /// record is [`Standing::Signed`] from here on.
@@ -1217,13 +1275,14 @@ impl Record {
         std::fs::create_dir_all(&dir)?;
         let stem = stamp(self.started_secs, self.kind);
         let text = seal::for_new(self, library, self.to_json(library));
-        for n in 1..=99 {
-            let name = if n == 1 {
-                format!("{stem}.json")
-            } else {
-                format!("{stem}-{n}.json")
-            };
-            let path = dir.join(name);
+        // Another run may take the number between the listing and the write: the folder is
+        // listed again, and the number after its highest tried.
+        for _ in 0..RECORD_NUMBERS {
+            let n = highest_number(&dir, &stem)? + 1;
+            if n > RECORD_NUMBERS {
+                break;
+            }
+            let path = dir.join(record_name(&stem, n));
             match create_new(&path, text.as_bytes()) {
                 Ok(()) => return Ok(path),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -1337,9 +1396,6 @@ impl Record {
         // application said it wrote: it must hold what the run wrote, and its original is a
         // change too (review of toolkit #369, finding 6).
         let confirmed = !source.written.is_empty();
-        let holds = |path: &Path, digest: &str| {
-            digest_of(path).is_some_and(|d| d.eq_ignore_ascii_case(digest))
-        };
         let mut changed: Vec<PathBuf> = notes
             .iter()
             .filter(|note| match digest_of(&note.path) {
@@ -1351,11 +1407,7 @@ impl Record {
             })
             .map(|note| note.path.clone())
             .collect();
-        changed.extend(
-            made::made_notes(self)
-                .filter(|note| !holds(&note.path, &note.sha256))
-                .map(|note| note.path.clone()),
-        );
+        changed.extend(made::made_notes_changed(self));
         changed
     }
 
@@ -1426,26 +1478,21 @@ impl Record {
         // Each receipt checked again, just before the source is cut: a note another program
         // (a sync client) replaced since this run wrote it may no longer hold the lines, and
         // the source would then be the only place left that has them (review of mdedit #51,
-        // finding 6).
-        let mut changed: Vec<PathBuf> = self
-            .parts_receipts_changed()
-            .into_iter()
-            .filter(|path| !failed(path))
+        // finding 6). A destination not among the failed ones is a success the application
+        // confirms: it must hold what the run wrote, its original included as a change (one
+        // written and then put back by a sync client; review of toolkit #369, finding 6). Each
+        // is read once and that one read is compared with what the run wrote: two reads with a
+        // test each could pass a file that held its original at the first and nothing at the
+        // second (review of toolkit #371, finding 2).
+        let mut changed: Vec<PathBuf> = notes
+            .iter()
+            .filter(|note| !failed(&note.path))
+            .filter(|note| {
+                !digest_of(&note.path).is_some_and(|d| d.eq_ignore_ascii_case(&note.written))
+            })
+            .map(|note| note.path.clone())
             .collect();
-        // A destination not among the failed ones is a success the application confirms: it
-        // must hold what the run wrote. One back at its original was written and then put back
-        // (a sync client), and its lines would be in no file once the source is cut (review of
-        // toolkit #369, finding 6).
-        changed.extend(
-            notes
-                .iter()
-                .filter(|note| !failed(&note.path))
-                .filter(|note| !note.written.eq_ignore_ascii_case(&note.sha256))
-                .filter(|note| {
-                    digest_of(&note.path).is_some_and(|d| d.eq_ignore_ascii_case(&note.sha256))
-                })
-                .map(|note| note.path.clone()),
-        );
+        changed.extend(made::made_notes_changed(self));
         if !changed.is_empty() {
             let named: Vec<String> = changed.iter().map(|p| p.display().to_string()).collect();
             return Err(io::Error::new(
@@ -2035,6 +2082,11 @@ pub struct Unread {
 
 /// Reads one record; `Err(newer)` when it cannot be used, saying whether a later version wrote it.
 fn inspect(path: &Path, library: &Path) -> Result<Record, bool> {
+    inspect_text(path, library).map(|(record, _)| record)
+}
+
+/// [`inspect`], with the file's text.
+fn inspect_text(path: &Path, library: &Path) -> Result<(Record, String), bool> {
     let meta = std::fs::metadata(path).map_err(|_| false)?;
     if !meta.is_file() || meta.len() > RECORD_MAX {
         return Err(false);
@@ -2043,10 +2095,52 @@ fn inspect(path: &Path, library: &Path) -> Result<Record, bool> {
     match Record::from_json(&text, library) {
         Some(record) => {
             seal::after_read(path, &text, &record);
-            Ok(record)
+            Ok((record, text))
         }
         None => Err(written_by_newer(&text)),
     }
+}
+
+/// Whether what a record, read from `text` as `record`, claims can be taken at its
+/// word by [`claimed_later`] (review of toolkit #371, finding 5). A reader forgives much in a
+/// record, which is right for listing it and undoing it, and wrong for trusting it to say what
+/// it does not own: a note row that does not parse is dropped, a missing `created` reads as
+/// not made, a start time that does not read is 0 (so the run reads as earlier than every
+/// other). Such a record says less than its run did. So a record is taken at its word only
+/// when its signature, if it has one, is this account's over its text; its start time reads;
+/// and every row of its notes, pictures and originals was
+/// read, each note and picture saying whether its run made it. Any other record claims
+/// everything, as one that cannot be read does.
+fn claims_whole(text: &str, record: &Record) -> bool {
+    if seal::standing(record) == Standing::Refused {
+        return false;
+    }
+    if secs_of(&record.started).is_none() {
+        return false;
+    }
+    // A move's record is read by its own reader, and names no note a run made.
+    if record.kind == Kind::Move {
+        return true;
+    }
+    let Some(json) = parse_json(text) else {
+        return false;
+    };
+    let rows = |key: &str| json.get(key).and_then(Json::arr);
+    let made_said = |rows: &[Json]| {
+        rows.iter()
+            .all(|row| row.get("created").and_then(Json::bool).is_some())
+    };
+    let notes_whole =
+        rows("notes").is_some_and(|notes| notes.len() == record.notes.len() && made_said(notes));
+    let pictures_whole = match rows("pictures") {
+        Some(pictures) => pictures.len() == record.pictures.len() && made_said(pictures),
+        None => json.get("pictures").is_none() && record.pictures.is_empty(),
+    };
+    let originals_whole = match rows("originals") {
+        Some(originals) => originals.len() == record.originals.len(),
+        None => json.get("originals").is_none() && record.originals.is_empty(),
+    };
+    notes_whole && pictures_whole && originals_whole
 }
 
 /// Whether a text that is not a record of this version is one of a later version: valid JSON
@@ -2300,6 +2394,24 @@ pub struct LinksAdded {
 /// the same add: the library's writer smooths that difference over, so a line end another
 /// editor added or took between this read and the add would otherwise be undone with the run.
 fn add_through(gate: &mut dyn Gate, file: &Path, links: &[Link]) -> Result<Option<String>, String> {
+    add_reading(gate, file, links).map(|added| added.kept)
+}
+
+/// What [`add_reading`] knows of the text an add started from.
+struct AddRead {
+    /// The text the record may keep for undo ([`add_through`]'s answer).
+    kept: Option<String>,
+    /// The text the add started from, as near as can be known, for the section headings it
+    /// had: the gate's own word, or the text read just before the gate was asked. `None` when
+    /// the file could not be read.
+    started: Option<String>,
+}
+
+/// [`add_through`], with the text the headings the run wrote are judged by (review of toolkit
+/// #371, finding 8): the text the gate says its add read, or the text read here just before the
+/// gate was asked, never a read made earlier, which another editor's heading added in between
+/// would make the run's own.
+fn add_reading(gate: &mut dyn Gate, file: &Path, links: &[Link]) -> Result<AddRead, String> {
     let read = library_text_of(file);
     let strip = |t: String| match t.strip_prefix('\u{FEFF}') {
         Some(rest) => rest.to_string(),
@@ -2308,14 +2420,54 @@ fn add_through(gate: &mut dyn Gate, file: &Path, links: &[Link]) -> Result<Optio
     Ok(match gate.add_links_read(file, links)? {
         Some(seen) => {
             let (before, after) = (strip(seen.before), strip(seen.after));
-            (with_links_added(&before, links) == after).then_some(before)
+            AddRead {
+                kept: (with_links_added(&before, links) == after).then(|| before.clone()),
+                started: Some(before),
+            }
         }
-        None => read.filter(|before| text_before_add(before, links)),
+        None => AddRead {
+            kept: read.clone().filter(|before| text_before_add(before, links)),
+            started: read,
+        },
     })
 }
 
+/// The section headings `links` need that the library file's text `before` does not have, as
+/// heading paths from the outermost, each once and in the order first needed, leaving out those
+/// `known` names: the headings an add of `links` to `before` writes, which are the run's own
+/// for undo. `base` is the library file's folder. No text known gives every heading the links
+/// need.
+fn headings_added(
+    before: Option<&str>,
+    base: &Path,
+    links: &[Link],
+    known: &[Vec<String>],
+) -> Vec<Vec<String>> {
+    let parsed = before.map(|text| library::parse(text, base));
+    let mut added: Vec<Vec<String>> = Vec::new();
+    for link in links {
+        for n in 1..=link.sections.len() {
+            let path: Vec<String> = link.sections[..n].to_vec();
+            let had = parsed
+                .as_ref()
+                .is_some_and(|p| p.sections.iter().any(|s| sections_eq(s, &path)));
+            if !had
+                && !added.iter().any(|s| sections_eq(s, &path))
+                && !known.iter().any(|s| sections_eq(s, &path))
+            {
+                added.push(path);
+            }
+        }
+    }
+    added
+}
+
 /// Whether `before` is the only text, among it and the texts that differ from it by a final
-/// line end, that adding `links` turns into what it turns `before` into ([`add_through`]).
+/// line end or by one blank line beside a place the add wrote, that adding `links` turns into
+/// what it turns `before` into ([`add_through`]). The library's writer puts a blank line
+/// between a note and a heading when there is none, so a blank line another editor added or
+/// took there between this read and the add gives the same add (review of toolkit #371,
+/// finding 8); without the gate's word, the text read cannot be told from that one.
 fn text_before_add(before: &str, links: &[Link]) -> bool {
     let added = with_links_added(before, links);
     let mut others = vec![format!("{before}\n"), format!("{before}\r\n")];
@@ -2325,9 +2477,56 @@ fn text_before_add(before: &str, links: &[Link]) -> bool {
     {
         others.push(less.to_string());
     }
+    others.extend(blank_line_variants(before, &added));
     !others
         .iter()
-        .any(|other| with_links_added(other, links) == added)
+        .any(|other| other != before && with_links_added(other, links) == added)
+}
+
+/// The texts that differ from `before` by one blank line put in or taken out beside a place
+/// where `added` (an add to `before`, which only puts lines in) has lines `before` does not:
+/// within a line of each such place. Line ends are kept as `before` writes them.
+fn blank_line_variants(before: &str, added: &str) -> Vec<String> {
+    let pieces: Vec<&str> = before.split_inclusive('\n').collect();
+    let line = |piece: &str| piece.trim_end_matches(['\r', '\n']).to_string();
+    let old: Vec<String> = pieces.iter().map(|p| line(p)).collect();
+    let new: Vec<String> = added.split_inclusive('\n').map(line).collect();
+    // Where the add put lines in, as places between `before`'s lines.
+    let mut places: Vec<usize> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while j < new.len() {
+        if i < old.len() && old[i] == new[j] {
+            i += 1;
+        } else if places.last() != Some(&i) {
+            places.push(i);
+        }
+        j += 1;
+    }
+    let eol = if before.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let ended = before.is_empty() || before.ends_with('\n');
+    let mut variants: Vec<String> = Vec::new();
+    for &place in &places {
+        for at in place.saturating_sub(1)..=(place + 1).min(pieces.len()) {
+            // A blank line put in before the line `at` (at the end only after a line end).
+            if at < pieces.len() || ended {
+                let mut text: String = pieces[..at].concat();
+                text.push_str(eol);
+                text.push_str(&pieces[at..].concat());
+                variants.push(text);
+            }
+            // The blank line `at` taken out.
+            if old.get(at).is_some_and(|l| l.trim().is_empty()) {
+                let mut text: String = pieces[..at].concat();
+                text.push_str(&pieces[at + 1..].concat());
+                variants.push(text);
+            }
+        }
+    }
+    variants
 }
 
 /// Why one file was left out.
@@ -2627,26 +2826,20 @@ fn write_of(req: &Request, kind: Kind, gate: &mut dyn Gate, secs: u64, started: 
         };
         if group_ready {
             let links: Vec<Link> = sound.iter().map(|&i| Link::new(&req.notes[i])).collect();
-            // The headings the file does not have yet are the run's own, for undo.
-            let before = std::fs::read_to_string(&req.group.file).ok().map(|text| {
-                library::parse(&text, req.group.file.parent().unwrap_or(Path::new("")))
-            });
-            let mut added: Vec<Vec<String>> = Vec::new();
-            for note in sound.iter().map(|&i| &req.notes[i]) {
-                for n in 1..=note.sections.len() {
-                    let path: Vec<String> = note.sections[..n].to_vec();
-                    let known = before
-                        .as_ref()
-                        .is_some_and(|p| p.sections.iter().any(|s| sections_eq(s, &path)));
-                    if !known && !added.iter().any(|s| sections_eq(s, &path)) {
-                        added.push(path);
-                    }
-                }
-            }
-            match add_through(gate, &req.group.file, &links) {
-                Ok(text_before) => {
-                    record.sections_added = added;
-                    record.keep_added(&req.group.file, text_before, &links, &req.library);
+            // The headings the file does not have yet are the run's own, for undo: judged by
+            // the text the add started from, not by a read before it (review of toolkit #371,
+            // finding 8).
+            let base = req
+                .group
+                .file
+                .parent()
+                .unwrap_or(Path::new(""))
+                .to_path_buf();
+            match add_reading(gate, &req.group.file, &links) {
+                Ok(read) => {
+                    record.sections_added =
+                        headings_added(read.started.as_deref(), &base, &links, &[]);
+                    record.keep_added(&req.group.file, read.kept, &links, &req.library);
                     report.linked.push(req.group.file.clone());
                     record.note_done(
                         &record_path,
@@ -2687,6 +2880,18 @@ thread_local! {
     /// The step a test makes [`write_of`] stop at, as a process that died there would: what is
     /// on disk then is what a crash leaves.
     static DIES_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// What a test does to a file just before [`digest_of`] reads it.
+#[cfg(test)]
+pub(crate) type DigestHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// What a test does to a file just before [`digest_of`] reads it: another program changing
+    /// it between two reads.
+    pub(crate) static BEFORE_DIGEST: std::cell::RefCell<Option<DigestHook>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Whether a test asked [`write_of`] to stop at `step`; never in a build of the program.
@@ -3687,6 +3892,12 @@ pub(crate) fn read_regular(path: &Path, max: u64, follow: bool) -> Option<Vec<u8
 }
 
 pub(crate) fn digest_of(path: &Path) -> Option<String> {
+    #[cfg(test)]
+    BEFORE_DIGEST.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(path);
+        }
+    });
     let bytes = read_regular(path, DIGEST_MAX_BYTES, false)?;
     Some(crate::update::sha256_hex(&bytes))
 }
@@ -3986,20 +4197,49 @@ pub(crate) struct Listed {
 /// file of more than the reader's cap as the reader takes it (it lists nothing). The reader keeps
 /// at most [`library::MAX_FILES`] files; this looks at more, so a note listed by the 513th file is
 /// still seen, and says it is not complete past [`LISTING_MAX_FILES`].
+///
+/// An entry of the folder that cannot be read, or a `.md` name whose kind cannot be asked for
+/// any reason but its being gone, makes the listing not complete: what it hides may list a note
+/// (review of toolkit #371, finding 3). A name gone since the folder was read lists nothing.
 pub(crate) fn list_library(library: &Path) -> Listed {
+    match std::fs::read_dir(library) {
+        Ok(dir) => listed_from(library, dir.map(|e| e.map(|e| e.path())), |path| {
+            std::fs::metadata(path).map(|m| m.is_file())
+        }),
+        Err(_) => Listed {
+            complete: false,
+            entries: Vec::new(),
+        },
+    }
+}
+
+/// [`list_library`] from the folder's `entries` as read, with `is_file` the question asked of
+/// each `.md` name: whether it leads to a file.
+fn listed_from(
+    library: &Path,
+    entries: impl IntoIterator<Item = io::Result<PathBuf>>,
+    is_file: impl Fn(&Path) -> io::Result<bool>,
+) -> Listed {
     let mut listed = Listed {
         complete: true,
         entries: Vec::new(),
     };
-    let Ok(dir) = std::fs::read_dir(library) else {
-        listed.complete = false;
-        return listed;
-    };
-    let mut files: Vec<PathBuf> = dir
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| has_extension(p, &["md"]) && p.is_file())
-        .collect();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let Ok(path) = entry else {
+            listed.complete = false;
+            continue;
+        };
+        if !has_extension(&path, &["md"]) {
+            continue;
+        }
+        match is_file(&path) {
+            Ok(true) => files.push(path),
+            Ok(false) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => listed.complete = false,
+        }
+    }
     files.sort();
     if files.len() > LISTING_MAX_FILES {
         listed.complete = false;
@@ -4156,12 +4396,18 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
         put_back_plan(record, &mut plan);
     }
     // What a later run wrote under the names this one marked: not this run's to take.
-    let later =
-        if record.notes.iter().any(|n| n.created) || record.pictures.iter().any(|p| p.created) {
-            claimed_later(record, library)
-        } else {
-            Later::default()
-        };
+    // Read for every run that names anything: a later run may count on a line this run
+    // added, the group file it made or a folder it made, not only on a file it wrote (review of
+    // toolkit #371, finding 6).
+    let later = if record.notes.is_empty()
+        && record.pictures.is_empty()
+        && !record.group.created
+        && record.folders.is_empty()
+    {
+        Later::default()
+    } else {
+        claimed_later(record, library)
+    };
     plan.later_unread = later.unread.clone();
     let later_run_wrote = |path: &Path| later.claims(path);
     // Each recorded note: its line, then its file.
@@ -4179,6 +4425,12 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
         let exact = in_group.iter().any(|l| {
             sections_eq(&l.sections, &note.sections) && l.line.trim_end() == note.line.trim_end()
         });
+        // A note that was there before: only its line is the run's, and not while the lines
+        // later runs record for it are all the ones there (review of toolkit #371, finding 6).
+        if !note.created && exact && !later.leaves_own_line(&listed, &record.group.file, note) {
+            plan.later.push(note.path.clone());
+            continue;
+        }
         // The file first: a note changed since is kept, and so is its line.
         let mut file_goes = false;
         if !note.created {
@@ -4260,11 +4512,18 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
     if !removals.is_empty() {
         plan.links = vec![(record.group.file.clone(), removals)];
     }
-    // The group's file when this run made it, and the folders this run made, deepest first.
-    if record.group.created && record.group.file.is_file() {
+    // The group's file when this run made it, and the folders this run made, deepest first:
+    // not one a later run made again or counts on, which is that run's (review of toolkit
+    // #371, finding 6). A group file kept so is not in the plan, as one the run did not make.
+    if record.group.created && record.group.file.is_file() && !later.counts_on(&record.group.file) {
         plan.group_file = Some(record.group.file.clone());
     }
-    let mut folders = record.folders.clone();
+    let mut folders: Vec<PathBuf> = record
+        .folders
+        .iter()
+        .filter(|f| !later.counts_on(f))
+        .cloned()
+        .collect();
     folders.sort_by_key(|f| std::cmp::Reverse(f.components().count()));
     plan.folders = folders;
     (plan, Some(reach))
@@ -4278,12 +4537,14 @@ pub(crate) struct Later {
     pub(crate) paths: Vec<PathBuf>,
     /// Of those, the files later runs wrote themselves (made, not found there and linked).
     pub(crate) written: Vec<PathBuf>,
-    /// The link lines later runs record for the names they claim: the note, its sections and
-    /// its line, one entry per line.
-    pub(crate) lines: Vec<(PathBuf, Vec<String>, String)>,
+    /// The link lines later runs record for the names they claim: the library file it is in,
+    /// the note, its sections and its line, one entry per line.
+    pub(crate) lines: Vec<(PathBuf, PathBuf, Vec<String>, String)>,
     /// Record files named as started no earlier than `record` that could not be read (damaged,
     /// or of a later version): what they claim is not known, so they claim everything.
     pub(crate) unread: Vec<PathBuf>,
+    /// The library files later runs wrote their lines into, and the folders they made.
+    pub(crate) places: Vec<PathBuf>,
 }
 
 impl Later {
@@ -4314,12 +4575,25 @@ impl Later {
             .iter()
             .filter(|l| same_path(&l.file, group) && same(&l.sections, &l.line))
             .count();
+        // Only the lines later runs record in the same library file: a line of theirs in
+        // another file is not one of these (review of toolkit #371, finding 7).
         let theirs = self
             .lines
             .iter()
-            .filter(|(path, sections, line)| same_path(path, &note.path) && same(sections, line))
+            .filter(|(file, path, sections, line)| {
+                same_path(file, group) && same_path(path, &note.path) && same(sections, line)
+            })
             .count();
         there > theirs
+    }
+
+    /// Whether a later run counts on the library file or the folder at `path`: it wrote its
+    /// lines into that file or made that folder, a note or picture it names is inside that
+    /// folder, or a later record cannot be read.
+    pub(crate) fn counts_on(&self, path: &Path) -> bool {
+        !self.unread.is_empty()
+            || self.places.iter().any(|p| same_path(p, path))
+            || self.paths.iter().any(|p| p.starts_with(path))
     }
 
     /// Whether a later run may have written the file at `path` itself: it made it, or a later
@@ -4340,8 +4614,11 @@ impl Later {
 ///
 /// **Order within one second** (review of toolkit #369, finding 3). A record's name holds the
 /// second its run started, then its kind, then a number when that name was taken: `-2`, `-3`,
-/// and so on, the lowest free one ([`Record::create`]). Two runs of one kind started in one
-/// second are ordered by that number: the higher one was made later. Runs of different kinds
+/// and so on, after the highest one there ([`Record::create`]; the lowest free one before the
+/// review of toolkit #371). Two runs of one kind started in one second are ordered by that
+/// number: the higher one was made later, but only while every number below `record`'s own is
+/// there; with one missing, a lower number may be a run of an older version that took a freed
+/// number after `record`, and orders nothing (review of toolkit #371, finding 1). Runs of different kinds
 /// in one second, or any run of `record`'s second when `record`'s own file is not found among
 /// them, cannot be ordered: each counts as a later run, so what it names stays. A record named
 /// as started in `record`'s second or after that cannot be read counts as a later run whose
@@ -4349,15 +4626,53 @@ impl Later {
 /// that cannot be listed counts as one such record.
 fn claimed_later(record: &Record, library: &Path) -> Later {
     let runs = library.join(RUNS_DIR);
+    match std::fs::read_dir(&runs) {
+        Ok(entries) => claimed_later_from(record, library, entries.map(|e| e.map(|e| e.path()))),
+        Err(_) => Later {
+            unread: vec![runs],
+            ..Later::default()
+        },
+    }
+}
+
+/// [`claimed_later`] from the runs folder's entries as read. An entry that cannot be read may
+/// be a later record: the runs folder then counts as one that cannot be read (review of toolkit
+/// #371, finding 13). Of two or more records that read as `record` (a run's record copied, or
+/// two runs whose records are alike to the byte), none can be told to be the one undone, so its
+/// number orders nothing, and the others count as later runs.
+fn claimed_later_from(
+    record: &Record,
+    library: &Path,
+    entries: impl IntoIterator<Item = io::Result<PathBuf>>,
+) -> Later {
+    let runs = library.join(RUNS_DIR);
     let mut later = Later::default();
-    let Ok(entries) = std::fs::read_dir(&runs) else {
-        later.unread.push(runs);
-        return later;
-    };
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(path) => paths.push(path),
+            Err(_) => {
+                if !later.unread.iter().any(|p| same_path(p, &runs)) {
+                    later.unread.push(runs.clone());
+                }
+            }
+        }
+    }
     let mine = record.started_secs;
+    let stem = stamp(mine, record.kind);
+    // The numbers the runs folder holds for `record`'s second and kind, to find a gap below
+    // its own.
+    let mut numbers: Vec<u32> = Vec::new();
     // The record files named in `record`'s second or after, that may claim a name.
     let mut named: Vec<(PathBuf, u64)> = Vec::new();
-    for path in entries.filter_map(|e| e.ok()).map(|e| e.path()) {
+    for path in paths {
+        if let Some(n) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| number_of(n, &stem))
+        {
+            numbers.push(n);
+        }
         let Some(secs) = record_secs(&path) else {
             continue;
         };
@@ -4367,24 +4682,35 @@ fn claimed_later(record: &Record, library: &Path) -> Later {
         named.push((path, secs));
     }
     // `record`'s own file, so the others of its second can be ordered against it.
-    let mut read: Vec<(PathBuf, u64, Result<Record, bool>)> = named
-        .into_iter()
-        .map(|(path, secs)| {
-            let other = inspect(&path, library);
-            (path, secs, other)
-        })
-        .collect();
     // The same record, or one that writes the same text (a path the record keeps empty reads
     // back as the library folder).
     let text = record.to_json(library);
-    let own = read.iter().position(|(_, _, other)| {
-        other
-            .as_ref()
-            .is_ok_and(|o| o == record || o.to_json(library) == text)
-    });
+    let is_own = |other: &Record| other == record || other.to_json(library) == text;
+    // A record whose claims cannot be taken at their word is one that cannot be read
+    // ([`claims_whole`]), unless it is `record`'s own file, found below.
+    let mut read: Vec<(PathBuf, u64, Result<Record, bool>)> = named
+        .into_iter()
+        .map(|(path, secs)| {
+            let other = inspect_text(&path, library);
+            let other = match other {
+                Ok((other, text)) if claims_whole(&text, &other) => Ok(other),
+                Ok((other, _)) if is_own(&other) => Ok(other),
+                Ok(_) => Err(false),
+                Err(newer) => Err(newer),
+            };
+            (path, secs, other)
+        })
+        .collect();
+    let alike = read
+        .iter()
+        .filter(|(_, _, other)| other.as_ref().is_ok_and(is_own))
+        .count();
+    let own = read
+        .iter()
+        .position(|(_, _, other)| other.as_ref().is_ok_and(is_own));
     let own = own.map(|i| read.remove(i));
     let own_number = own
-        .filter(|(_, secs, _)| *secs == mine)
+        .filter(|(_, secs, _)| *secs == mine && alike == 1)
         .and_then(|(path, _, _)| number_in_name(&path, record.kind));
     for (path, secs, other) in read {
         let other = match other {
@@ -4398,15 +4724,32 @@ fn claimed_later(record: &Record, library: &Path) -> Later {
             continue;
         }
         if secs == mine && other.started_secs == mine {
-            // Of one kind, the higher number is the later run; anything else is unordered.
+            // Of one kind, the higher number is the later run; anything else is unordered. A
+            // number missing below `record`'s own is a record taken away, whose number a run
+            // of an older version may have taken again after `record` was made: then a lower
+            // number orders nothing (review of toolkit #371, finding 1).
             let earlier = other.kind == record.kind
-                && own_number
-                    .is_some_and(|own| number_in_name(&path, other.kind).is_some_and(|n| n < own));
+                && own_number.is_some_and(|own| {
+                    (1..own).all(|k| numbers.contains(&k))
+                        && number_in_name(&path, other.kind).is_some_and(|n| n < own)
+                });
             if earlier {
                 continue;
             }
         }
-        let line = |n: &NoteRec| (n.path.clone(), n.sections.clone(), n.line.clone());
+        let file = other.group.file.clone();
+        let line = |n: &NoteRec| {
+            (
+                file.clone(),
+                n.path.clone(),
+                n.sections.clone(),
+                n.line.clone(),
+            )
+        };
+        if !other.group.file.as_os_str().is_empty() && !same_path(&other.group.file, library) {
+            later.places.push(other.group.file.clone());
+        }
+        later.places.extend(other.folders.iter().cloned());
         if other.kind == Kind::Parts {
             let made: Vec<PathBuf> = made::made_notes(&other).map(|n| n.path.clone()).collect();
             later.lines.extend(
@@ -5475,9 +5818,6 @@ pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate)
     let present = read_regular(&record.group.file, library::MAX_FILE_BYTES as u64, true)
         .map(|b| library::parse(&crate::files::decode(&b).0, library));
     let mut links: Vec<Link> = Vec::new();
-    // The headings the file does not have yet, as the write works them out: the run's own, so
-    // undo takes them out again with its lines (audit 4, A F4).
-    let mut added: Vec<Vec<String>> = Vec::new();
     for note in &record.notes {
         if !digest_of(&note.path).is_some_and(|d| d.eq_ignore_ascii_case(&note.sha256)) {
             report.left_out.push(note.path.clone());
@@ -5491,18 +5831,6 @@ pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate)
         if already {
             report.present += 1;
             continue;
-        }
-        for n in 1..=note.sections.len() {
-            let path: Vec<String> = note.sections[..n].to_vec();
-            let known = present
-                .as_ref()
-                .is_some_and(|p| p.sections.iter().any(|s| sections_eq(s, &path)));
-            if !known
-                && !added.iter().any(|s| sections_eq(s, &path))
-                && !record.sections_added.iter().any(|s| sections_eq(s, &path))
-            {
-                added.push(path);
-            }
         }
         // The link is the recorded line, with the path as the line spells it: the same text a
         // write of the run would have put in the file, so that undo finds it as the run's own.
@@ -5521,11 +5849,19 @@ pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate)
     }
     let mut closed = record.clone();
     if !links.is_empty() {
-        match add_through(gate, &record.group.file, &links) {
-            Ok(text_before) => {
+        match add_reading(gate, &record.group.file, &links) {
+            Ok(read) => {
                 report.added = links.len();
-                closed.sections_added.extend(added);
-                closed.keep_added(&record.group.file, text_before, &links, library);
+                // The headings the file did not have when the add started: the run's own, so
+                // undo takes them out again with its lines (audit 4, A F4), judged by the text
+                // the add started from (review of toolkit #371, finding 8).
+                closed.sections_added.extend(headings_added(
+                    read.started.as_deref(),
+                    library,
+                    &links,
+                    &record.sections_added,
+                ));
+                closed.keep_added(&record.group.file, read.kept, &links, library);
             }
             Err(why) => report.failures.push(Failure::new(&record.group.file, why)),
         }
@@ -5568,6 +5904,7 @@ mod tests {
     mod copies;
     mod disposal;
     mod notes;
+    mod parts_claims;
     mod parts_new;
     mod parts_review;
     mod parts_run;
