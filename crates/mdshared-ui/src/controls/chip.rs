@@ -197,7 +197,8 @@ pub struct ChoiceStyle {
 }
 
 /// Draws a selectable chip with an accent face and semibold label when selected. A chip at
-/// rest has a quiet outlined face. The caller owns the value, input, focus and damage.
+/// rest has a quiet outlined face. A disabled selected chip keeps its accent face with
+/// a dimmed label. The caller owns the value, input, focus and damage.
 /// Measure with [`Chip::width`] for a passive label, or reserve room for the semibold label
 /// using [`Painter::measure`] plus 20 logical pixels. An invalid rectangle draws nothing.
 pub fn draw_choice(
@@ -211,7 +212,7 @@ pub fn draw_choice(
     if !sane(r) {
         return;
     }
-    let (posed, face, ink) = choice_surface(p, pal, r, look, style, true);
+    let (posed, face, ink) = choice_surface(p, pal, r, look, style, true, None);
     let scale = style
         .feedback
         .filter(|_| !look.disabled && !button::high_contrast(pal, look.high_contrast))
@@ -228,13 +229,19 @@ pub(crate) fn choice_surface(
     look: ChoiceLook,
     style: ChoiceStyle,
     quiet_face: bool,
+    face_clip: Option<Rect>,
 ) -> (Rect, Face, Rgb) {
     use super::surface::{Depth, Finish, Surface};
     let hc = button::high_contrast(pal, look.high_contrast);
-    let selected = style.selected && !look.disabled;
+    let selected = style.selected;
     let hover_fill = look.hovered && style.feedback.is_none() && !look.disabled;
     let (fill, edge, ink, face) = if selected {
-        (Some(pal.accent), None, pal.on_accent, Face::Semibold)
+        let ink = if look.disabled {
+            mix(pal.on_accent, pal.accent, 0.6)
+        } else {
+            pal.on_accent
+        };
+        (Some(pal.accent), None, ink, Face::Semibold)
     } else if !(quiet_face || hover_fill) {
         (None, None, look.ink(pal), Face::Ui)
     } else {
@@ -279,9 +286,13 @@ pub(crate) fn choice_surface(
             style.finish
         },
     }
-    .draw(p, pal, r, pose);
+    .draw_with_face_clip(p, pal, r, pose, face_clip);
     if look.focused && !look.disabled {
+        let clip = face_clip.map(|clip| p.clip(clip));
         crate::focus::draw_ring(p, pal, r, radius);
+        if let Some(clip) = clip {
+            p.restore(clip);
+        }
     }
     (posed, face, ink)
 }

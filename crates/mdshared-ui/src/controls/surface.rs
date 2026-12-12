@@ -10,6 +10,14 @@ use crate::anim::{Animator, AsId, Easing, Id, Motion};
 use crate::gfx::{Painter, Path, Rect, Rgb, Shade, mix};
 use crate::theme::Palette;
 
+const PRESS_BEZIER_Y2: f32 = 1.35;
+const MIN_PRESS_TARGET: f32 = 0.9;
+const MAX_LIFT: f32 = 2.0;
+// A Bezier stays inside its control points. Bound the excess after repeated reversals by
+// solving excess = (target_range + excess) * (max_easing - 1).
+const SCALE_EXCESS: f32 =
+    (1.0 - MIN_PRESS_TARGET) * (PRESS_BEZIER_Y2 - 1.0) / (2.0 - PRESS_BEZIER_Y2);
+
 /// Motion for a theme that opts in. Use `None` when the desktop asks for reduced motion.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MotionStyle {
@@ -56,7 +64,7 @@ pub enum PressStyle {
     PressIn,
     /// A clear light or dark wash, with stationary content.
     ClearFade,
-    /// A faint white wash with stationary content, shown at once.
+    /// A faint wash with stationary content, shown at once.
     Faint,
 }
 
@@ -118,6 +126,7 @@ pub struct Surface {
 /// A surface's sampled feedback. Keep its motion on the painting side of the control.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
+    // Amount of the palette's pointer wash, followed by the black press wash.
     wash: (f32, f32),
     travel: (f32, f32),
     shadow: (f32, f32),
@@ -155,7 +164,7 @@ impl PressStyle {
     fn timing(self) -> (u64, Easing) {
         match self {
             Self::LiftAndSink => (140, Easing::bezier(0.2, 0.8, 0.2, 1.0)),
-            Self::PressIn => (130, Easing::bezier(0.2, 0.9, 0.3, 1.35)),
+            Self::PressIn => (130, Easing::bezier(0.2, 0.9, 0.3, PRESS_BEZIER_Y2)),
             Self::ClearFade => (90, Easing::EASE),
             Self::None | Self::Faint => (0, Easing::Linear),
         }
@@ -185,7 +194,7 @@ impl PressStyle {
         let travel = match motion {
             MotionStyle::None => (0.0, 1.0),
             MotionStyle::Subtle => (dy, scale),
-            MotionStyle::Lively => (dy * 2.0, (2.0_f32 * scale - 1.0).max(0.9)),
+            MotionStyle::Lively => (dy * MAX_LIFT, (2.0_f32 * scale - 1.0).max(MIN_PRESS_TARGET)),
         };
         let shadow = (
             f32::from(self == LiftAndSink && state == Hovered),
@@ -243,7 +252,7 @@ impl PressStyle {
         if self != Self::PressIn || motion == MotionStyle::None {
             return Pose::default();
         }
-        let target = if pressed { 0.9 } else { 1.0 };
+        let target = if pressed { MIN_PRESS_TARGET } else { 1.0 };
         let (ms, ease) = self.timing();
         let ms = if motion == MotionStyle::Lively {
             ms * 11 / 7
@@ -299,24 +308,38 @@ impl Surface {
     /// content. Use the original rectangle for hits. An invalid rectangle draws nothing.
     /// Surrounding space for a shadow must be left in the painter's clip and damage region.
     pub fn draw(self, p: &mut Painter, pal: &Palette, r: Rect, pose: Pose) -> Rect {
+        self.draw_with_face_clip(p, pal, r, pose, None)
+    }
+
+    /// Clips the face independently of its shadow, which uses the caller's original clip.
+    pub(crate) fn draw_with_face_clip(
+        self,
+        p: &mut Painter,
+        pal: &Palette,
+        r: Rect,
+        pose: Pose,
+        face_clip: Option<Rect>,
+    ) -> Rect {
         let posed = pose.rect(r);
         if !super::sane(r) || !super::sane(posed) {
             return Rect::default();
         }
         let radius = radius_in(posed, self.radius * pose.scale());
-        let (white, black) = pose.wash;
+        let (pointer, black) = pose.wash;
+        let pointer_ink = if pal.dark { [255; 3] } else { [0; 3] };
+        if self.fill.is_some() && self.finish == Finish::SoftDepth {
+            let (over, down) = pose.shadow;
+            let shade = self.depth.shade(over, down);
+            let ink = if self.depth == Depth::Primary {
+                pal.accent
+            } else {
+                [0; 3]
+            };
+            p.soft_shadow_tinted(posed, radius, &[shade], 1.0, ink);
+        }
+        let clip = face_clip.map(|clip| p.clip(clip));
         if let Some(fill) = self.fill {
-            if self.finish == Finish::SoftDepth {
-                let (over, down) = pose.shadow;
-                let shade = self.depth.shade(over, down);
-                let ink = if self.depth == Depth::Primary {
-                    pal.accent
-                } else {
-                    [0; 3]
-                };
-                p.soft_shadow_tinted(posed, radius, &[shade], 1.0, ink);
-            }
-            let wash = |c| mix(mix(c, [255; 3], white), [0; 3], black);
+            let wash = |c| mix(mix(c, pointer_ink, pointer), [0; 3], black);
             let fill = wash(fill);
             match self.edge {
                 Some(edge) => p.frame(posed, radius, fill, wash(edge)),
@@ -333,8 +356,11 @@ impl Surface {
                 );
             }
         } else {
-            p.rbox_a(posed, radius, [255; 3], white);
+            p.rbox_a(posed, radius, pointer_ink, pointer);
             p.rbox_a(posed, radius, [0; 3], black);
+        }
+        if let Some(clip) = clip {
+            p.restore(clip);
         }
         posed
     }
@@ -345,11 +371,31 @@ impl Surface {
         if !super::sane(r) {
             return Rect::default();
         }
-        let moved = r.inset(-3.0);
-        if self.finish == Finish::Flat || self.fill.is_none() {
-            return moved;
+        let expanded = Pose {
+            travel: (0.0, 1.0 + SCALE_EXCESS),
+            ..Pose::default()
         }
-        crate::gfx::soft_bounds(moved, &[self.depth.shade(1.0, 0.0)]).inset(-1.0)
+        .rect(r);
+        let moved = Rect::new(
+            expanded.x,
+            expanded.y - MAX_LIFT,
+            expanded.w,
+            expanded.h + 2.0 * MAX_LIFT,
+        );
+        if !super::sane(moved) {
+            return Rect::default();
+        }
+        if self.finish == Finish::Flat || self.fill.is_none() {
+            moved.inset(-1.0)
+        } else {
+            // The shadow moves and blurs between its rest and hover values. Pressing
+            // shrinks that reach, so the pair bounds every interpolated shadow.
+            crate::gfx::soft_bounds(
+                moved,
+                &[self.depth.shade(0.0, 0.0), self.depth.shade(1.0, 0.0)],
+            )
+            .inset(-2.0)
+        }
     }
 }
 

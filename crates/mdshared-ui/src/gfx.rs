@@ -1783,12 +1783,16 @@ mod hatch_tests;
 #[cfg(all(test, feature = "layers"))]
 #[path = "gfx/layered_tests.rs"]
 mod layered_tests;
+
 #[cfg(test)]
 #[path = "gfx/over_chrome_ink_tests.rs"]
 mod over_chrome_ink_tests;
 #[cfg(test)]
 #[path = "gfx/over_chrome_tests.rs"]
 mod over_chrome_tests;
+#[cfg(test)]
+#[path = "gfx/theme_default_tests.rs"]
+mod theme_default_tests;
 
 #[cfg(test)]
 #[path = "gfx/directwrite_tests.rs"]

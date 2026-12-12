@@ -33,21 +33,28 @@ Sprawl. The toolkit receives colours and looks after the app resolves those choi
 
 ## Drawing and verification
 
-`Surface::damage` and `Menu::theme_motion_bounds` include room for their effects. A renderer
-still includes any focus mark it adds separately. Popup reveals lay out once at the resting
-scale, then scale the painting around the menu's top-left corner. Native system motion and
-high contrast take precedence where appropriate.
+`Surface::damage` covers the press pose, including release overshoot, and its shadow.
+`segments::styled_tabs_damage` includes pill-tab shadows beyond the row. The row still clips
+the faces and labels. A renderer includes any focus mark it adds separately.
+`Menu::theme_motion_bounds` covers the full reveal. The popup lays out once at the resting
+scale, and pointer hits follow the last painted transform. A fully transparent popup ignores
+clicks. Native system motion and high contrast take precedence where appropriate.
+
+The hover and Faint washes use white in dark mode and black in light mode. A disabled selected
+chip or pill tab keeps the accent face and dims its label.
 
 Run `cargo test --release -p mdshared-ui theme_styles_sheet -- --ignored` to write the
 light and dark specimens at 1× and 1.5× to `target/specimen`. The specimens are for human
-review. Pixel tests cover the opt-in drawing and verify the toolkit defaults.
+review. Pixel tests cover the opt-in fixes in both palettes at both scales. The default
+controls, menu and shadow are also compared byte for byte against four goldens rendered from
+`d6d2fa48` with fixed test fonts and grayscale glyphs.
 
-Windows, Rust 1.99.1. The workspace run passed 5,769 tests and doctests, including 3,838
-in `mdshared-ui`. The combined UI feature run passed 667, the host-only run passed 396 and
-the preview-server run passed 43. The targeted run passed 21 style and underline tests, and
-the specimen test wrote all four images. Formatting, workspace and feature-specific Clippy,
-the app build without default features, and the three documentation and unsafe-file scripts
-passed. The two-second Windows host example with accessibility also ran. Cargo's configured
+Windows, Rust 1.99.1. The workspace run passed 5,838 tests and doctests, including 3,844
+UI unit tests. The combined UI feature run passed 667, the host-only run passed 396 and
+the preview-server run passed 43. The targeted run passed 27 style and underline tests, and
+the specimen test wrote all four images. Formatting, all five Clippy configurations, the
+three repository scripts and the pull request's changes-entry script passed. The two-second
+Windows host example with accessibility also ran. Cargo's configured
 build directory separates the renderer test executable from the engine, so the workspace run
 used `MDV_ENGINE` pointing to the engine in this worktree's release output.
 Linux and macOS runs and human visual review remain pending.

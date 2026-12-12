@@ -486,6 +486,7 @@ pub struct Menu<T> {
     pub hover: Option<usize>,
     rect: Rect,
     rows: Vec<Rect>,
+    theme_input: ThemeInput,
     /// How far the rows are scrolled up, in logical px; zero unless the menu is taller than the
     /// room it was placed in.
     scroll: f32,
@@ -527,6 +528,14 @@ pub struct Menu<T> {
     pub(crate) picker: Option<Box<crate::submenu::picker::Level<T>>>,
     /// The blurred copy of what is under a frosted menu ([`Look::glass`]), kept between draws.
     glass: glass::Held,
+}
+
+/// The extra transform used by the last theme-motion draw, in input coordinates.
+#[derive(Clone, Copy, Debug)]
+enum ThemeInput {
+    Rest,
+    Hidden,
+    Moved { scale: f32, dx: f32, dy: f32 },
 }
 
 /// The width of the check-mark column in a menu that also has icons.
@@ -571,6 +580,7 @@ impl<T: Clone> Menu<T> {
             hover: None,
             rect: Rect::default(),
             rows: Vec::new(),
+            theme_input: ThemeInput::Rest,
             scroll: 0.0,
             content: 0.0,
             reveal: None,
@@ -1096,6 +1106,7 @@ impl<T: Clone> Menu<T> {
 
     /// Places the menu inside `area` ([`place_in`](Self::place_in)) and draws it.
     pub fn draw_in(&mut self, p: &mut Painter, pal: &Palette, area: Rect) {
+        self.theme_input = ThemeInput::Rest;
         self.place_in(p, area);
         self.draw_placed(p, pal);
     }
@@ -1291,7 +1302,8 @@ impl<T: Clone> Menu<T> {
     /// 97% around its top-left corner. Sample `travel` with
     /// [`MotionStyle::transition`](crate::controls::surface::MotionStyle::transition) and
     /// `opacity` with [`MotionStyle::fade`](crate::controls::surface::MotionStyle::fade).
-    /// Both are 1 at rest. The resting hit rectangles and keyboard focus stay in place.
+    /// Both are 1 at rest. Pointer hits follow the painted menu, while the layout rectangles
+    /// and keyboard focus stay in place. A fully transparent menu ignores pointer clicks.
     /// A closing menu is drawn with this same method after the caller releases its input.
     pub fn draw_in_theme_motion(
         &mut self,
@@ -1303,16 +1315,18 @@ impl<T: Clone> Menu<T> {
     ) {
         self.place_in(p, area);
         if opacity <= 0.0 || opacity.is_nan() {
+            self.theme_input = ThemeInput::Hidden;
             return;
-        }
-        if travel == 1.0 && opacity >= 1.0 {
-            return self.draw_placed(p, pal);
         }
         let t = if travel.is_nan() {
             1.0
         } else {
             travel.clamp(0.0, 1.25)
         };
+        self.theme_input = ThemeInput::Rest;
+        if t == 1.0 && opacity >= 1.0 {
+            return self.draw_placed(p, pal);
+        }
         let progress = 1.0 - t;
         let scale = 1.0 - 0.03 * progress;
         let under = (opacity < 1.0).then(|| p.snapshot(self.theme_motion_bounds()));
@@ -1321,6 +1335,12 @@ impl<T: Clone> Menu<T> {
             self.rect.y * (1.0 - scale) - 5.0 * progress,
         );
         let original_scale = p.scale;
+        let moved = p.origin();
+        self.theme_input = ThemeInput::Moved {
+            scale: (original_scale * scale) / original_scale,
+            dx: (i64::from(moved.0) - i64::from(origin.0)) as f32 / original_scale,
+            dy: (i64::from(moved.1) - i64::from(origin.1)) as f32 / original_scale,
+        };
         p.scale *= scale;
         self.draw_placed(p, pal);
         p.scale = original_scale;
@@ -1463,19 +1483,36 @@ impl<T: Clone> Menu<T> {
     }
 
     pub fn contains(&self, x: f32, y: f32) -> bool {
-        self.rect.contains(x, y)
+        self.pointer_position(x, y)
+            .is_some_and(|(x, y)| self.rect.contains(x, y))
+    }
+
+    pub(crate) fn theme_hidden(&self) -> bool {
+        matches!(self.theme_input, ThemeInput::Hidden)
+    }
+
+    pub(crate) fn pointer_position(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        match self.theme_input {
+            ThemeInput::Rest => Some((x, y)),
+            ThemeInput::Hidden => None,
+            ThemeInput::Moved { scale, dx, dy } => Some(((x - dx) / scale, (y - dy) / scale)),
+        }
     }
 
     /// Updates the hovered row. Returns true if it changed.
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
-        let in_options = if self.option_groups.is_empty() {
-            self.body_contains(x, y)
-        } else {
-            self.option_viewport().contains(x, y)
-        };
-        let hit = in_options
-            .then(|| self.rows.iter().position(|r| r.contains(x, y)))
-            .flatten()
+        let hit = self
+            .pointer_position(x, y)
+            .and_then(|(x, y)| {
+                let in_options = if self.option_groups.is_empty() {
+                    self.body_contains(x, y)
+                } else {
+                    self.option_viewport().contains(x, y)
+                };
+                in_options
+                    .then(|| self.rows.iter().position(|r| r.contains(x, y)))
+                    .flatten()
+            })
             .filter(|&i| self.items.get(i).is_some_and(|item| item.enabled) && !self.hidden(i));
         let changed = hit != self.hover;
         if changed {

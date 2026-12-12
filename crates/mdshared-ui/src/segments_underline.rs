@@ -214,7 +214,8 @@ pub struct TabStyle {
 /// Draws underline or pill tabs using [`underline_rects`] for both looks. With an animator
 /// and a stable row ID it animates the press feedback and the underline when enabled. An
 /// empty or invalid row draws nothing. Keyboard and pointer hits stay on the original tabs.
-/// The first draw and reduced motion use the settled appearance.
+/// The first draw and reduced motion use the settled appearance. Soft depth casts outside the
+/// row. Leave that space in the painter's clip and use [`styled_tabs_damage`] for repainting.
 pub fn draw_tabs_styled(
     p: &mut Painter,
     pal: &Palette,
@@ -250,7 +251,6 @@ pub fn draw_tabs_styled(
         line
     };
     let hc = button::high_contrast(pal, style.high_contrast);
-    let row_clip = p.clip(r);
     for (i, ((tab, text), rect)) in segments.iter().zip(&text).zip(&mut rects).enumerate() {
         *rect = in_row(*rect, r);
         if rect.w <= 0.0 {
@@ -263,7 +263,8 @@ pub fn draw_tabs_styled(
             focused: state.focused == Some(i),
             high_contrast: hc,
         };
-        let selected = !look.disabled && state.selected == Some(i);
+        let selected =
+            state.selected == Some(i) && (!look.disabled || style.shape == TabShape::Pills);
         let feedback = if hc || look.disabled || style.press == surface::PressStyle::None {
             None
         } else {
@@ -295,8 +296,10 @@ pub fn draw_tabs_styled(
                     ..Default::default()
                 },
                 false,
+                Some(r),
             )
         } else {
+            let clip = p.clip(r);
             let radius = style.radius.unwrap_or(5.0);
             let fill = if look.disabled || feedback.is_some() {
                 None
@@ -317,27 +320,54 @@ pub fn draw_tabs_styled(
             if look.focused && !look.disabled {
                 draw_ring(p, pal, rect.inset(3.0), (radius - 1.0).max(0.0));
             }
+            p.restore(clip);
             (pose.rect(*rect), Face::Ui, look.ink(pal))
         };
         if rect.h >= LABEL_LINE_H {
             let scale = feedback.map_or(1.0, surface::Pose::scale);
-            let pill = if selected && style.shape == TabShape::Underline {
+            let pill = if look.disabled {
+                (pal.popup_line, ink)
+            } else if selected && style.shape == TabShape::Underline {
                 (pal.accent, pal.on_accent)
             } else if selected {
                 (pal.on_accent, pal.accent)
             } else {
                 (pal.popup_line, ink)
             };
-            let clip = p.clip(posed);
+            let clip = p.clip(r);
+            let _ = p.clip(posed);
             draw_text(p, posed, tab.label(), text, ink, pill, (face, scale));
             p.restore(clip);
         }
     }
     if let Some(line) = line {
+        let clip = p.clip(r);
         p.rbox(in_row(line, r), 2.0, pal.accent);
+        p.restore(clip);
     }
-    p.restore(row_clip);
     rects
+}
+
+/// Everything [`draw_tabs_styled`] may paint at any point in its motion, including pill
+/// shadows. Repaint the old and new bounds after a resize or style change. An invalid
+/// row gives an empty rectangle.
+pub fn styled_tabs_damage(r: Rect, style: TabStyle) -> Rect {
+    if !valid(r) {
+        return Rect::default();
+    }
+    if style.shape == TabShape::Pills
+        && style.finish == surface::Finish::SoftDepth
+        && !style.high_contrast
+    {
+        surface::Surface {
+            fill: Some([0; 3]),
+            finish: style.finish,
+            ..Default::default()
+        }
+        .damage(r)
+    } else {
+        r
+    }
 }
 
 fn draw(

@@ -10,6 +10,9 @@ use crate::theme::{DARK, LIGHT, Palette};
 use crate::toggle::{self, Toggle, ToggleStyle};
 use mdshared_text::Bitmap;
 
+const PALETTES_AND_SCALES: [(&Palette, f32); 4] =
+    [(&LIGHT, 1.0), (&LIGHT, 1.5), (&DARK, 1.0), (&DARK, 1.5)];
+
 const BOX: Rect = Rect::new(40.0, 32.0, 100.0, 28.0);
 const ROW: Rect = Rect::new(20.0, 24.0, 270.0, 42.0);
 const AREA: Rect = Rect::new(0.0, 0.0, 320.0, 144.0);
@@ -17,9 +20,13 @@ const TICK: Rect = Rect::new(44.0, 38.0, 18.0, 18.0);
 const SWITCH: Rect = Rect::new(44.0, 38.0, 38.0, 20.0);
 
 fn render(pal: &Palette, draw: impl FnOnce(&mut Painter)) -> Bitmap {
-    let mut bmp = Bitmap::new(AREA.w as u32, AREA.h as u32);
+    render_at(pal, 1.0, draw)
+}
+
+fn render_at(pal: &Palette, scale: f32, draw: impl FnOnce(&mut Painter)) -> Bitmap {
+    let mut bmp = Bitmap::new((AREA.w * scale) as u32, (AREA.h * scale) as u32);
     bmp.clear(pal.page);
-    draw(&mut Painter::new(&mut bmp, &mut Gfx::new(), 1.0));
+    draw(&mut Painter::new(&mut bmp, &mut Gfx::new(), scale));
     bmp
 }
 
@@ -30,8 +37,8 @@ fn pixel(bmp: &Bitmap, x: usize, y: usize) -> Rgb {
 
 #[test]
 fn default_styles_draw_the_same_pixels_as_the_existing_entry_points() {
-    for pal in [&LIGHT, &DARK] {
-        let a = render(pal, |p| {
+    for (pal, scale) in PALETTES_AND_SCALES {
+        let a = render_at(pal, scale, |p| {
             let look = button::Look {
                 focused: true,
                 hovered: true,
@@ -79,7 +86,7 @@ fn default_styles_draw_the_same_pixels_as_the_existing_entry_points() {
                 UnderlineState::default(),
             );
         });
-        let b = render(pal, |p| {
+        let b = render_at(pal, scale, |p| {
             let look = button::Look {
                 focused: true,
                 hovered: true,
@@ -158,10 +165,163 @@ fn default_styles_draw_the_same_pixels_as_the_existing_entry_points() {
 }
 
 #[test]
-fn selectable_chips_have_distinct_corners_and_tabs_share_the_same_hits() {
+fn the_popup_and_dropdown_click_the_painted_row_during_a_reveal() {
+    use crate::submenu::Outcome as MenuOutcome;
     for pal in [&LIGHT, &DARK] {
+        for scale in [1.0, 1.5] {
+            let mut menu = Menu::new(
+                vec![Item::new(0, "First"), Item::new(1, "Second")],
+                40.0,
+                48.0,
+                false,
+            );
+            render_at(pal, scale, |p| {
+                menu.draw_in_theme_motion(p, pal, AREA, 0.0, 0.6)
+            });
+            let second = menu.row_rect(1);
+            let (x, y) = (second.cx(), second.y - 2.0);
+            assert!(
+                menu.row_rect(0).contains(x, y),
+                "the probe must land on the first resting row"
+            );
+            assert!(menu.route_pointer(x, y).over);
+            assert!(matches!(menu.click(x, y), MenuOutcome::Chosen(1)));
+
+            // A fully hidden menu cannot choose even a row the keyboard had highlighted.
+            render_at(pal, scale, |p| {
+                menu.draw_in_theme_motion(p, pal, AREA, 0.0, 0.0)
+            });
+            assert!(menu.highlight(1));
+            assert!(matches!(menu.click(x, y), MenuOutcome::Nothing));
+            render_at(pal, scale, |p| menu.draw_in(p, pal, AREA));
+            assert!(matches!(menu.click(x, y), MenuOutcome::Chosen(0)));
+
+            let mut drop = Dropdown::new([(0, "First"), (1, "Second")], 0);
+            drop.open_menu(BOX).unwrap();
+            render_at(pal, scale, |p| {
+                dropdown::draw_dropdown_menu_styled(p, pal, &mut drop, AREA, 0.0, 0.6)
+            });
+            let menu = drop.menu().unwrap();
+            let second = menu.row_rect(1);
+            let (x, y) = (second.cx(), second.y - 2.0);
+            assert!(menu.row_rect(0).contains(x, y));
+            assert!(drop.route_pointer(x, y).over);
+            assert!(matches!(drop.press(BOX, x, y), dropdown::Outcome::Redraw));
+            assert!(matches!(
+                drop.release(BOX, x, y),
+                dropdown::Outcome::Changed(1)
+            ));
+        }
+    }
+}
+
+#[test]
+fn pill_tab_depth_paints_past_the_row_inside_its_reported_damage() {
+    let row = Rect::new(20.0, 36.0, 270.0, 42.0);
+    let tabs = [Segment::from("Layers").with_count(12)];
+    let state = UnderlineState {
+        selected: Some(0),
+        hovered: Some(0),
+        ..Default::default()
+    };
+    let style = TabStyle {
+        shape: TabShape::Pills,
+        finish: Finish::SoftDepth,
+        press: PressStyle::LiftAndSink,
+        motion: MotionStyle::Subtle,
+        ..Default::default()
+    };
+    let damage = segments::styled_tabs_damage(row, style);
+    for pal in [&LIGHT, &DARK] {
+        for scale in [1.0, 1.5] {
+            let draw = |style, clip| {
+                render_at(pal, scale, |p| {
+                    let hit = segments::underline_rects(p, row, &tabs);
+                    if clip {
+                        p.clip(damage);
+                    }
+                    assert_eq!(
+                        segments::draw_tabs_styled(p, pal, row, &tabs, state, style, None),
+                        hit
+                    );
+                })
+            };
+            let soft = draw(style, false);
+            assert!(soft.pixels == draw(style, true).pixels);
+            let flat = draw(
+                TabStyle {
+                    finish: Finish::Flat,
+                    ..style
+                },
+                false,
+            );
+            let y = ((row.bottom() + 1.0) * scale) as usize;
+            let outside = (0..soft.width as usize).any(|x| pixel(&soft, x, y) != pal.page);
+            assert!(outside, "missing shadow outside the row at scale {scale}");
+            assert!((0..flat.width as usize).all(|x| pixel(&flat, x, y) == pal.page));
+        }
+    }
+}
+
+#[test]
+fn a_disabled_chip_keeps_selection_and_dims_only_its_label() {
+    let selected = chip::ChoiceStyle {
+        selected: true,
+        ..Default::default()
+    };
+    for pal in [&LIGHT, &DARK] {
+        for scale in [1.0, 1.5] {
+            let draw = |look, style| {
+                render_at(pal, scale, |p| {
+                    chip::draw_choice(p, pal, BOX, "Selected", look, style);
+                })
+            };
+            let disabled = ChoiceLook {
+                disabled: true,
+                ..Default::default()
+            };
+            let selected_disabled = draw(disabled, selected);
+            let selected_enabled = draw(ChoiceLook::default(), selected);
+            let unselected = draw(disabled, chip::ChoiceStyle::default());
+            let (x, y) = (
+                (BOX.cx() * scale) as usize,
+                ((BOX.y + 3.0) * scale) as usize,
+            );
+            assert_eq!(pixel(&selected_disabled, x, y), pal.accent);
+            assert_ne!(pixel(&unselected, x, y), pal.accent);
+            assert!(selected_disabled.pixels != selected_enabled.pixels);
+            let pointer = ChoiceLook {
+                hovered: true,
+                pressed: true,
+                focused: true,
+                ..disabled
+            };
+            let animated = chip::ChoiceStyle {
+                finish: Finish::SoftDepth,
+                feedback: Some(PressStyle::LiftAndSink.pose(
+                    State::Hovered,
+                    MotionStyle::Lively,
+                    false,
+                )),
+                ..selected
+            };
+            assert!(draw(pointer, animated).pixels == selected_disabled.pixels);
+        }
+    }
+}
+
+#[test]
+fn selectable_chips_have_distinct_corners_and_tabs_share_the_same_hits() {
+    for (pal, scale) in PALETTES_AND_SCALES {
+        let at = |bmp: &Bitmap, x, y| {
+            pixel(
+                bmp,
+                (x as f32 * scale) as usize,
+                (y as f32 * scale) as usize,
+            )
+        };
         let chip_pixels = |shape| {
-            render(pal, |p| {
+            render_at(pal, scale, |p| {
                 chip::draw_choice(
                     p,
                     pal,
@@ -180,9 +340,9 @@ fn selectable_chips_have_distinct_corners_and_tabs_share_the_same_hits() {
         let soft = chip_pixels(chip::Shape::SoftPill);
         let square = chip_pixels(chip::Shape::Rectangle(0.0));
         assert_ne!(pill.pixels, soft.pixels);
-        assert_eq!(pixel(&pill, 40, 32), pal.page);
-        assert_eq!(pixel(&square, 40, 32), pal.accent);
-        assert_eq!(pixel(&pill, 90, 46), pal.accent);
+        assert_eq!(at(&pill, 40, 32), pal.page);
+        assert_eq!(at(&square, 40, 32), pal.accent);
+        assert_eq!(at(&pill, 90, 46), pal.accent);
         let tabs = [
             Segment::from("Overview"),
             Segment::from("Files").with_count(16),
@@ -193,7 +353,7 @@ fn selectable_chips_have_distinct_corners_and_tabs_share_the_same_hits() {
             ..Default::default()
         };
         let draw = |shape| {
-            render(pal, |p| {
+            render_at(pal, scale, |p| {
                 let wanted = segments::underline_rects(p, ROW, &tabs);
                 let got = segments::draw_tabs_styled(
                     p,
@@ -221,9 +381,16 @@ fn selectable_chips_have_distinct_corners_and_tabs_share_the_same_hits() {
 
 #[test]
 fn outlined_and_soft_fields_share_focus_colours_with_drop_downs() {
-    for pal in [&LIGHT, &DARK] {
+    for (pal, scale) in PALETTES_AND_SCALES {
+        let at = |bmp: &Bitmap, x, y| {
+            pixel(
+                bmp,
+                (x as f32 * scale) as usize,
+                (y as f32 * scale) as usize,
+            )
+        };
         let frame = |style, focused| {
-            render(pal, |p| {
+            render_at(pal, scale, |p| {
                 field::draw_frame(
                     p,
                     pal,
@@ -238,16 +405,16 @@ fn outlined_and_soft_fields_share_focus_colours_with_drop_downs() {
         };
         let outlined = frame(field::FrameStyle::Outlined(4.0), false);
         let soft = frame(field::FrameStyle::SoftFilled(4.0), false);
-        assert_eq!(pixel(&outlined, 90, 44), pal.field);
-        assert_eq!(pixel(&soft, 90, 44), pal.hover);
+        assert_eq!(at(&outlined, 90, 44), pal.field);
+        assert_eq!(at(&soft, 90, 44), pal.hover);
         let outlined = frame(field::FrameStyle::Outlined(4.0), true);
         let soft = frame(field::FrameStyle::SoftFilled(4.0), true);
-        assert_eq!(pixel(&outlined, 90, 32), pal.accent);
-        assert_ne!(pixel(&outlined, 90, 30), pal.page);
-        assert_eq!(pixel(&soft, 90, 30), pal.accent);
-        assert_eq!(pixel(&soft, 90, 29), pal.page);
+        assert_eq!(at(&outlined, 90, 32), pal.accent);
+        assert_ne!(at(&outlined, 90, 30), pal.page);
+        assert_eq!(at(&soft, 90, 30), pal.accent);
+        assert_eq!(at(&soft, 90, 29), pal.page);
         let choice = Dropdown::new([(0, "Choose")], 0);
-        let drop = render(pal, |p| {
+        let drop = render_at(pal, scale, |p| {
             dropdown::draw_dropdown_styled(
                 p,
                 pal,
@@ -261,14 +428,21 @@ fn outlined_and_soft_fields_share_focus_colours_with_drop_downs() {
                 false,
             );
         });
-        assert_eq!(pixel(&drop, 90, 32), pixel(&outlined, 90, 32));
+        assert_eq!(at(&drop, 90, 32), at(&outlined, 90, 32));
         assert_ne!(drop.pixels, outlined.pixels);
     }
 }
 
 #[test]
 fn the_stroked_tick_draws_and_the_white_knob_slides_under_the_frame_clock() {
-    for pal in [&LIGHT, &DARK] {
+    for (pal, scale) in PALETTES_AND_SCALES {
+        let at = |bmp: &Bitmap, x, y| {
+            pixel(
+                bmp,
+                (x as f32 * scale) as usize,
+                (y as f32 * scale) as usize,
+            )
+        };
         let tick = TickStyle {
             shape: TickShape::Round,
             motion: MotionStyle::Subtle,
@@ -286,7 +460,7 @@ fn the_stroked_tick_draws_and_the_white_knob_slides_under_the_frame_clock() {
             clock.advance_ms(ms);
             anim.set_system_reduced(reduced);
             anim.begin_frame(clock.now());
-            let bmp = render(pal, |p| {
+            let bmp = render_at(pal, scale, |p| {
                 check::draw_tick_styled(
                     p,
                     pal,
@@ -315,10 +489,10 @@ fn the_stroked_tick_draws_and_the_white_knob_slides_under_the_frame_clock() {
         let (middle, more) = frame(20, checkbox::State::Checked, false);
         let (on, done) = frame(350, checkbox::State::Checked, false);
         assert!(more && !done && middle.pixels != off.pixels && middle.pixels != on.pixels);
-        assert_eq!(pixel(&on, 44, 38), pal.page);
-        assert_eq!(pixel(&on, 127, 47), [255; 3]);
-        assert_eq!(pixel(&off, 110, 47), [255; 3]);
-        assert_ne!(pixel(&on, 110, 47), [255; 3]);
+        assert_eq!(at(&on, 44, 38), pal.page);
+        assert_eq!(at(&on, 127, 47), [255; 3]);
+        assert_eq!(at(&off, 110, 47), [255; 3]);
+        assert_ne!(at(&on, 110, 47), [255; 3]);
         let (mixed, more) = frame(0, checkbox::State::Mixed, true);
         assert!(!more && mixed.pixels != on.pixels && mixed.pixels != off.pixels);
     }
@@ -326,24 +500,31 @@ fn the_stroked_tick_draws_and_the_white_knob_slides_under_the_frame_clock() {
 
 #[test]
 fn a_menu_reveal_keeps_its_resting_hits_and_resets_the_painter_transform() {
-    for pal in [&LIGHT, &DARK] {
+    for (pal, scale) in PALETTES_AND_SCALES {
         let mut menu = Menu::new(
             vec![Item::new(0, "Rename"), Item::new(1, "Details")],
             55.0,
             58.0,
             false,
         );
-        let rest = render(pal, |p| menu.draw_in(p, pal, AREA));
+        let rest = render_at(pal, scale, |p| menu.draw_in(p, pal, AREA));
         let bounds = menu.rect();
-        let exact = render(pal, |p| menu.draw_in_theme_motion(p, pal, AREA, 1.0, 1.0));
+        let exact = render_at(pal, scale, |p| {
+            menu.draw_in_theme_motion(p, pal, AREA, 1.0, 1.0)
+        });
         assert_eq!(rest.pixels, exact.pixels);
-        let blank = render(pal, |p| menu.draw_in_theme_motion(p, pal, AREA, 0.0, 0.0));
-        let partial = render(pal, |p| {
+        let blank = render_at(pal, scale, |p| {
+            menu.draw_in_theme_motion(p, pal, AREA, 0.0, 0.0)
+        });
+        let partial = render_at(pal, scale, |p| {
             menu.draw_in_theme_motion(p, pal, AREA, 0.0, 0.5);
-            assert_eq!(p.scale, 1.0);
+            assert_eq!(p.scale, scale);
             assert_eq!(p.origin(), (0, 0));
         });
-        let a = (bounds.cx() as usize, bounds.y as usize - 2);
+        let a = (
+            (bounds.cx() * scale) as usize,
+            ((bounds.y - 2.0) * scale) as usize,
+        );
         assert_ne!(pixel(&partial, a.0, a.1), pixel(&blank, a.0, a.1));
         assert_eq!(menu.rect(), bounds);
         assert_ne!(rest.pixels, partial.pixels);
@@ -352,12 +533,12 @@ fn a_menu_reveal_keeps_its_resting_hits_and_resets_the_painter_transform() {
                 .contains(bounds.x, bounds.y - 5.0)
         );
         let mut drop = Dropdown::new([(0, "Rename"), (1, "Details")], 0);
-        let closed = render(pal, |p| {
+        let closed = render_at(pal, scale, |p| {
             dropdown::draw_dropdown_menu_styled(p, pal, &mut drop, AREA, 1.0, 1.0)
         });
         assert_eq!(closed.pixels, blank.pixels);
         drop.open_menu(BOX);
-        let open = render(pal, |p| {
+        let open = render_at(pal, scale, |p| {
             dropdown::draw_dropdown_menu_styled(p, pal, &mut drop, AREA, 1.0, 1.0)
         });
         assert_ne!(open.pixels, blank.pixels);
