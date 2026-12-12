@@ -211,8 +211,9 @@ macOS and application visuals were outside this run.
 
 ## Picture hits
 
-A picture alone in a list item can be hit anywhere inside its drawn rectangle. When the
-block has no text line, the hit uses the image span's offset in `Document::text` and reports
+A picture alone in a list item can be hit inside its drawn rectangle. When the hit has
+a text line to use, its offset is the nearest text position for selection. When the
+hit has no text line, it uses the image span's offset in `Document::text` and reports
 `on_text: false`.
 
 An inline picture now reports the link that encloses its image span. A link containing
@@ -274,3 +275,32 @@ repository scripts passed. The workspace passed 5,758 tests with 154 ignored, in
 all three goldens with the local Markdown engine. The preview server passed 41 tests.
 The combined UI features passed 667 with 11 ignored, and the host-only run passed 396.
 Linux, macOS and visual checks in applications were outside this run.
+
+## Picture hit edges and selection
+
+Inline picture hits use the rounded origin and size of the painted rectangle. The left
+and top edges count as inside. The right and bottom edges are exclusive. When rounding
+makes pictures overlap, the last painted picture supplies the hit and its link.
+
+The renderer uses the picture's own block to identify a disclosure summary, even when
+the picture and the next block share a text offset. The same context lets
+`DocumentRenderer::selection_anchor_at` expand a preview double or triple click from
+the picture's text position within its block. A picture-only block yields an empty text
+selection. A picture in a block with text can select a word or that block's text.
+
+The boundary, following-disclosure and preview Copy tests failed against the base
+commit. Disabling reverse hit iteration on its own reproduced the wrong link at a
+1.25-scale overlap. The preview test checks Copy after the press and again after the
+release for both double and triple clicks. It covers picture-only blocks, consecutive
+items in one list, and a picture with text in its own block.
+
+With the Markdown engine selected, dimensions and pixel hashes matched before and
+after for the eight approved fixture configurations and two additional picture-page
+renders. The changes add a text block id to each inline picture's hit data and run on
+pointer queries and selection expansion.
+
+The Windows release workspace run with Rust 1.99.1 and the Markdown engine passed
+5,756 tests with 154 ignored. All three golden tests passed, along with formatting,
+all five Clippy configurations and the three repository scripts. The combined UI run
+passed 667 tests with 11 ignored, the host-only run passed 396, and the preview server
+passed 32. Linux, macOS and visual checks in the applications were outside this run.

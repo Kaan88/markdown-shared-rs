@@ -177,6 +177,34 @@ fn align_settles_the_destination_it_finally_reports() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn picture_multi_clicks_copy_only_text_from_the_pictures_block() {
+    let dir = picture_folder("picture-multi-click", 64, 48);
+    for (markdown, copied) in [
+        ("![shot](shot.png)\n\nFollowing words.\n", ["", ""]),
+        ("- ![shot](shot.png)\n- Following words.\n", ["", ""]),
+        (
+            "Own words![shot](shot.png)\n\nFollowing words.\n",
+            ["words", "Own words"],
+        ),
+    ] {
+        for (open, clicks) in [(false, 2), (false, 3), (true, 2), (true, 3)] {
+            let mut s = shown_in(markdown, &dir, Some((false, open)));
+            let (x, y, w, h) = picture_box(&mut s);
+            s.apply(Request::Press {
+                x: (x + w - 2) as f32,
+                y: (y + h / 2) as f32,
+                clicks,
+            });
+            let expected = copied[(clicks - 2) as usize];
+            assert_eq!(super::copy(&mut s), expected, "after press: {markdown}");
+            s.apply(Request::Release);
+            assert_eq!(super::copy(&mut s), expected, "after release: {markdown}");
+            assert!(s.take_picture().is_none());
+        }
+    }
+}
+
 /// The origin and size of the picture as drawn on this pane.
 fn picture_box(s: &mut Server) -> (u32, u32, u32, u32) {
     s.whole = true;
@@ -423,6 +451,32 @@ fn a_picture_press_cannot_open_a_picture_after_the_cap_moves_it() {
     picture_box(&mut s);
     assert!(s.picture_at(x, y).is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn requests_after_a_cap_toggle_see_the_layout_before_the_next_frame() {
+    let dir = picture_folder("cap-queries", 800, 400);
+    let text = format!("{LIST_PICTURE}\n{}", text(50));
+    let mut s = shown_in(&text, &dir, None);
+    let y = s.renderer.page_layout().unwrap().blocks()[0].y + 2.0;
+    s.apply(Request::Pictures {
+        cap: true,
+        open: false,
+    });
+    s.apply(Request::BlockAt { x: 200.0, y });
+    let at = s.take_block().flatten();
+    s.apply(Request::BlockOfLine { line: 3 });
+    let of_line = s.take_block().flatten();
+    s.apply(Request::Align {
+        line: 40.0,
+        tail: 70.0,
+        end: 80.0,
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        (at.map(|b| b.first), of_line.map(|b| b.first), s.top > 0.0),
+        (Some(1), Some(1), true)
+    );
 }
 
 #[test]

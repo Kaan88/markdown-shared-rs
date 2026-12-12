@@ -413,31 +413,34 @@ impl Server {
         self.top = self.settle_query_view(self.top);
         self.press = None;
         self.picture_press = None;
-        let single = (clicks <= 1).then(|| self.hit_at(x, y)).flatten();
-        if let Some(flip) = single
-            .and_then(|hit| hit.task)
-            .and_then(|block| self.task_mark(block))
-        {
-            self.picture = None;
-            self.task = Some(flip);
-            self.keep_top = true;
-            self.selection_dirty |= self.selection.take().is_some();
-            return;
-        }
-        // An opted-in pane has already settled after a resize, so all outcomes use one hit.
-        let hit = if self.picture_geometry && clicks <= 1 {
-            single
+        let (anchor, image) = if clicks <= 1 {
+            let single = self.hit_at(x, y);
+            if let Some(flip) = single
+                .and_then(|hit| hit.task)
+                .and_then(|block| self.task_mark(block))
+            {
+                self.picture = None;
+                self.task = Some(flip);
+                self.keep_top = true;
+                self.selection_dirty |= self.selection.take().is_some();
+                return;
+            }
+            // An opted-in pane has already settled after a resize, so all outcomes use one hit.
+            let hit = if self.picture_geometry {
+                single
+            } else {
+                self.hit_at(x, y)
+            };
+            let Some(hit) = hit else {
+                return;
+            };
+            ((hit.offset, hit.offset), hit.image)
         } else {
-            self.hit_at(x, y)
-        };
-        let (Some(doc), Some(hit)) = (&self.doc, hit) else {
-            return;
-        };
-        let offset = hit.offset;
-        let anchor = match clicks {
-            0 | 1 => (offset, offset),
-            2 => mdshared_md_core::select::word_range(doc, offset),
-            _ => mdshared_md_core::select::block_range(doc, offset),
+            // The renderer knows which text block owns a picture, even at a shared offset.
+            let Some(anchor) = self.selection_anchor_at(x, y, clicks) else {
+                return;
+            };
+            (anchor, None)
         };
         self.selection = Some(anchor);
         self.press = Some((anchor, clicks > 1));
@@ -445,9 +448,19 @@ impl Server {
         if self.open_pictures && clicks <= 1 {
             self.picture_press = Some(PicturePress {
                 point: (x, y),
-                hit: hit.image,
+                hit: image,
             });
         }
+    }
+
+    /// The initial selection at a pane point, with word and block expansion tied to the hit.
+    fn selection_anchor_at(&mut self, x: f32, y: f32, clicks: u32) -> Option<(u32, u32)> {
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let doc = self.doc.as_ref()?;
+        self.renderer
+            .selection_anchor_at(doc, &self.options, x, y + self.top, clicks)
     }
 
     /// The hit under a pane point, in device pixels.
