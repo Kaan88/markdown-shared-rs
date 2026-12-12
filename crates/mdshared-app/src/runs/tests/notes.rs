@@ -409,3 +409,35 @@ fn a_kept_note_that_shows_a_copy_in_html_keeps_it() {
         vec![r.copy("b.png").clone(), r.copy("c.png").clone()]
     );
 }
+
+#[test]
+fn a_note_restored_between_undo_attempts_keeps_the_picture_it_shows() {
+    let r = run("retry-note-picture");
+    struct Refusing<'a> {
+        keep: &'a Path,
+        bin: TestBin,
+    }
+    impl Bin for Refusing<'_> {
+        fn recycle(&mut self, path: &Path) -> Result<(), String> {
+            if same_path(path, self.keep) {
+                return Err("In use".into());
+            }
+            self.bin.recycle(path)
+        }
+    }
+    let record = loaded(&r);
+    let mut bin = Refusing {
+        keep: &r.two,
+        bin: TestBin::new(&r.dir),
+    };
+    let mut gate = TestGate::new();
+    let report = undo_with(&r.record_path, &record, &r.library, &mut gate, &mut bin);
+    assert_eq!(report.removed_notes, std::slice::from_ref(&r.one));
+    assert_eq!(loaded(&r).state, State::UndoPending);
+    std::fs::rename(bin.bin.held(&r.one), &r.one).unwrap();
+
+    let report = undo(&r.record_path, &loaded(&r), &r.library, &mut gate);
+    assert!(r.one.exists() && !r.two.exists(), "{report:?}");
+    assert!(r.copy("c.png").exists(), "{report:?}");
+    assert!(report.shown.contains(r.copy("c.png")), "{report:?}");
+}

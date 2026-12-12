@@ -53,8 +53,19 @@ fn a_partial_split_undo_retires_its_claim_on_a_preexisting_note_it_unlinked() {
     assert_eq!(partial.bin_failures.len(), 1, "{partial:?}");
     let pending = load(&path, &library).unwrap();
     assert_eq!(pending.state, State::UndoPending);
-    let remaining: Vec<_> = pending.notes.iter().map(|note| &note.path).collect();
-    assert_eq!(remaining, [&made]);
+    let earlier = Record {
+        started_secs: secs - 1,
+        started: utc(secs - 1),
+        ..record
+    };
+    let claims = claimed_later(&earlier, &library);
+    assert!(!claims.claims(&existing));
+    assert!(claims.claims(&made));
+    assert_eq!(
+        pending.notes.len(),
+        2,
+        "the run still has both history rows"
+    );
     assert!(existing.is_file());
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -88,7 +99,7 @@ fn a_parts_plan_recognizes_its_own_record_when_only_the_group_uses_a_verbatim_pa
 #[test]
 fn approved_undo_refuses_a_note_that_only_became_removable_after_confirmation() {
     let m = Making::new();
-    let path = m.complete();
+    let path = complete_with_link_receipt(&m, false, false);
     let record = load(&path, &m.library).unwrap();
     let other = m.library.join("Other.md");
     write_file(&other, &format!("# Other\n\n{}\n", m.new[0].line));
@@ -193,4 +204,178 @@ fn the_parts_link_writer_keeps_a_relative_path_that_reaches_the_note_through_an_
         "{done:?}"
     );
     assert_eq!(done.removed_links, 1, "{done:?}");
+}
+
+fn complete_with_link_receipt(m: &Making, owner_link: bool, mixed: bool) -> PathBuf {
+    let (path, mut record) = m.start();
+    let count = if mixed || !owner_link { 2 } else { 1 };
+    for note in &m.new[..count] {
+        write_file(&note.path, &note.text);
+        record
+            .mark_note_made(&path, &m.library, &note.path)
+            .unwrap();
+    }
+    if owner_link {
+        let note = &m.new[0];
+        let link = Link {
+            path: note.path.clone(),
+            title: link_parts(&note.line).0,
+            sections: note.sections.clone(),
+            line: note.line.clone(),
+        };
+        write_file(&m.inbox, &with_links_added(&m.inbox(), &[link]));
+    }
+    record
+        .link_made_notes(&path, &m.library, &mut TestGate::new())
+        .unwrap();
+    assert_eq!(record.added.len(), usize::from(mixed || !owner_link));
+    write_file(&m.dest.file.path, &m.dest.file.after);
+    record
+        .save_parts_outcome(&path, &m.library, &m.source.after, &[])
+        .unwrap();
+    write_file(&m.source.path, &m.source.after);
+    record.state = State::Done;
+    record.close(&path, &m.library).unwrap();
+    path
+}
+
+#[test]
+fn an_owner_link_skipped_by_the_parts_writer_cannot_be_removed_on_approval() {
+    check_skipped_owner_link(false);
+}
+
+#[test]
+fn proof_of_one_added_link_does_not_claim_an_owner_link_in_the_same_batch() {
+    check_skipped_owner_link(true);
+}
+
+fn check_skipped_owner_link(mixed: bool) {
+    let m = Making::new();
+    let path = complete_with_link_receipt(&m, true, mixed);
+    let record = load(&path, &m.library).unwrap();
+    let before = m.inbox();
+    let mut gate = TestGate::new();
+    let mut bin = TestBin::new(&m.dir);
+    let approved = prepare(&record, &m.library);
+    assert_eq!(approved.links[0].1.len(), if mixed { 2 } else { 1 });
+    let report = undo_with_approved(&path, &record, &m.library, &mut gate, &mut bin, &approved);
+    assert!(report.refusal.is_some(), "mixed={mixed}: {report:?}");
+    assert!(gate.removed.is_empty() && bin.calls.is_empty());
+    assert_eq!(read(&m.source.path), m.source.after);
+    assert_eq!(read(&m.dest.file.path), m.dest.file.after);
+    assert_eq!(m.inbox(), before);
+    assert!(m.new[0].path.is_file());
+    assert_eq!(load(&path, &m.library).unwrap(), record);
+}
+
+#[test]
+fn approved_undo_refuses_a_changed_post_add_digest_even_if_the_links_match() {
+    let m = Making::new();
+    let path = complete_with_link_receipt(&m, false, false);
+    let record = load(&path, &m.library).unwrap();
+    let approved = prepare(&record, &m.library);
+    let changed = format!("{}\nAn owner's edit.\n", m.inbox());
+    write_file(&m.inbox, &changed);
+    let mut gate = TestGate::new();
+    let mut bin = TestBin::new(&m.dir);
+    let report = undo_with_approved(&path, &record, &m.library, &mut gate, &mut bin, &approved);
+    assert!(report.refusal.is_some(), "{report:?}");
+    assert!(gate.removed.is_empty() && bin.calls.is_empty());
+    assert_eq!(m.inbox(), changed);
+    assert_eq!(read(&m.source.path), m.source.after);
+}
+
+#[test]
+fn a_legacy_retry_through_an_alias_uses_the_checkpoint_instead_of_its_old_record() {
+    let m = Making::new();
+    let path = m.complete();
+    let record = load(&path, &m.library).unwrap();
+    let before = m.inbox();
+    let mut gate = TestGate::new();
+    let mut bin = TestBin::new(&m.dir);
+    bin.refuse = Some("In use".into());
+    let first = undo_with(&path, &record, &m.library, &mut gate, &mut bin);
+    assert_eq!(first.removed_links, 2, "{first:?}");
+    write_file(&m.inbox, &before);
+
+    let alias = m.library.join("..").join("library");
+    let report = undo(&path, &record, &alias, &mut gate);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_links, 0, "{report:?}");
+    assert_eq!(report.held_back.len(), 2, "{report:?}");
+    assert_eq!(m.inbox(), before);
+}
+
+#[test]
+fn a_copies_constructor_record_can_retry_without_reclaiming_the_links() {
+    let r = super::copies::run("copies-retry-identity");
+    assert!(r.record.source.path.as_os_str().is_empty());
+    let before = read(&r.group);
+    let mut gate = TestGate::new();
+    let mut bin = TestBin::new(&r.dir);
+    bin.refuse = Some("In use".into());
+    let first = undo_with(&r.record_path, &r.record, &r.library, &mut gate, &mut bin);
+    assert_eq!(first.removed_links, 2, "{first:?}");
+    assert_eq!(
+        load(&r.record_path, &r.library).unwrap().state,
+        State::UndoPending
+    );
+    write_file(&r.group, &before);
+    let report = undo(&r.record_path, &r.record, &r.library, &mut gate);
+    assert_eq!(report.removed_links, 0, "{report:?}");
+    assert!(r.copy.is_file());
+    assert_eq!(read(&r.group), before);
+}
+
+#[test]
+fn a_legacy_retry_refuses_an_unresolved_record_identity() {
+    let m = Making::new();
+    let path = m.complete();
+    let record = load(&path, &m.library).unwrap();
+    let before = m.inbox();
+    let mut gate = TestGate::new();
+    let mut bin = TestBin::new(&m.dir);
+    bin.refuse = Some("In use".into());
+    let first = undo_with(&path, &record, &m.library, &mut gate, &mut bin);
+    assert_eq!(first.removed_links, 2, "{first:?}");
+    write_file(&m.inbox, &before);
+    let mut other = record;
+    other.instruction.push_str(" Another run.");
+    let report = undo(&path, &other, &m.library, &mut gate);
+    assert!(report.refusal.is_some(), "{report:?}");
+    assert_eq!(m.inbox(), before);
+}
+
+#[test]
+fn an_undone_parts_run_keeps_its_history_counts() {
+    let m = Making::new();
+    let path = m.complete();
+    let mut expected = load(&path, &m.library).unwrap();
+    expected.state = State::Undone;
+    let report = m.undo(&path);
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+    let done = load(&path, &m.library).unwrap();
+    assert_eq!(done.state, State::Undone);
+    assert_eq!(done.parts_sentence(), expected.parts_sentence());
+}
+
+#[test]
+fn approved_undo_refuses_a_record_replaced_after_planning() {
+    let m = Making::new();
+    let path = complete_with_link_receipt(&m, false, false);
+    let record = load(&path, &m.library).unwrap();
+    let approved = prepare(&record, &m.library);
+    let before = m.inbox();
+    let (p, lib, mut replacement) = (path.clone(), m.library.clone(), record.clone());
+    replacement.instruction.push_str(" changed");
+    seal::AFTER_PLAN.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || replacement.close(&p, &lib).unwrap()));
+    });
+    let mut gate = TestGate::new();
+    let mut bin = TestBin::new(&m.dir);
+    let report = undo_with_approved(&path, &record, &m.library, &mut gate, &mut bin, &approved);
+    assert!(report.refusal.is_some(), "{report:?}");
+    assert!(gate.removed.is_empty() && bin.calls.is_empty());
+    assert_eq!(m.inbox(), before);
+    assert_eq!(read(&m.source.path), m.source.after);
 }

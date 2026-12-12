@@ -300,21 +300,25 @@ ROADMAP row.
 
 ## The review of mdedit #63 (2026-12-12)
 
-- **Planned and committed link ownership (finding 1).** The version-2 record can still
-  mistake an owner's identical line for the run's when the outcome confirms it. A
-  per-note receipt requires a record format and write API that preserve literal callers
-  and support applications that write the lines themselves. This is in
+- **Planned and committed link ownership (finding 1).** Approved undo requires each
+  group's current text to match the recorded post-add digest. For every exact target,
+  section and line, the increase over the receipt's before-text must cover the number
+  of removals. A missing or ambiguous receipt refuses the whole undo before any write,
+  including when the same batch really added another link. Per-note receipts are in
   [ROADMAP.md](../ROADMAP.md#filing-parts-into-new-notes-2026-12-12).
 - **Retry after partial undo (finding 2).** After each successful write or removal,
-  undo saves an `UndoPending` record with only the outstanding claims. A retry with an
-  older copy uses the pending record on disk. If a checkpoint cannot be written, undo
+  undo saves an `UndoPending` record with its outstanding claims and its history and
+  dependency rows. A legacy retry matches the run's identity across library aliases
+  and constructor paths, uses the pending record on disk, and refuses a mismatch. A
+  restored note can still protect a picture or a copied file. If a checkpoint cannot be written, undo
   stops before the next operation and reports the error in `UndoReport::mark_error`.
   Recovering from a process exit or a failed write between the operation and the
   checkpoint requires a durable record of work in progress and is in the roadmap.
 - **Execution bounded by confirmation (finding 3).** Give `runs::undo_with_approved`
   the record and the `UndoPlan` from `prepare` used for confirmation. It recomputes
-  the plan and refuses before writing if the record differs or any action would extend
-  the approved plan. Link removals are counted by file, path, section and line. Show a
+  the plan, reads the record again, and refuses before writing if it differs or any
+  action would extend the approved plan. Link removals are counted by file, path,
+  section and line. Show a
   fresh plan on refusal. The earlier `undo` and `undo_with` entry points still prepare
   their own plan.
 - **Group counts and library roots (finding 4).** An identical line in a different
@@ -446,3 +450,15 @@ server. Those configurations passed 667, 396 and 22 tests respectively, with 11
 ignored in the combined UI run. The catalogue and unsafe-list checks passed. This work
 used headless tests on Windows. Linux, macOS and mdedit on the new pin were outside
 this run.
+
+The second review of toolkit #376 ran on Windows with Rust 1.99.1. The eleven
+regressions failed before their fixes or with the relevant check removed. They
+covered missing and mixed-batch link receipts, a changed group digest, a replaced
+record, alias and constructor retries, an unresolved identity, a restored note
+and its picture, both move dependency cases, and the history counts. All 297
+focused undo tests passed. Formatting, workspace and no-default-features app
+Clippy, the catalogue check and the unsafe-list check passed. The release
+workspace run with no fail-fast and four test threads passed 5,768 tests, with
+154 ignored and only the known showcase-light golden failure. The earlier process
+timeouts cleared on that run. Verification covered the toolkit headlessly on
+Windows. The editor still needs to opt in to the approved entry point.

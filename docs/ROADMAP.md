@@ -600,15 +600,11 @@ From the review of mdedit #51 (finding 9, and the gap left after its fix), of to
   back with the same no-replace rename (or leave it under the aside name and say so). Needs a
   test on Linux and macOS that swaps the file between the check and the removal (a hook like
   `seal::AFTER_PLAN`); not run on this machine, which is Windows, so not changed here.
-- **Separate planned and committed link ownership** (toolkit #371 finding 4 and mdedit #63
-  toolkit finding 1). Version 2 uses `NoteRec::line` for both states. Undo keeps an
-  unconfirmed line after a run dies before its add. Saving the outcome, or keeping an
-  `Added` receipt for the group, can still confirm a planned line that the owner added
-  between marking the note and calling the gate. Reproduced by writing the owner's identical
-  line, calling `link_made_notes` (which skips it), saving the outcome and undoing.
-  Keep a per-note receipt in a new record format and a write API that can accept receipts
-  from applications that write their own lines. Migrate existing records and literal
-  callers through an additive API before changing the meaning of `NoteRec::line`.
+- **Record a per-note link receipt.** Approved undo now proves its removals from the
+  before-text and post-add digest. A future record format can track planned and committed
+  lines separately and accept receipts from applications that write their own lines. This
+  would let undo verify ownership after unrelated edits to the group file. Migrate existing
+  records and literal callers through an additive API.
 - **Recover an interrupted undo checkpoint** (mdedit #63 toolkit finding 2). Undo saves the
   remaining claims after each successful operation and stops if that save fails. A process
   that dies or loses the record write between a successful gate or bin operation and its

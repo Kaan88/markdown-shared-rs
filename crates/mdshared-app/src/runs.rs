@@ -4339,6 +4339,9 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
     // holds what the last one wrote (audit 4, W1).
     if record.kind == Kind::Rewrite {
         for (first, last) in rewrite_chains(record) {
+            if last.written.is_empty() {
+                continue;
+            }
             match digest_of(&first.path) {
                 None => plan.restore_gone += 1,
                 Some(d) if d.eq_ignore_ascii_case(&last.written) => {
@@ -4413,6 +4416,9 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
     // Each recorded note: its line, then its file.
     let mut removals: Vec<LinkRemoval> = Vec::new();
     for note in &record.notes {
+        if record.state == State::UndoPending && !note.created && note.line.is_empty() {
+            continue;
+        }
         if note.created && later_run_wrote(&note.path) {
             plan.later.push(note.path.clone());
             continue;
@@ -4798,9 +4804,13 @@ fn claimed_later_from(
         later
             .lines
             .extend(other.notes.iter().filter(|n| !n.line.is_empty()).map(line));
-        later
-            .paths
-            .extend(other.notes.iter().map(|n| n.path.clone()));
+        later.paths.extend(
+            other
+                .notes
+                .iter()
+                .filter(|n| other.state != State::UndoPending || n.created || !n.line.is_empty())
+                .map(|n| n.path.clone()),
+        );
         later
             .paths
             .extend(other.pictures.iter().map(|p| p.path.clone()));
@@ -5053,7 +5063,8 @@ pub fn undo_with(
 /// library again and refuses before any write if the record changed, the approved plan was
 /// refused, or the new plan would remove any additional link, note, picture, group file or
 /// folder, or put back any additional original. The actual plan may do less if a file changed.
-/// A refusal is returned in [`UndoReport::refusal`]. The caller can prepare a new confirmation.
+/// Link removals require an add receipt that matches the group file and proves the run added
+/// each occurrence. A refusal is returned in [`UndoReport::refusal`] before any write.
 pub fn undo_with_approved(
     path: &Path,
     record: &Record,
@@ -5091,6 +5102,99 @@ fn within_approval(plan: &UndoPlan, approved: &UndoPlan) -> bool {
         })
 }
 
+/// Compare the parts of a run which survive a checkpoint. An empty path was serialized as
+/// the library itself by older constructors. Aliases of an actual path identify the same file.
+fn same_undo_run(expected: &Record, current: &Record, library: &Path) -> bool {
+    fn same_slot(left: &Path, right: &Path, library: &Path) -> bool {
+        let left = if left.as_os_str().is_empty() {
+            library
+        } else {
+            left
+        };
+        let right = if right.as_os_str().is_empty() {
+            library
+        } else {
+            right
+        };
+        same_path(left, right)
+            || same_path(
+                &crate::paths::comparable(left),
+                &crate::paths::comparable(right),
+            )
+    }
+    expected.version == current.version
+        && expected.kind == current.kind
+        && expected.started == current.started
+        && expected.instruction == current.instruction
+        && expected.sent == current.sent
+        && expected.source.len == current.source.len
+        && expected.source.sha256 == current.source.sha256
+        && expected.source.recycled == current.source.recycled
+        && same_slot(&expected.source.path, &current.source.path, library)
+        && expected.group.name == current.group.name
+        && same_slot(&expected.group.file, &current.group.file, library)
+        && same_slot(&expected.group.home, &current.group.home, library)
+        && current.notes.iter().all(|note| {
+            expected.notes.iter().any(|old| {
+                same_slot(&old.path, &note.path, library)
+                    && old.sha256 == note.sha256
+                    && old.ranges == note.ranges
+            })
+        })
+}
+
+/// An approval says which links may go. The add receipt still has to prove the run put
+/// them there. A matching line already in the before-text is the owner's unless the
+/// number of matching occurrences increased.
+fn unproven_link_file<'a>(record: &Record, plan: &'a UndoPlan) -> Option<&'a Path> {
+    plan.links.iter().find_map(|(file, removals)| {
+        let proven = record
+            .added
+            .iter()
+            .find(|a| same_file(&a.file, file))
+            .and_then(|added| {
+                let after = library_text_of(file)?;
+                crate::update::sha256_hex(after.as_bytes())
+                    .eq_ignore_ascii_case(&added.written)
+                    .then_some((&added.before, after))
+            })
+            .is_some_and(|(before, after)| {
+                let base = file.parent().unwrap_or(Path::new(""));
+                let old = library::parse(before, base);
+                let new = library::parse(&after, base);
+                let old_lines: Vec<_> = before.lines().collect();
+                let new_lines: Vec<_> = after.lines().collect();
+                removals.iter().enumerate().all(|(i, removal)| {
+                    let target = link_target(&removal.path, base);
+                    let count_in = |parsed: &Parsed, lines: &[&str]| {
+                        parsed
+                            .entries
+                            .iter()
+                            .filter(|entry| {
+                                same_file(&entry.path, &target)
+                                    && sections_eq(&entry.sections, &removal.sections)
+                                    && lines.get(entry.line.saturating_sub(1)).is_some_and(|line| {
+                                        line.trim_end() == removal.line.trim_end()
+                                    })
+                            })
+                            .count()
+                    };
+                    let requested = removals[..=i]
+                        .iter()
+                        .filter(|other| {
+                            same_file(&link_target(&other.path, base), &target)
+                                && sections_eq(&other.sections, &removal.sections)
+                                && other.line.trim_end() == removal.line.trim_end()
+                        })
+                        .count();
+                    count_in(&new, &new_lines).saturating_sub(count_in(&old, &old_lines))
+                        >= requested
+                })
+            });
+        (!proven).then_some(file.as_path())
+    })
+}
+
 fn undo_checked(
     path: &Path,
     record: &Record,
@@ -5099,35 +5203,44 @@ fn undo_checked(
     bin: &mut dyn Bin,
     approved: Option<&UndoPlan>,
 ) -> UndoReport {
+    let changed =
+        || "The run or its undo plan changed. Review the new plan before undoing.".to_string();
+    let requested_base = library;
+    // Relative paths in the record must not inherit '..' from an alias of the library.
+    let normalized;
+    let library = if library.is_absolute() && has_parent_dir(library) {
+        normalized = crate::paths::comparable(library);
+        normalized.as_path()
+    } else {
+        library
+    };
+    let Ok((current, snapshot)) = inspect_text(path, library) else {
+        return UndoReport {
+            refusal: Some(changed()),
+            ..UndoReport::default()
+        };
+    };
+    let matches = |on_disk: &Record, base: &Path| {
+        on_disk == record || on_disk.to_json(base) == record.to_json(base)
+    };
+    let matches_at = |base: &Path| {
+        Record::from_json(&snapshot, base).is_some_and(|on_disk| matches(&on_disk, base))
+    };
+    let exact = matches(&current, library)
+        || (!same_path(library, requested_base) && matches_at(requested_base))
+        || alternate_record_library(record, library).is_some_and(matches_at);
+    let can_resume = approved.is_none()
+        && matches!(current.state, State::UndoPending | State::Undone)
+        && same_undo_run(record, &current, library);
+    if !exact && !can_resume {
+        return UndoReport {
+            refusal: Some(changed()),
+            ..UndoReport::default()
+        };
+    }
+    let record = &current;
     let mut report = UndoReport::default();
-    let current = load(path, library);
-    let current = if approved.is_some() && current.as_ref() != Some(record) {
-        alternate_record_library(record, library)
-            .and_then(|alternate| load(path, alternate))
-            .filter(|other| other == record)
-            .or(current)
-    } else {
-        current
-    };
-    // Legacy callers can retry with the record they already have. Use the outstanding claims on
-    // disk after a partial undo. A caller binding execution to a confirmation must approve again.
-    let record = if approved.is_none() && seal::standing(record) != Standing::Refused {
-        current
-            .as_ref()
-            .filter(|current| {
-                matches!(current.state, State::UndoPending | State::Undone)
-                    && current.version == record.version
-                    && current.kind == record.kind
-                    && current.started == record.started
-                    && current.source == record.source
-                    && same_file(&current.group.file, &record.group.file)
-            })
-            .unwrap_or(record)
-    } else {
-        record
-    };
-    // The library folder is opened before the plan looks at it, and written through that
-    // handle after, so the folder written to is the one planned against (`runs/confined.rs`).
+    // Pin the folder before planning for unsigned records, as with the legacy entry point.
     let pinned = seal::pin(record, library);
     let (plan, reach) = plan_of(record, library);
     if let Some(why) = &plan.refusal {
@@ -5135,18 +5248,23 @@ fn undo_checked(
         report.plan = Some(plan);
         return report;
     }
-    if approved.is_some_and(|approved| {
-        !within_approval(&plan, approved) || current.as_ref() != Some(record)
-    }) {
-        report.refusal = Some(
-            "The run or its undo plan changed. Review the new plan before undoing.".to_string(),
-        );
-        report.plan = Some(plan);
-        return report;
-    }
-    // A record with no signature is written only inside the library folder, by a way no link
-    // put there since the plan can lead out of (`runs/confined.rs`).
     let writes = seal::Writes::of(record, library, pinned);
+    if let Some(approved) = approved {
+        if !within_approval(&plan, approved)
+            || !read_regular(path, RECORD_MAX, true).is_some_and(|now| now == snapshot.as_bytes())
+        {
+            report.refusal = Some(changed());
+        } else if let Some(file) = unproven_link_file(record, &plan) {
+            report.refusal = Some(format!(
+                "The run's link additions cannot be verified in {}. Nothing was changed.",
+                file.display()
+            ));
+        }
+        if report.refusal.is_some() {
+            report.plan = Some(plan);
+            return report;
+        }
+    }
     let mut disposal = seal::Disposal::of(record, library, bin);
     let mut work = UndoWork::new(path, record, library, &writes);
     if record.kind == Kind::Rewrite {
@@ -5173,16 +5291,17 @@ fn undo_checked(
             return work.finish(plan, report);
         }
     }
-    // A note the move rewrote and undo kept (changed since, open with changes not saved, or its
-    // original not back) still leads to the copies: those stay with it.
-    let kept_notes: Vec<(PathBuf, String)> = record
+    // Even a note restored in a previous attempt can now refer to a copy. Keep the
+    // dependency paths after retiring the restore claims, and read what they hold today.
+    let kept_notes: Vec<_> = record
         .originals
         .iter()
-        .filter(|o| !was_removed(record, &o.path))
-        .filter(|o| report.restore_kept.iter().any(|k| same_path(k, &o.path)))
-        .filter_map(|o| {
-            let bytes = read_regular(&o.path, DIGEST_MAX_BYTES, false)?;
-            Some((o.path.clone(), String::from_utf8_lossy(&bytes).into_owned()))
+        .map(|o| &o.path)
+        .chain(record.removed.iter().map(|r| &r.path))
+        .filter(|p| has_extension(p, &["md", "markdown"]))
+        .filter_map(|path| {
+            let bytes = read_regular(path, DIGEST_MAX_BYTES, false)?;
+            Some((path, String::from_utf8_lossy(&bytes).into_owned()))
         })
         .collect();
     let led_to = |copy: &Path| {
@@ -5279,7 +5398,13 @@ fn undo_checked(
             Ok(()) => {
                 report.removed_pictures.push(picture.clone());
                 if !work.save(&mut report, |remaining| {
-                    remaining.pictures.retain(|p| !same_path(&p.path, picture));
+                    for claim in remaining
+                        .pictures
+                        .iter_mut()
+                        .filter(|p| same_path(&p.path, picture))
+                    {
+                        claim.created = false;
+                    }
                 }) {
                     return work.finish(plan, report);
                 }
@@ -5663,12 +5788,7 @@ impl<'a> UndoWork<'a> {
                     }) else {
                         continue;
                     };
-                    if remaining.notes[at].created {
-                        remaining.notes[at].line.clear();
-                    } else {
-                        // The link was this run's only claim on a preexisting note.
-                        remaining.notes.remove(at);
-                    }
+                    remaining.notes[at].line.clear();
                 }
             }
         })
@@ -5676,7 +5796,14 @@ impl<'a> UndoWork<'a> {
 
     fn note_removed(&mut self, note: &Path, report: &mut UndoReport) -> bool {
         self.save(report, |remaining| {
-            remaining.notes.retain(|n| !same_path(&n.path, note))
+            for claim in remaining
+                .notes
+                .iter_mut()
+                .filter(|n| same_path(&n.path, note))
+            {
+                claim.created = false;
+                claim.line.clear();
+            }
         })
     }
 
@@ -5693,8 +5820,22 @@ impl<'a> UndoWork<'a> {
                     original.written.clone_from(&original.sha256);
                 }
             } else {
-                remaining.originals.retain(|o| !same_path(&o.path, path));
-                remaining.removed.retain(|r| !same_path(&r.path, path));
+                for original in remaining
+                    .originals
+                    .iter_mut()
+                    .filter(|o| same_path(&o.path, path))
+                {
+                    original.written.clear();
+                }
+                // On a removed-original row, this flag records that undo created the
+                // original again. Keep the row as a dependency for other restores.
+                for removed in remaining
+                    .removed
+                    .iter_mut()
+                    .filter(|r| same_path(&r.path, path))
+                {
+                    removed.created = true;
+                }
             }
         })
     }
@@ -5818,7 +5959,7 @@ fn removed_bytes(record: &Record, r: &PictureRec) -> Option<Vec<u8>> {
 /// folder that is still there; each note it rewrote while it holds what the run wrote. One that
 /// is there already as it was needs nothing; one changed since is kept, and listed.
 fn put_back_plan(record: &Record, plan: &mut UndoPlan) {
-    for r in &record.removed {
+    for r in record.removed.iter().filter(|r| !r.created) {
         match std::fs::symlink_metadata(&r.path) {
             Ok(_) if digest_of(&r.path).is_some_and(|d| d.eq_ignore_ascii_case(&r.sha256)) => {}
             Ok(_) => plan.put_back_kept.push(r.path.clone()),
@@ -5833,7 +5974,7 @@ fn put_back_plan(record: &Record, plan: &mut UndoPlan) {
         }
     }
     for o in &record.originals {
-        if was_removed(record, &o.path) {
+        if o.written.is_empty() || was_removed(record, &o.path) {
             continue;
         }
         match digest_of(&o.path) {
@@ -8877,6 +9018,9 @@ mod tests {
             let mut gate = TestGate::new();
             if old {
                 record.added.clear();
+                record
+                    .close(&path, &library)
+                    .expect("a record from before receipts");
             } else {
                 gate.plain = true;
             }
