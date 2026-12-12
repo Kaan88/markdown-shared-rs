@@ -37,7 +37,7 @@ mod made;
 mod seal;
 
 pub use key::{KeyStatus, key_status};
-pub use made::{PartsNewNote, start_parts_new};
+pub use made::{PartsNewNote, PartsOptions, start_parts_new, start_parts_with_kept};
 pub(crate) use seal::move_refusal;
 pub use seal::{RECORD_NOT_CHECKED, Standing, UNSIGNED_MOVE, standing};
 #[cfg(test)]
@@ -545,7 +545,8 @@ pub struct Record {
     pub notes: Vec<NoteRec>,
     pub pictures: Vec<PictureRec>,
     /// The section headings the run wrote into a library file, outermost first, so undo can take
-    /// them out when nothing is under them.
+    /// them out when nothing is under them. Parts runs also store tagged line ranges here,
+    /// exposed by [`Record::parts_kept`] and stored as `kept_parts` in JSON.
     pub sections_added: Vec<Vec<String>>,
     /// What a [`Kind::Move`] did: the files it moved, the lines it rewrote and the folders it
     /// removed. `None` for a split, whose record has no such part.
@@ -1002,9 +1003,20 @@ impl Record {
             s.push_str("\n  ");
         }
         s.push_str("],\n");
+        let parts = self.kind == Kind::Parts;
+        if parts {
+            let kept: Vec<_> = self
+                .parts_kept()
+                .map(|(a, b)| format!("[{a}, {b}]"))
+                .collect();
+            if !kept.is_empty() {
+                s.push_str(&format!("  \"kept_parts\": [{}],\n", kept.join(", ")));
+            }
+        }
         let headings: Vec<String> = self
             .sections_added
             .iter()
+            .filter(|path| !parts || kept_part_range(path).is_none())
             .map(|path| {
                 let names: Vec<String> = path.iter().map(|x| format!("\"{}\"", esc(x))).collect();
                 format!("[{}]", names.join(", "))
@@ -1148,7 +1160,7 @@ impl Record {
                     .collect()
             })
             .unwrap_or_default();
-        let notes = json
+        let notes: Vec<NoteRec> = json
             .get("notes")
             .and_then(Json::arr)
             .map(|a| {
@@ -1200,7 +1212,7 @@ impl Record {
                     .collect()
             })
             .unwrap_or_default();
-        let sections_added = json
+        let mut sections_added: Vec<_> = json
             .get("sections_added")
             .and_then(Json::arr)
             .map(|a| {
@@ -1217,6 +1229,22 @@ impl Record {
                     .collect()
             })
             .unwrap_or_default();
+        if kind == Kind::Parts {
+            sections_added.extend(
+                json.get("kept_parts")
+                    .and_then(Json::arr)
+                    .into_iter()
+                    .flatten()
+                    .take(crate::parts::MAX_PARTS)
+                    .filter_map(|pair| {
+                        let pair = pair.arr()?;
+                        let a = pair.first()?.usize()?;
+                        let b = pair.get(1)?.usize()?;
+                        (a >= 1 && a <= b && notes.iter().any(|n| n.ranges.contains(&(a, b))))
+                            .then(|| kept_part((a, b)))
+                    }),
+            );
+        }
         let pictures = json
             .get("pictures")
             .and_then(Json::arr)
@@ -1455,6 +1483,16 @@ impl Record {
     /// Whether this is a rewrite's record (5.6, D-074).
     pub fn is_rewrite(&self) -> bool {
         self.kind == Kind::Rewrite
+    }
+
+    /// The copied parts' one-based, inclusive source ranges. While a run is writing these are
+    /// planned copies. Saving the outcome drops the ranges of destinations that failed.
+    /// Older records and other run kinds have none.
+    pub fn parts_kept(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.sections_added
+            .iter()
+            .filter(|_| self.kind == Kind::Parts)
+            .filter_map(|entry| kept_part_range(entry))
     }
 
     /// The row in "AI runs…" for a run of parts, or `None` for another kind. The counts come
@@ -1740,10 +1778,34 @@ impl Record {
         saved
             .notes
             .retain(|note| note.created || made::has_original(&originals, &note.path));
+        saved.sections_added.retain(|entry| {
+            kept_part_range(entry)
+                .is_none_or(|range| saved.notes.iter().any(|note| note.ranges.contains(&range)))
+        });
         saved.close_locked(path, library, lock)?;
         *self = saved;
         Ok(())
     }
+}
+
+// Record has public struct literals. Tag these internally so the existing storage can hold
+// both headings and kept ranges while their JSON keys remain distinct.
+const KEPT_PART: &str = "\0kept_part";
+
+fn kept_part((first, last): (usize, usize)) -> Vec<String> {
+    vec![KEPT_PART.into(), first.to_string(), last.to_string()]
+}
+
+fn kept_part_range(entry: &[String]) -> Option<(usize, usize)> {
+    let [tag, first, last] = entry else {
+        return None;
+    };
+    if tag != KEPT_PART {
+        return None;
+    }
+    let first = first.parse().ok()?;
+    let last = last.parse().ok()?;
+    (first > 0 && first <= last).then_some((first, last))
 }
 
 /// A text file's before and after text, and whether its original began with a UTF-8 byte order
@@ -1837,7 +1899,14 @@ pub fn start_parts(
     source: &RewriteFile,
     notes: &[PartsNote],
 ) -> io::Result<(PathBuf, Record)> {
-    start_parts_of(library, instruction, sent, source, notes, &[], None)
+    start_parts_of(
+        library,
+        instruction,
+        sent,
+        source,
+        notes,
+        PartsOptions::default(),
+    )
 }
 
 /// [`start_parts`], and [`start_parts_new`]'s planned new notes (none for `start_parts`).
@@ -1847,11 +1916,15 @@ fn start_parts_of(
     sent: Option<Sent>,
     source: &RewriteFile,
     notes: &[PartsNote],
-    new_notes: &[PartsNewNote],
-    listed_in: Option<&Path>,
+    options: PartsOptions<'_>,
 ) -> io::Result<(PathBuf, Record)> {
     let base = record_library(library);
     let library = base.as_ref();
+    let PartsOptions {
+        new_notes,
+        listed_in,
+        kept,
+    } = options;
     if notes
         .iter()
         .flat_map(|note| &note.ranges)
@@ -1912,6 +1985,17 @@ fn start_parts_of(
     if !new_notes.is_empty() {
         made::check_planned(library, source, new_notes, listed_in, &paths)?;
     }
+    if kept.len() > crate::parts::MAX_PARTS
+        || kept.iter().any(|range| {
+            !notes.iter().any(|note| note.ranges.contains(range))
+                && !new_notes.iter().any(|note| note.ranges.contains(range))
+        })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "A kept range must belong to a planned part.",
+        ));
+    }
     let original = original_of(source);
     let (secs, started) = now_utc();
     let mut record = Record {
@@ -1937,7 +2021,7 @@ fn start_parts_of(
         folders: Vec::new(),
         notes: Vec::new(),
         pictures: Vec::new(),
-        sections_added: Vec::new(),
+        sections_added: kept.iter().copied().map(kept_part).collect(),
         moved: None,
         originals: vec![original],
         added: Vec::new(),

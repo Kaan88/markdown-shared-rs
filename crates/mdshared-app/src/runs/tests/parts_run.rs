@@ -895,3 +895,56 @@ fn a_corrupt_saved_note_original_is_reported_as_unreadable_not_edited() {
     assert_text(note, &note.after);
     assert_text(&f.source, &f.source.before);
 }
+
+#[test]
+fn kept_part_ranges_survive_the_locked_write_and_undo_only_lists_successful_copies() {
+    let f = Filing::new();
+    let (path, mut run) = start_parts_with_kept(
+        &f.library,
+        "File by topic.",
+        None,
+        &f.source,
+        &f.notes,
+        PartsOptions {
+            kept: &[(1, 1), (3, 3)],
+            ..PartsOptions::default()
+        },
+    )
+    .unwrap();
+    let kept = |r: &Record| r.parts_kept().collect::<Vec<_>>();
+    assert_eq!(kept(&load(&path, &f.library).unwrap()), [(1, 1), (3, 3)]);
+    f.write_notes(2);
+    run.write_parts_source(
+        &path,
+        &f.library,
+        "Soup\r\nTea\r\nKeep me",
+        &[f.notes[2].file.path.clone()],
+    )
+    .unwrap();
+    assert_text(&f.source, "Soup\r\nTea\r\nKeep me");
+    assert_eq!(kept(&load(&path, &f.library).unwrap()), [(1, 1)]);
+    let report = f.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    for file in f.files() {
+        assert_text(file, &file.before);
+    }
+    assert_eq!(kept(&load(&path, &f.library).unwrap()), [(1, 1)]);
+}
+
+#[test]
+fn a_run_refuses_a_kept_range_that_does_not_name_a_planned_part() {
+    let f = Filing::new();
+    let result = start_parts_with_kept(
+        &f.library,
+        "",
+        None,
+        &f.source,
+        &f.notes,
+        PartsOptions {
+            kept: &[(1, 2)],
+            ..PartsOptions::default()
+        },
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert!(list(&f.library).is_empty());
+}

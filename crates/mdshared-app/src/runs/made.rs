@@ -69,15 +69,42 @@ pub fn start_parts_new(
     new_notes: &[PartsNewNote],
     listed_in: Option<&Path>,
 ) -> io::Result<(PathBuf, Record)> {
-    super::start_parts_of(
+    start_parts_with_kept(
         library,
         instruction,
         sent,
         source,
         notes,
-        new_notes,
-        listed_in,
+        PartsOptions {
+            new_notes,
+            listed_in,
+            kept: &[],
+        },
     )
+}
+
+/// The optional new notes, their listing and the ranges copied while staying in the source.
+#[derive(Default)]
+pub struct PartsOptions<'a> {
+    /// Planned new notes, as in [`start_parts_new`].
+    pub new_notes: &'a [PartsNewNote],
+    /// The library file that lists them.
+    pub listed_in: Option<&'a Path>,
+    /// The one-based, inclusive ranges of planned copies. Each must match a planned part.
+    pub kept: &'a [(usize, usize)],
+}
+
+/// Starts [`start_parts_new`]'s record and also records the planned copies. The keep ranges
+/// describe the choice in review. The source replacement and undo still use the file digests.
+pub fn start_parts_with_kept(
+    library: &Path,
+    instruction: &str,
+    sent: Option<Sent>,
+    source: &RewriteFile,
+    notes: &[PartsNote],
+    options: PartsOptions<'_>,
+) -> io::Result<(PathBuf, Record)> {
+    super::start_parts_of(library, instruction, sent, source, notes, options)
 }
 
 fn invalid(message: String) -> io::Error {

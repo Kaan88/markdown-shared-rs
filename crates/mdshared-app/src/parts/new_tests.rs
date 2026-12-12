@@ -1021,3 +1021,44 @@ fn five_hundred_hostile_answers_do_not_panic_and_every_note_made_is_proved_and_w
     assert!(made_notes > 300, "{made_notes}");
     assert!(sent_routes > 50, "{sent_routes}");
 }
+
+#[test]
+fn keeping_a_part_still_proves_its_destination_and_excludes_it_from_source_cuts() {
+    let mut p = the_wiki_dump();
+    assert!(p.set_part_kept(0, true));
+    assert!(p.set_part_kept(1, true));
+    assert!(p.part_moves(0) && p.part_moves(1));
+    let pasta = p.compose_note(0).unwrap().unwrap();
+    let rust = made(&p, 0);
+    assert!(pasta.text.contains("- pasta with garlic\n"));
+    assert!(rust.text.contains("- cargo builds\n"));
+    assert_eq!(
+        p.prove_note(0, &pasta.text.replace("garlic", "onions")),
+        Err(ProofError::DifferentText)
+    );
+    assert_eq!(
+        p.prove_new_note(0, &rust.file_name, &rust.text.replace("cargo", "make")),
+        Err(ProofError::DifferentText)
+    );
+    assert_eq!(
+        p.compose_source(true, std::slice::from_ref(&pasta.placed))
+            .unwrap(),
+        None
+    );
+    let receipts = [pasta.placed, rust.placed, made(&p, 1).placed];
+    let kept = "# Wiki dump\n\n- cargo builds\n- pasta with garlic\n";
+    assert_eq!(
+        p.compose_source(true, &receipts).unwrap().as_deref(),
+        Some(kept)
+    );
+    assert_eq!(
+        p.prove_source(&receipts, "# Wiki dump\n"),
+        Err(ProofError::DifferentText)
+    );
+    assert_eq!(p.compose_source(false, &receipts).unwrap(), None);
+    assert!(p.set_part_kept(0, false));
+    assert_eq!(
+        p.compose_source(true, &receipts).unwrap().as_deref(),
+        Some("# Wiki dump\n\n- pasta with garlic\n")
+    );
+}

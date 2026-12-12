@@ -349,7 +349,7 @@ impl Plan {
     }
 
     /// Composes and proves source removals for the parts in the supplied receipts, ignoring
-    /// current ticks. Pass receipts for successful writes only (including verified unchanged
+    /// current ticks and leaving marked parts in place. Pass receipts for successful writes only (including verified unchanged
     /// destinations, and new notes that were made). `remove == false` or no placed part gives
     /// `None`: do not write the source.
     pub fn compose_source(
@@ -373,6 +373,7 @@ impl Plan {
 
     /// Checks that the source has only its original lines, in order, minus approved removals
     /// in the receipts and excess blank lines at their joins or at a newly exposed end.
+    /// The keep mark excludes a part from removal even with a valid destination receipt.
     /// If the old last line lacked a break, the new last line also lacks one: the separator
     /// at the new end is not part of a kept line's text.
     pub fn prove_source(&self, written: &[PlacedParts], mut text: &str) -> Result<(), ProofError> {
@@ -421,8 +422,11 @@ impl Plan {
                 if !owned {
                     return Err(ProofError::InvalidReceipt);
                 }
-                *filed.get_mut(i).ok_or(ProofError::InvalidReceipt)? = true;
+                *filed.get_mut(i).ok_or(ProofError::InvalidReceipt)? = !part.keep_in_source();
             }
+        }
+        if !filed.contains(&true) {
+            return Ok(None);
         }
         let cuts = self
             .parts
