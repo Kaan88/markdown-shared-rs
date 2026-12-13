@@ -24,9 +24,12 @@ loops. The store moves owned input and reserves before copying borrowed input. I
 that reservation fails, the decoded still stays on screen. A preview picture reply
 moves the pixels if it owns them and reserves before
 copying a shared picture. Both whole updates and bands reserve their copies fallibly.
-The writer streams frame and picture bytes from those buffers into the preview pipe.
+The writer streams frame, picture and clipboard bytes from their existing buffers into
+the preview pipe.
 On a failed frame copy the server sends an empty whole frame so an idle editor clears
-the previous page. The next request can get a fresh whole frame. The receiver reserves
+the previous page. On the legacy pipe the clear carries the last published source line
+so the older editor keeps its scroll position when the page leads. The next request
+can get a fresh whole frame. The receiver reserves
 the message and pixel buffers fallibly and checks picture dimensions before copying
 RGBA. `Update::apply_owned` moves a validated whole frame into the display and clears
 the display on failure. Borrowed `Update::apply` blanks the old pixels in place on a
@@ -41,10 +44,12 @@ viewport so its frame fits. A reader that accepts the larger 268,435,572-byte
 body calls `wire::advertise_full_frames` before its first request. An older
 version 7 server skips that message. With the capability, the limit includes an
 8192 × 8192 frame and 116 bytes of framing and fixed metadata. Selection and
-clipboard fields that do not fit alongside the pixels arrive in separate
-replies with zero answers. An individual field larger than an entire metadata
-reply is rejected. Clicked pictures that do not fit the primary reply are left
-out. Previously fitting packets keep their encoding.
+clipboard fields that do not fit alongside the pixels arrive in separate replies
+with zero answers and the same gap position. If both clipboard formats together
+exceed a metadata reply, the text is sent alone. Text larger than that reply is
+cut at the last complete UTF-8 character that fits. An individual selection
+larger than a metadata reply is rejected. Clicked pictures that do not fit the
+primary reply are left out. Previously fitting packets keep their encoding.
 The Markdown renderer
 allocates a scroll band before shifting the retained rows. If that allocation fails,
 it repaints the retained viewport and publishes the whole frame at the new position.
@@ -189,7 +194,8 @@ The same version 7 greeting works in both directions with older installations.
    call `cancel_picture()`, and set `top` and `total` to zero. Increment
    `frame_serial` and `generation` and set `changed = true`. A 0 × 0 clear
    queues no source scroll and uses no retry. The same blanking branch works
-   with borrowed `apply`.
+   with borrowed `apply`. Use `page_line()` even with a legacy server because
+   an empty frame may carry the previous source line for older editors.
 4. Remove the failure branch's unconditional `self.sent.view = None`. When
    `display_retry_used` is false and `self.sent.view` is
    `Some((width, height, scale_bits, dark))`, set the flag to true and call
@@ -203,6 +209,37 @@ The same version 7 greeting works in both directions with older installations.
    `read_magic` and `read_update` calls. An older server ignores the advertisement
    and still handles the first actual request. A new server stays within the
    legacy limit for an older editor that sends no advertisement.
+
+## Eighth review
+
+The gap test forces separate selection and clipboard replies because their
+combined size leaves no room for the gap coordinate. It applies the gap before
+checking for an acknowledgement, as the older editor does. The clipboard test
+reads the frame, the plain-text fallback and a subsequent answer from one
+encoded stream. It covers both full plain text and the cut before a multibyte character.
+The legacy clear test forces a frame-publication failure in the server loop,
+installs the blank frame and computes the old editor's page-led source position.
+The same clear provides no page line through `Update::page_line()`.
+
+Each regression passed in the Windows release profile and failed with the
+listed mutation.
+
+| Windows release regression | Single mutation |
+|---|---|
+| `deferred_selection_and_copy_keep_the_gap_in_the_old_editors_apply_order` | Clear the gap on follow-up packets |
+| `deferred_selection_and_copy_keep_the_gap_in_the_old_editors_apply_order` | Omit the gap bytes from the follow-up budget |
+| `an_oversized_clipboard_copy_keeps_the_frame_and_next_reply_on_the_pipe` | Return `InvalidInput` for a clipboard that exceeds the metadata budget |
+| `a_pipe_clear_keeps_the_source_position_when_the_old_editors_page_leads` | Write line zero in the legacy clear |
+
+Windows release tests passed for the workspace (5,924 passed, 155 ignored),
+combined UI features (667 passed, 11 ignored), host alone (396 passed) and
+preview server (65 passed). Formatting, all six Windows Clippy checks, and
+the catalogue, unsafe-code and app-documentation checks passed. The four
+preview and picture crates passed the Linux release cross-check from Windows.
+Linux and macOS runtimes and installed mdedit and mdview binaries were outside
+this run. The tests cover the pipe replies and legacy apply order. No app
+windows or screenshots were used. These changes add no drawing or layout work,
+and no application timings were measured.
 
 ## Seventh review
 

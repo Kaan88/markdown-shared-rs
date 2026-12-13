@@ -859,6 +859,29 @@ fn serve_with_frame_limit(
     }
 }
 
+fn write_pipe_update(
+    out: &mut impl Write,
+    mut update: Update,
+    full_frames: bool,
+    last_line: &mut f32,
+) -> io::Result<()> {
+    let line = update.page_line();
+    let limit = if full_frames {
+        wire::MAX_MESSAGE
+    } else {
+        // Older editors sync from the line even after installing an empty frame.
+        if line.is_none() && !update.is_ack() {
+            update.line = *last_line;
+        }
+        wire::LEGACY_MAX_MESSAGE
+    };
+    wire::write_update_with_limit(out, &update, limit)?;
+    if let Some(line) = line {
+        *last_line = line;
+    }
+    Ok(())
+}
+
 /// `mdview --preview-server`: [`serve`] over standard input and output, after
 /// [`MAGIC`](wire::MAGIC). Ends with the input. Returns the exit code.
 pub fn serve_stdio() -> i32 {
@@ -884,6 +907,7 @@ pub fn serve_stdio() -> i32 {
         }
     });
     let full_frames = || capability.load(Ordering::Relaxed);
+    let mut last_line = 1.0;
     serve_with_frame_limit(
         rx,
         || {
@@ -893,14 +917,7 @@ pub fn serve_stdio() -> i32 {
                 wire::LEGACY_FRAME_BYTES
             }
         },
-        |update| {
-            let limit = if full_frames() {
-                wire::MAX_MESSAGE
-            } else {
-                wire::LEGACY_MAX_MESSAGE
-            };
-            wire::write_update_with_limit(&mut out, &update, limit).is_ok()
-        },
+        |update| write_pipe_update(&mut out, update, full_frames(), &mut last_line).is_ok(),
     );
     0
 }

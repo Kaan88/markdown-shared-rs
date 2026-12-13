@@ -68,6 +68,74 @@ fn a_frame_and_its_deferred_selection_and_copy_answer_the_batch_once() {
 }
 
 #[test]
+fn a_pipe_clear_keeps_the_source_position_when_the_old_editors_page_leads() {
+    for full_frames in [false, true] {
+        let (requests, incoming) = mpsc::channel();
+        let (outgoing, updates) = mpsc::channel();
+        requests
+            .send(Request::View {
+                width: 200,
+                height: 100,
+                scale: 1.0,
+                dark: false,
+            })
+            .unwrap();
+        requests
+            .send(Request::Text {
+                text: text(50),
+                base_dir: None,
+            })
+            .unwrap();
+        requests.send(Request::Scroll { by: 500.0 }).unwrap();
+        let worker = std::thread::spawn(move || {
+            let mut last_line = 1.0;
+            serve(incoming, |update| {
+                let mut packet = Vec::new();
+                write_pipe_update(&mut packet, update, full_frames, &mut last_line).unwrap();
+                FAIL_PIXEL_COPY.set(true);
+                outgoing.send(packet).is_ok()
+            });
+        });
+        let receive = || {
+            let packet = updates
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            wire::read_update(&mut packet.as_slice()).unwrap().unwrap()
+        };
+        let frame = receive();
+        requests
+            .send(Request::Text {
+                text: "# Document B".into(),
+                base_dir: None,
+            })
+            .unwrap();
+        let clear = receive();
+        drop(requests);
+        worker.join().unwrap();
+
+        let (mut pixels, mut size) = (Vec::new(), (0, 0));
+        // In the old editor, a successful apply supplies Some(update.line).
+        // While the page leads, it then scrolls the source to that line minus one.
+        let mut apply_while_page_leads = |u: &Update| {
+            assert!(!u.is_ack());
+            assert!(u.apply(&mut pixels, &mut size));
+            f64::from(u.line) - 1.0
+        };
+        let previous_top = apply_while_page_leads(&frame);
+        assert!(previous_top > 0.0);
+        let clear_top = apply_while_page_leads(&clear);
+        if full_frames {
+            assert_eq!(clear.line, 0.0);
+        } else {
+            assert_eq!(clear_top, previous_top);
+        }
+        assert_eq!(size, (0, 0));
+        assert_eq!(clear.page_line(), None);
+        assert_eq!(clear.answers, 1);
+    }
+}
+
+#[test]
 fn a_failed_display_reservation_recovers_the_new_document_on_the_repeated_view() {
     let (requests, incoming) = mpsc::channel();
     let (outgoing, updates) = mpsc::channel();

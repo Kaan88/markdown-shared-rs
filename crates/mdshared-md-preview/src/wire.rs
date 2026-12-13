@@ -662,7 +662,9 @@ pub(crate) fn read_request_with_capability(
 }
 
 /// Writes an update for a reader that has not advertised a larger packet limit.
-/// Selection and clipboard fields that need their own packet follow with zero answers.
+/// Selection and clipboard fields that need their own packet follow with zero answers
+/// and the same gap position. If the clipboard formats together exceed one packet,
+/// the reply carries plain text up to the last complete character that fits.
 pub fn write_update(w: &mut impl Write, u: &Update) -> io::Result<()> {
     write_update_with_limit(w, u, LEGACY_MAX_MESSAGE)
 }
@@ -683,33 +685,29 @@ pub(crate) fn write_update_with_limit(
     } else {
         None
     };
-    let mut copied = if let Some(copied) = u.copied.as_ref() {
-        let bytes = copied
-            .text
-            .len()
-            .checked_add(copied.html.len())
-            .and_then(|n| n.checked_add(8))
-            .ok_or(invalid)?;
-        Some((copied, bytes))
-    } else {
-        None
-    };
+    let follow_up_trailer = EMPTY_TRAILER_BYTES + 4 * usize::from(u.gap_y.is_some());
     let metadata_room = limit
-        .checked_sub(FRAME_PREFIX_BYTES + EMPTY_TRAILER_BYTES)
+        .checked_sub(FRAME_PREFIX_BYTES + follow_up_trailer)
         .ok_or(invalid)?;
     if selection
         .as_ref()
         .is_some_and(|(_, bytes)| *bytes > metadata_room)
-        || copied
-            .as_ref()
-            .is_some_and(|(_, bytes)| *bytes > metadata_room)
     {
         return Err(invalid.into());
     }
+    let mut copied = u.copied.as_ref().and_then(|c| {
+        let room = metadata_room.checked_sub(8)?;
+        match c.text.len().checked_add(c.html.len()) {
+            Some(bytes) if bytes <= room => Some(((c.text.as_str(), c.html.as_str()), bytes + 8)),
+            _ => {
+                let end = c.text.floor_char_boundary(room);
+                Some(((&c.text[..end], ""), end + 8))
+            }
+        }
+    });
 
-    let fixed_trailer = EMPTY_TRAILER_BYTES
+    let fixed_trailer = follow_up_trailer
         + 8 * usize::from(u.task.is_some())
-        + 4 * usize::from(u.gap_y.is_some())
         + u.block
             .flatten()
             .map_or(0, |block| 12 + 8 * usize::from(block.at.is_some()));
@@ -726,13 +724,16 @@ pub(crate) fn write_update_with_limit(
         take_fitting(&mut copied, &mut room),
         limit,
     )?;
-    let follow_up = Update::ack(0);
+    let follow_up = Update {
+        gap_y: u.gap_y,
+        ..Update::ack(0)
+    };
     while selection.is_some() || copied.is_some() {
         let mut room = metadata_room;
         write_update_packet(
             w,
             &follow_up,
-            EMPTY_TRAILER_BYTES,
+            follow_up_trailer,
             take_fitting(&mut selection, &mut room),
             take_fitting(&mut copied, &mut room),
             limit,
@@ -751,7 +752,7 @@ fn write_update_packet(
     u: &Update,
     fixed_trailer: usize,
     selection: Option<(&[[f32; 4]], usize)>,
-    copied: Option<(&Copied, usize)>,
+    copied: Option<((&str, &str), usize)>,
     limit: usize,
 ) -> io::Result<()> {
     let (has, first, count) = u.band.map_or((0, 0, 0), |(a, n)| (1, a, n));
@@ -774,7 +775,7 @@ fn write_update_packet(
     let prefix = prefix.as_flattened();
     let selection_bytes = selection.map_or(0, |(_, bytes)| bytes);
     let mut b = Vec::new();
-    b.try_reserve_exact(fixed_trailer + selection_bytes + copied.map_or(0, |(_, bytes)| bytes))
+    b.try_reserve_exact(fixed_trailer + selection_bytes)
         .map_err(|_| io::ErrorKind::OutOfMemory)?;
     match selection {
         None => put_u32(&mut b, 0),
@@ -788,14 +789,8 @@ fn write_update_packet(
             }
         }
     }
-    match copied {
-        None => put_u32(&mut b, 0),
-        Some((c, _)) => {
-            put_u32(&mut b, 1);
-            put_bytes(&mut b, c.text.as_bytes());
-            put_bytes(&mut b, c.html.as_bytes());
-        }
-    }
+    put_u32(&mut b, u32::from(copied.is_some()));
+    let clipboard_start = b.len();
     match u.task {
         None => put_u32(&mut b, 0),
         Some((at, checked)) => {
@@ -845,6 +840,7 @@ fn write_update_packet(
         .len()
         .checked_add(u.pixels.len())
         .and_then(|size| size.checked_add(b.len()))
+        .and_then(|size| size.checked_add(copied.map_or(0, |(_, bytes)| bytes)))
         .ok_or(io::ErrorKind::InvalidInput)?;
     let picture = u.picture.as_ref().filter(|p| p.is_whole()).and_then(|p| {
         let total = size.checked_add(20)?.checked_add(p.rgba.len())?;
@@ -853,7 +849,18 @@ fn write_update_packet(
     write_header(w, UPDATE, picture.map_or(size, |(_, total)| total))?;
     w.write_all(prefix)?;
     w.write_all(&u.pixels)?;
-    w.write_all(&b)?;
+    // A clipboard reply can take almost an entire packet. Write the borrowed strings
+    // directly, the same way as the frame and picture pixels.
+    if let Some(((text, html), _)) = copied {
+        w.write_all(&b[..clipboard_start])?;
+        for value in [text, html] {
+            w.write_all(&(value.len() as u32).to_le_bytes())?;
+            w.write_all(value.as_bytes())?;
+        }
+        w.write_all(&b[clipboard_start..])?;
+    } else {
+        w.write_all(&b)?;
+    }
     if let Some((p, _)) = picture {
         let header = [1, p.width, p.height, p.capped as u32, p.rgba.len() as u32];
         w.write_all(header.map(u32::to_le_bytes).as_flattened())?;

@@ -125,6 +125,8 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `mdshared-md-preview` keeps the Visual Edit gap on deferred replies and the last source line on a legacy preview clear. Oversized clipboard replies fall back to plain text within the packet limit. [behaviour change: the old editor keeps the gap and the source scroll position, and remains connected after a large copy] [Picture decoding and drawing limits](features/r2-picture-panics.md)
+
 - `mdshared-md-preview` keeps the legacy version 7 send limit until the reader advertises support for full 8K packets. Selection and clipboard fields that do not fit the frame arrive in follow-up replies with zero answers. `Update::page_line()` excludes empty frames from source scrolling. [opt-in: call `wire::advertise_full_frames` on the pipe before the first request] [mdedit pin-move steps and audit](features/r2-picture-panics.md#mdedit-pin-move)
 
 - `mdshared-md-preview` adds `Update::apply_owned` to move validated whole-frame pixels into the display. A failed frame apply hides the old pixels. An exact repeated `Request::View` gets one replay of an unchanged frame, and both ends of the pipe allow an 8K frame with its fixed metadata. [opt-in: use `Update::apply_owned` and a one-retry client failure path] [behaviour change: borrowed apply blanks on failure, and requests that only match after clamping receive an acknowledgement] [action: update the preview reader with the server for maximum-size packets] [mdedit pin-move steps and audit](features/r2-picture-panics.md#mdedit-pin-move)

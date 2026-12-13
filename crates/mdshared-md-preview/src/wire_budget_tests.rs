@@ -134,6 +134,88 @@ fn a_picture_at_the_v7_limit_requires_the_readers_capability() {
 }
 
 #[test]
+fn deferred_selection_and_copy_keep_the_gap_in_the_old_editors_apply_order() {
+    let update = Update {
+        width: 1,
+        height: 12,
+        pixels: vec![1; 48],
+        answers: 3,
+        gap_y: Some(16.0),
+        selection: Some(vec![[1.0; 4]]),
+        copied: Some(Copied {
+            text: "a".repeat(28),
+            html: String::new(),
+        }),
+        ..Update::default()
+    };
+    // The two fields together fit only if the writer forgets the four gap bytes.
+    let limit = FRAME_PREFIX_BYTES + EMPTY_TRAILER_BYTES + 20 + 36;
+    let mut packet = Vec::new();
+    write_update_with_limit(&mut packet, &update, limit).unwrap();
+    let mut input = packet.as_slice();
+    let (mut gap_due, mut gap_y) = (3_u32, None);
+    for part in 0..3 {
+        assert!(u32_at_header(input) <= limit);
+        let received = read_update(&mut input).unwrap().unwrap();
+        // With a gap request active, the old editor applies the gap before checking for an ack.
+        gap_due = gap_due.saturating_sub(received.answers);
+        if gap_due == 0 && received.gap_y != gap_y {
+            gap_y = received.gap_y;
+        }
+        assert_eq!(gap_y, update.gap_y);
+        assert_eq!(received.is_ack(), part != 0);
+        assert_eq!(received.answers, if part == 0 { update.answers } else { 0 });
+        match part {
+            0 => assert_eq!(received.pixels, update.pixels),
+            1 => assert_eq!(received.selection, update.selection),
+            _ => assert_eq!(received.copied, update.copied),
+        }
+    }
+    assert!(input.is_empty());
+}
+
+#[test]
+fn an_oversized_clipboard_copy_keeps_the_frame_and_next_reply_on_the_pipe() {
+    let limit = FRAME_PREFIX_BYTES + EMPTY_TRAILER_BYTES + 56;
+    let prefix = "a".repeat(47);
+    for (text, expected) in [
+        ("whole plain text".to_owned(), "whole plain text"),
+        (format!("{prefix}é!"), prefix.as_str()),
+    ] {
+        let update = Update {
+            width: 1,
+            height: 13,
+            pixels: vec![1; 52],
+            answers: 4,
+            copied: Some(Copied {
+                text,
+                html: "b".repeat(100),
+            }),
+            ..Update::default()
+        };
+        let mut packet = Vec::new();
+        write_update_with_limit(&mut packet, &update, limit).unwrap();
+        write_update_with_limit(&mut packet, &Update::ack(1), limit).unwrap();
+        let mut input = packet.as_slice();
+        let frame = read_update(&mut input).unwrap().unwrap();
+        assert_eq!(frame.answers, update.answers);
+        assert_eq!(frame.pixels, update.pixels);
+        assert!(frame.copied.is_none());
+        assert!(u32_at_header(input) <= limit);
+        let copy = read_update(&mut input).unwrap().unwrap();
+        assert!(copy.is_ack());
+        assert_eq!(copy.answers, 0);
+        let copy = copy.copied.unwrap();
+        assert_eq!(copy.text, expected);
+        assert!(copy.html.is_empty());
+        let next = read_update(&mut input).unwrap().unwrap();
+        assert!(next.is_ack());
+        assert_eq!(next.answers, 1);
+        assert!(input.is_empty());
+    }
+}
+
+#[test]
 fn an_empty_frame_does_not_supply_a_source_scroll_position() {
     assert_eq!(Update::default().page_line(), None);
     assert_eq!(Update::ack(1).page_line(), None);
