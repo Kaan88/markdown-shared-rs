@@ -28,6 +28,25 @@ fn at(secs: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(secs)
 }
 
+#[test]
+fn the_coordinated_open_shares_the_legacy_process_lock() {
+    let dir = scratch("legacy-coordinated");
+    let first = dir.join("First.md");
+    let second = dir.join("Second.md");
+    let other_dir = dir.clone();
+    let other_note = second.clone();
+    MEANWHILE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let error = record_open_coordinated(&other_dir, &other_note, at(2)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        }))
+    });
+    record_open(&dir, &first, at(1)).unwrap();
+    record_open_coordinated(&dir, &second, at(2)).unwrap();
+    let log = std::fs::read_to_string(dir.join(OPENED_FILE)).unwrap();
+    assert!(log.contains("First.md") && log.contains("Second.md"));
+}
+
 /// Writes `path` and sets its last change to `secs` after 1970.
 fn note(path: &Path, secs: u64) {
     std::fs::write(path, "# A note\n").unwrap();

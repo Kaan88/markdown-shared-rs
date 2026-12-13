@@ -681,7 +681,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn random(out: &mut Key) -> io::Result<()> {
+pub(super) fn random(out: &mut Key) -> io::Result<()> {
     windows::random(out)
 }
 
@@ -706,7 +706,7 @@ fn unwrap(bytes: &[u8]) -> io::Result<Option<Key>> {
 
 /// The kernel's generator, as a file: no call that needs `libc`.
 #[cfg(not(windows))]
-fn random(out: &mut Key) -> io::Result<()> {
+pub(super) fn random(out: &mut Key) -> io::Result<()> {
     use std::io::Read;
     std::fs::File::open("/dev/urandom")?.read_exact(out)
 }

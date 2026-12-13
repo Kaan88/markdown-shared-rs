@@ -10,7 +10,6 @@
 //! refused. A part is put only where it can be ticked, and it is ticked there. A new heading or
 //! a new note whose last part leaves is retired: its row is gone and its number is not reused.
 
-use super::compose::contains_part;
 use super::new::{NewNote, Renamed, TitleFault, new_note_file_name, same_group};
 use super::{Check, MAX_NEW_NOTES, Part, Plan, heading, scan, update_open_blocks};
 
@@ -150,14 +149,13 @@ impl Plan {
         moved.under = None;
         moved.heading = None;
         moved.by_hand = true;
+        moved.exact_duplicate_lines = None;
         match note {
             Some(id) => {
                 let note = self.notes.get(id).ok_or(PutFault::UnknownNote)?;
                 moved.note = Some(id);
                 moved.new_note = None;
-                if contains_part(note, &self.source, moved.range.clone()) {
-                    moved.checks.push(Check::AlreadyThere);
-                }
+                moved.find_duplicate(note, &self.source, self.exact_duplicates);
                 update_open_blocks(&mut moved, note, self.source_open);
             }
             None => {

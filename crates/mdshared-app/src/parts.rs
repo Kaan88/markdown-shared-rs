@@ -237,9 +237,26 @@ pub struct Part {
     /// The review put this part where it is ([`Plan::put_part`]), not the answer.
     by_hand: bool,
     keep_in_source: bool,
+    exact_duplicate_lines: Option<Range<usize>>,
 }
 
 impl Part {
+    /// The first proved duplicate's lines in the original destination snapshot, zero-based
+    /// and half-open. Set by [`parse_exact`] and [`parse_new_exact`] when a matching run of
+    /// lines starts outside a verbatim block. Line endings may differ, and every other
+    /// byte of each line must match.
+    pub fn exact_duplicate_lines(&self) -> Option<Range<usize>> {
+        self.exact_duplicate_lines.clone()
+    }
+
+    fn find_duplicate(&mut self, dest: &Destination, source: &Snapshot, exact: bool) {
+        let matched = compose::find_part(dest, source, self.range.clone(), exact);
+        if matched.is_some() {
+            self.checks.push(Check::AlreadyThere);
+        }
+        self.exact_duplicate_lines = if exact { matched } else { None };
+    }
+
     /// The row in [`Plan::new_notes`] of the new note this part goes to, or `None` for a part
     /// filed into a sent note or one that stays. Always `None` in a plan made by [`parse`].
     pub fn new_note(&self) -> Option<usize> {
@@ -322,6 +339,7 @@ pub struct Plan {
     counts: Counts,
     /// What only [`parse_new`] fills: the new notes and what their checks need.
     new: new::State,
+    exact_duplicates: bool,
 }
 
 #[derive(Debug)]
@@ -508,7 +526,13 @@ impl Destination {
 /// beyond the first [`MAX_NOTES`] cannot be named. The plan owns its snapshots, so any
 /// subsequent on-disk change is for the caller to detect before writing.
 pub fn parse(answer: &[u8], source: Note<'_>, notes: &[Note<'_>]) -> Result<Plan, Fault> {
-    parse_with(answer, source, notes, None)
+    parse_with(answer, source, notes, None, false)
+}
+
+/// [`parse`] with exact duplicate proof. A line that differs in spaces or tabs must
+/// be filed as a new insertion. The proved range is [`Part::exact_duplicate_lines`].
+pub fn parse_exact(answer: &[u8], source: Note<'_>, notes: &[Note<'_>]) -> Result<Plan, Fault> {
+    parse_with(answer, source, notes, None, true)
 }
 
 /// [`parse`], with new notes: a part may give `new`, the words of a new note's title, in place
@@ -540,7 +564,19 @@ pub fn parse_new<S: AsRef<str>>(
     folder: &[S],
 ) -> Result<Plan, Fault> {
     let context = new::Context::new(source, notes, folder);
-    parse_with(answer, source, notes, Some(context))
+    parse_with(answer, source, notes, Some(context), false)
+}
+
+/// [`parse_new`] with the exact duplicate proof of [`parse_exact`]. The review keeps
+/// this rule when it moves a part or renames a new note into an existing one.
+pub fn parse_new_exact<S: AsRef<str>>(
+    answer: &[u8],
+    source: Note<'_>,
+    notes: &[Note<'_>],
+    folder: &[S],
+) -> Result<Plan, Fault> {
+    let context = new::Context::new(source, notes, folder);
+    parse_with(answer, source, notes, Some(context), true)
 }
 
 fn parse_with(
@@ -548,6 +584,7 @@ fn parse_with(
     source: Note<'_>,
     notes: &[Note<'_>],
     context: Option<new::Context>,
+    exact_duplicates: bool,
 ) -> Result<Plan, Fault> {
     let text = std::str::from_utf8(answer).map_err(|_| Fault::NotJson)?;
     let object = answer::first_object(text).ok_or(Fault::NoObject)?;
@@ -625,6 +662,7 @@ fn parse_with(
         headings: Vec::new(),
         counts,
         new: new::State::default(),
+        exact_duplicates,
     };
     if let Some(context) = context {
         plan.new = new::State::with(context, titles);
@@ -685,6 +723,7 @@ fn parse_with(
             new_checks: Vec::new(),
             by_hand: false,
             keep_in_source: false,
+            exact_duplicate_lines: None,
         };
         // Only `parse_new` reads `new`, and only where the entry gave no `note`.
         let mut to_sent_note = false;
@@ -765,9 +804,7 @@ fn parse_with(
                     Err(fault) => part.checks.push(Check::NoHeading(fault)),
                 }
             }
-            if compose::contains_part(dest, &plan.source, part.range.clone()) {
-                part.checks.push(Check::AlreadyThere);
-            }
+            part.find_duplicate(dest, &plan.source, exact_duplicates);
             update_open_blocks(&mut part, dest, plan.source_open);
             let sure = confidence.is_some_and(|n| n >= SURE);
             if !sure {

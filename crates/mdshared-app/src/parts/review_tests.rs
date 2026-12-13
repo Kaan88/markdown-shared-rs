@@ -463,6 +463,27 @@ fn searching_past_a_hidden_match_still_finds_a_visible_copy() {
 }
 
 #[test]
+fn exact_duplicate_proof_ignores_line_endings_and_reports_only_a_visible_exact_match() {
+    let source = note("first  \r\nsecond\t\r\n");
+    let answer = br#"{"parts":[{"from":1,"to":2,"note":0,"confidence":1}]}"#;
+    let near = "<!-- old\nfirst  \nsecond\t\n-->\n\nfirst\nsecond";
+    let notes = [note(near)];
+    let legacy = parse(answer, source, &notes).unwrap();
+    assert_eq!(legacy.parts()[0].checks, [Check::AlreadyThere]);
+    let exact = parse_exact(answer, source, &notes).unwrap();
+    assert!(!exact.parts()[0].checks.contains(&Check::AlreadyThere));
+    assert!(text(&exact, 0).ends_with("first  \nsecond\t"));
+    let old = format!("{near}\n\nfirst  \nsecond\t");
+    let mut exact =
+        parse_new_exact(answer, source, &[note(&old), note(near)], &[] as &[&str]).unwrap();
+    assert_eq!(exact.parts()[0].exact_duplicate_lines(), Some(8..10));
+    assert_eq!(text(&exact, 0), old);
+    exact.put_part(0, Target::Note(1)).unwrap();
+    assert_eq!(exact.parts()[0].exact_duplicate_lines(), None);
+    assert!(!exact.parts()[0].checks.contains(&Check::AlreadyThere));
+}
+
+#[test]
 fn a_part_ticked_after_the_destination_was_written_cannot_leave_the_source() {
     let mut p = plan(
         note("file this\n\nkeep this"),

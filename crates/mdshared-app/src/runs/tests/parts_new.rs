@@ -319,6 +319,24 @@ fn undo_puts_the_source_back_first_then_takes_the_made_notes_and_their_lines_awa
 }
 
 #[test]
+fn an_oversized_loose_root_note_does_not_block_parts_undo() {
+    let m = Making::new();
+    let path = m.complete();
+    let loose = m.library.join("Loose.md");
+    let bytes = "x".repeat(library::MAX_FILE_BYTES + 1);
+    write_file(&loose, &bytes);
+    let record = load(&path, &m.library).unwrap();
+    assert_eq!(prepare(&record, &m.library).notes.len(), 2);
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_notes.len(), 2);
+    assert_eq!(report.removed_links, 2);
+    assert_eq!(read(&m.source.path), m.source.before);
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
+    assert!(read(&loose) == bytes);
+}
+
+#[test]
 fn a_made_note_changed_since_is_kept_with_its_line_and_one_listed_elsewhere_stays() {
     let m = Making::new();
     let path = m.complete();

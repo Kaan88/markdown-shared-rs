@@ -14,8 +14,7 @@
 //! it have none, and would have needed this same test by their lines anyway.
 //!
 //! Deliberately not here: the reading of the files for what they hold ([`super::order::Order::read`]
-//! and [`super::times::Times::read`] read leniently, and a file they cannot use reads as none),
-//! and a lock between processes (two apps writing at once: the last rename wins whole).
+//! and [`super::times::Times::read`] read leniently, and a file they cannot use reads as none).
 
 use crate::{files, settings};
 use std::io;

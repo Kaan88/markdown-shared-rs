@@ -123,8 +123,125 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-14
+
+- `<merge>` **mdshared-app** batches carry-enabled Move transfers whose reviewed links need
+  no edit. Signed-v1 Undo preview resolves link dependency paths once and follows them
+  without repeatedly probing the remaining notes. [Library and run writes](features/release-library-run-writes.md).
+
 ### 2026-12-13
 
+- `<merge>` **mdshared-app** verifies transferred copies against their destination receipts
+  and batches plain Undo transfers in groups with link edits. Signed v1 preview and Undo keep
+  link-dependent notes and return the independent ones. **[behaviour change: moving many run
+  histories can temporarily report busy to other run writers]** [Library and run writes](features/release-library-run-writes.md).
+
+- `<merge>` **mdshared-app** checkpoints ordinary same-volume Undo transfers in batches and
+  keeps signed v1 notes in place if returning them would break a link to or from a kept note.
+  Moves reserve the account lock before individual handles can exhaust a 256-descriptor limit.
+  Parts Undo skips oversized loose root notes, and a busy Parts cut can retry without a saved
+  outcome blocking it. [Library and run writes](features/release-library-run-writes.md).
+
+- `<merge>` **mdshared-app** batches checkpoints for ordinary note moves through the original
+  writer. The original Undo preserves unrelated edits in stationary groups and can return
+  unaffected notes from signed v1 moves with link carry. Split Undo skips oversized loose root
+  notes as before. **[behaviour change: large moves may temporarily report a busy target to any
+  other coordinated writer]** [Library and run writes](features/release-library-run-writes.md).
+
+- `<merge>` **mdshared-app** restores signed v1 Undo for the existing move callers and cross-volume
+  moves for legacy adapters that delegate to the toolkit's file creator. Move checkpoints protect
+  the original gate's staged writes, sync renamed directories on Unix, and reserve for 2,000-note
+  groups. Use `tree::listing_resolved` for ownership checks that must see differently named aliases.
+  [Library and run writes](features/release-library-run-writes.md).
+
+- `<merge>` **mdshared-app** binds unsigned v1 Undo to the ordered file pairs and exact rewrites
+  shown in review. Display `LegacyMoveApproval::edits` with the resolved paths before confirming.
+  Loose root-level notes and byte-preserving moves remain eligible. Whole-library Undo that would
+  rewrite a stationary group leaves the files for manual recovery. [Library and run writes](features/release-library-run-writes.md).
+
+- `<merge>` **mdshared-app** derives unsigned v1 link edits from the reviewed move mapping.
+  Unsigned library moves require a user-chosen return folder, and signed recovery pins the
+  resolved locations across restarts. Ordinary Undo preparation leaves unsigned file review
+  to a worker. Ambiguous paths, duplicate identities and unrelated line edits require manual
+  recovery. [Library and run writes](features/release-library-run-writes.md).
+
+- `<merge>` **mdshared-app** can adopt completed unsigned v1 moves from released mdedit
+  and mdview after explicit file review. Undo checks completed transfer receipts, finishes
+  folder-only recovery after a restart, and respects existing case-distinct link targets.
+  Manual v1 review lists each affected full path pair. [Library and run writes](features/release-library-run-writes.md).
+
+- `<merge>` **mdshared-app** proves the original names of untouched imports during Undo,
+  reserves only import paths needed for link checks, and detects missing mixed-case targets.
+  Folder-only Undo can remove a proved empty folder while keeping unowned ones. A legacy
+  copy retry syncs the survivor's physical ancestry, and signed v1 case-only moves receive a
+  manual-recovery report. [Library and run writes](features/release-library-run-writes.md).
+
+- `<merge>` **mdshared-app** preserves never-started forward rows across an interrupted
+  Undo and returns proved files from unowned directories while keeping the directories.
+  Undo checks directory setup and links to and from imports before transferring files.
+  Moves refuse case-only paths, and legacy cross-volume cleanup keeps the source on an
+  ancestor sync failure. [Library and run writes](features/release-library-run-writes.md).
+
+- `<merge>` **mdshared-app** requires the complete Undo selection to be ready before
+  transferring any file. A refusal reports the blocking paths and keeps the existing journal
+  for retry. Interrupted Undo can resume from authenticated files already home.
+  Move setup retries pending directory syncs, and copy retirement syncs the surviving file
+  and directory. [Library and run writes](features/release-library-run-writes.md).
+
+- `<merge>` **mdshared-app** finishes partial Undo listings on retry, preserves working
+  links in notes kept by a link-carry move, and verifies expanded notes from signed v1 journals.
+  Move setup reports the published journal if its first directory sync fails and checks
+  resolved containment with exact canonical spelling. Paired cross-volume history requires
+  receipt-capable disk hooks. [Library and run writes](features/release-library-run-writes.md).
+
+- `<merge>` **mdshared-app** stops moves on a checkpoint sync error, flushes a surviving copy's
+  full ancestry before retiring its source, and requires receipt-capable adapters for
+  cross-volume group moves and link carry. Undo restores only recorded note link
+  occurrences, verifies expanded notes within the signed size, and keeps a referring
+  note when its linked target cannot return. **[action: carry forward the kept paths and
+  checkpoint errors in the move report]** [Library and run writes](features/release-library-run-writes.md).
+
+- **`mdshared-app`** binds move reservations to the parent paths checked for containment
+  and requires copy persistence before retiring a source. Undo keeps digest-only legacy
+  copies, reports unproved folders and staging directories, and verifies the original note
+  digest after reversing recorded links. **[behaviour change: signed v1 recovery requires
+  the approval API]** **[action: migrate v1 review and confirmation together]**
+  [Library and run writes](features/release-library-run-writes.md).
+
+- **`mdshared-app`** checks both copies with the Undo gate, rechecks reserved parents at
+  transfer and rollback, and reports missing groups and unproved directories.
+  **[opt-in: `review_legacy_move_with_approval`, `undo_legacy_with_approval` and
+  `Files::create_move_dir_with_receipt`]** **[action: retain the v1 review token and use
+  receipt-bearing hooks on the checked move entry points]**
+  [Library and run writes](features/release-library-run-writes.md).
+
+- **`mdshared-app`** checks group and target ownership before Undo transfers files. Signed
+  version 1 moves can be reviewed, and exact matches can be undone. **[opt-in:
+  `moves::review_legacy_move`, `moves::recoverable_move_folders`, `Expected::for_body` and
+  the proof-aware `moves::Files` hooks]** **[action: migrate custom move adapters and show
+  recovery conflicts]** [Library and run writes](features/release-library-run-writes.md).
+
+- **`mdshared-app`** uses signed version 3 move journals with file ownership evidence and room
+  for both directions. A conflict keeps files when the surviving copy or an interrupted edit
+  cannot be proved. **[opt-in: `moves::write_with_locking`, `moves::undo_with_revision`,
+  staged move gate publication, and `files::replace_coordinated`]**
+  [Library and run writes](features/release-library-run-writes.md).
+
+- **`mdshared-app`** keeps the last library reference check and note disposal under the
+  same lock, protects listings through aliases, and checks staged rewrites, restores and parts
+  receipts before publication. Move and Undo keep durable transfer progress and rewrite digests.
+  **[opt-in: coordinated order, note and opened-log writes, exact record revision tokens,
+  and checked group snapshots for move preflight]** **[action: adopt the coordinated entry points
+  in both applications]** [Library and run writes](features/release-library-run-writes.md).
+
+- **`mdshared-app`** adds one library lock that order, opened-log, and group writers can share.
+  Run checkpoints and recovery confirmations can compare the reviewed revision under their
+  run lock. Rewrites and parts cuts check the source before publishing, verified unlink checks
+  the decoded body, and file moves refuse incomplete listings. **[behaviour change: a busy
+  library or stale revision can refuse a write]** **[opt-in: `LibraryLock::try_acquire`,
+  `move_listing`, revision-aware recovery and checkpoints, and exact parts parsing]**
+  **[action: adopt the new entry points when moving the application pin]**
+  [Library and run writes](features/release-library-run-writes.md).
 - `mdshared-md-preview` keeps the Visual Edit gap on deferred replies and the last source line on a legacy preview clear. Oversized clipboard replies fall back to plain text within the packet limit. [behaviour change: the old editor keeps the gap and the source scroll position, and remains connected after a large copy] [Picture decoding and drawing limits](features/r2-picture-panics.md)
 
 - `mdshared-md-preview` keeps the legacy version 7 send limit until the reader advertises support for full 8K packets. Selection and clipboard fields that do not fit the frame arrive in follow-up replies with zero answers. `Update::page_line()` excludes empty frames from source scrolling. [opt-in: call `wire::advertise_full_frames` on the pipe before the first request] [mdedit pin-move steps and audit](features/r2-picture-panics.md#mdedit-pin-move)

@@ -102,21 +102,32 @@ fn read_limited(path: &Path, max_bytes: usize) -> Result<Vec<u8>, LoadError> {
 /// one whose length the system does not tell) still costs no more memory than the limit. A
 /// larger file is [`io::ErrorKind::FileTooLarge`]; a file that is not there or cannot be read
 /// is the system's own error, kind kept ([`io::ErrorKind::NotFound`] for no file).
+/// The open file must be regular. Unix opens nonblocking so a FIFO cannot delay that check.
 ///
 /// This is one read with no waiting: [`read_stable`] is the read that waits out a save in
 /// progress, for a file that is shown.
 pub fn read_bounded(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
+    read_bounded_with(path, max_bytes, true)
+}
+
+pub(crate) fn read_bounded_with(
+    path: &Path,
+    max_bytes: usize,
+    follow: bool,
+) -> io::Result<Vec<u8>> {
     let too_large = || {
         io::Error::new(
             io::ErrorKind::FileTooLarge,
             format!("the file holds more than {max_bytes} bytes"),
         )
     };
-    let file = std::fs::File::open(path)?;
+    let file = open_regular(path, follow)?;
     let len = file.metadata()?.len();
     if len > max_bytes as u64 {
         return Err(too_large());
     }
+    #[cfg(test)]
+    note_content_read(path);
     let mut bytes = Vec::with_capacity(len as usize);
     file.take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut bytes)?;
@@ -124,6 +135,55 @@ pub fn read_bounded(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
         return Err(too_large());
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+type ContentReadHook = Box<dyn Fn(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CONTENT_READ: std::cell::RefCell<Option<ContentReadHook>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn note_content_read(path: &Path) {
+    CONTENT_READ.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook(path);
+        }
+    });
+}
+
+/// Opens outside text through a regular-file descriptor. On Unix a FIFO that appears
+/// before the open cannot hold the reader waiting for a writer.
+pub(crate) fn open_regular(path: &Path, follow: bool) -> io::Result<std::fs::File> {
+    if !follow && !path.symlink_metadata()?.is_file() {
+        return Err(not_a_file(path));
+    }
+    let mut options = std::fs::File::options();
+    options.read(true);
+    set_regular_open_flags(&mut options, follow);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_a_file(path));
+    }
+    Ok(file)
+}
+
+pub(crate) fn set_regular_open_flags(options: &mut std::fs::OpenOptions, follow: bool) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | if follow { 0 } else { libc::O_NOFOLLOW });
+    }
+    #[cfg(windows)]
+    if !follow {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (options, follow);
 }
 
 fn has_valid_encoding(bytes: &[u8]) -> bool {
@@ -214,6 +274,18 @@ const TEMP_TRIES: u32 = 8;
 /// The folder is not made: a missing parent is [`io::ErrorKind::NotFound`]. The bytes are
 /// written as given, with no BOM added and no line ending changed.
 pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    create_new_checked(path, bytes, |_staged| {
+        #[cfg(feature = "full")]
+        observe_move_stage(path, bytes, _staged)?;
+        Ok(())
+    })
+}
+
+pub(crate) fn create_new_checked(
+    path: &Path,
+    bytes: &[u8],
+    before_publish: impl FnOnce(&std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     use std::io::Write;
     // Refuse before writing anything, so a taken name costs no temporary file at all.
     match std::fs::symlink_metadata(path) {
@@ -225,7 +297,8 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let written = file
         .write_all(bytes)
         .and_then(|()| file.flush())
-        .and_then(|()| file.sync_all());
+        .and_then(|()| file.sync_all())
+        .and_then(|()| before_publish(&file));
     drop(file);
     if let Err(e) = written {
         let _ = std::fs::remove_file(&temp);
@@ -455,9 +528,887 @@ fn no_hard_links(e: &io::Error) -> bool {
 /// rename (the other name keeps the old bytes); so are what a rename never carries, a Windows
 /// file's own access list and its alternate streams.
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_inner(path, bytes, true, false, |_| Ok(()))
+}
+
+/// Replaces an existing file under the same nonblocking target locks as run publication.
+/// Returns `WouldBlock` when another toolkit writer owns the target. The file itself stays
+/// available to readers and to independent editors while the lock is held.
+#[cfg(feature = "full")]
+pub fn replace_coordinated(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_checked(path, bytes, |_| Ok(()))
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn identity(file: &std::fs::File) -> io::Result<String> {
+    identity_for(file, true)
+}
+
+#[cfg(feature = "full")]
+fn identity_for(file: &std::fs::File, durable: bool) -> io::Result<String> {
+    #[cfg(test)]
+    if durable && NO_TEST_FILE_GENERATION.with(std::cell::Cell::get) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "The filesystem does not give this file a stable generation.",
+        ));
+    }
+    let _ = durable;
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata()?;
+        let created = meta.created().ok();
+        if durable && created.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "The filesystem does not give this file a stable generation.",
+            ));
+        }
+        format!("unix:{}:{}:{:?}", meta.dev(), meta.ino(), created)
+    };
+    #[cfg(windows)]
+    let id = format!(
+        "windows:{:?}",
+        crate::runs::file_id_windows::of_file(file)
+            .ok_or_else(|| io::Error::other("The filesystem did not supply a file identity."))?
+    );
+    #[cfg(not(any(unix, windows)))]
+    let id = return Err(io::ErrorKind::Unsupported.into());
+    Ok(crate::update::sha256_hex(id.as_bytes()))
+}
+
+#[cfg(all(test, feature = "full"))]
+thread_local! {
+    pub(crate) static NO_TEST_FILE_GENERATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AFTER_TARGET_UNLOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn directory_identity(path: &Path) -> io::Result<String> {
+    identity(&open_directory(path)?)
+}
+
+#[cfg(feature = "full")]
+fn open_directory(path: &Path) -> io::Result<std::fs::File> {
+    if !path.symlink_metadata()?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(unix)]
+    set_regular_open_flags(&mut options, false);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    Ok(file)
+}
+
+/// Asks the filesystem how it compares names in this directory.
+#[cfg(all(feature = "full", any(windows, target_os = "macos")))]
+pub(crate) fn move_directory_ignores_case(path: &Path) -> Option<bool> {
+    let directory = open_directory(path).ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FileCaseSensitiveInfo, GetFileInformationByHandleEx,
+        };
+        // FILE_CASE_SENSITIVE_INFO consists of one ULONG for the flags.
+        let mut flags = 0u32;
+        // SAFETY: The directory handle stays open and flags has the required size and alignment.
+        let found = unsafe {
+            GetFileInformationByHandleEx(
+                directory.as_raw_handle(),
+                FileCaseSensitiveInfo,
+                (&raw mut flags).cast(),
+                size_of::<u32>() as u32,
+            )
+        };
+        (found != 0).then_some(flags == 0)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: The directory descriptor stays open and the selector is a Darwin path query.
+        let sensitive = unsafe { libc::fpathconf(directory.as_raw_fd(), libc::_PC_CASE_SENSITIVE) };
+        match sensitive {
+            0 => Some(true),
+            1 => Some(false),
+            _ => None,
+        }
+    }
+}
+
+/// A stable name that can be found from the journal's directory intent after a crash.
+#[cfg(feature = "full")]
+pub(crate) fn move_directory_staging(path: &Path) -> Option<PathBuf> {
+    let digest = crate::update::sha256_hex(path.file_name()?.as_encoded_bytes());
+    Some(path.with_file_name(format!(".mdshared-dir-{}.part", &digest[..20])))
+}
+
+/// Identifies a privately created directory before publishing its final name.
+#[cfg(feature = "full")]
+pub(crate) fn create_move_directory(path: &Path) -> io::Result<String> {
+    publish_move_directory(path, |_staging| {
+        #[cfg(test)]
+        if let Some(hook) = MOVE_DIRECTORY_STAGED.with(|slot| slot.borrow_mut().take()) {
+            hook(_staging)?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(feature = "full")]
+const MOVE_DIR_PENDING: &str = ".mdshared-move-directory-sync";
+
+#[cfg(feature = "full")]
+fn publish_move_directory(
+    path: &Path,
+    staged: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<String> {
+    let target = move_directory_staging(path).ok_or(io::ErrorKind::InvalidInput)?;
+    let kept = |error: io::Error| {
+        if target.symlink_metadata().is_ok() {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "Directory staging was kept at {}: {error}",
+                    target.display()
+                ),
+            )
+        } else {
+            error
+        }
+    };
+    std::fs::create_dir(&target).map_err(kept)?;
+    staged(&target).map_err(kept)?;
+    let opened = open_directory(&target).map_err(kept)?;
+    let owner = identity(&opened).map_err(kept)?;
+    let marker = target.join(MOVE_DIR_PENDING);
+    // Publish the retry marker with the directory, so a failed parent sync cannot
+    // leave a new name that the next move takes for an established directory.
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::create_new(&marker).map_err(kept)?;
+        file.write_all(owner.as_bytes()).map_err(kept)?;
+        file.sync_all().map_err(kept)?;
+    }
+    sync_move_directory(&target).map_err(kept)?;
+    if let Err(error) = no_replace::rename(&target, path) {
+        return Err(
+            if directory_identity(&target).is_ok_and(|found| found == owner)
+                && std::fs::remove_file(&marker).is_ok()
+                && std::fs::remove_dir(&target).is_ok()
+            {
+                error
+            } else {
+                kept(error)
+            },
+        );
+    }
+    finish_move_directory(path)?;
+    Ok(owner)
+}
+
+#[cfg(feature = "full")]
+fn finish_move_directory(path: &Path) -> io::Result<()> {
+    let marker = path.join(MOVE_DIR_PENDING);
+    match marker.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+        Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidData.into()),
+        Ok(_) => {}
+    }
+    let owner = directory_identity(path)?;
+    if read_bounded(&marker, owner.len())? != owner.as_bytes() {
+        return Err(io::Error::other(
+            "The move directory's pending sync marker has changed.",
+        ));
+    }
+    sync_move_directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    std::fs::remove_file(marker)
+}
+
+/// Retries outstanding parent syncs. Looking for a marker requires only search
+/// permission on an ancestor. An established ancestor is never opened for sync.
+#[cfg(feature = "full")]
+pub(crate) fn finish_move_parents(dir: &Path) -> io::Result<()> {
+    let ancestors: Vec<_> = dir.ancestors().collect();
+    for path in ancestors.into_iter().rev() {
+        finish_move_directory(path)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "full"))]
+type StageDirectoryHook = Box<dyn FnOnce(&Path) -> io::Result<()>>;
+
+#[cfg(all(test, feature = "full"))]
+thread_local! {
+    pub(crate) static MOVE_DIRECTORY_STAGED: std::cell::RefCell<Option<StageDirectoryHook>> =
+        const { std::cell::RefCell::new(None) };
+    pub(crate) static FAIL_MOVE_DIR_SYNC: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn sync_move_directory(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        (|| -> io::Result<()> {
+            let directory = open_directory(&std::fs::canonicalize(path)?)?;
+            #[cfg(test)]
+            let directory = if fail_move_dir_sync(path) {
+                // fsync on this descriptor fails at the real syscall.
+                let (socket, _) = std::os::unix::net::UnixStream::pair()?;
+                std::fs::File::from(std::os::fd::OwnedFd::from(socket))
+            } else {
+                directory
+            };
+            sync_move_directory_handle(directory)
+        })()
+        .map_err(|error| move_directory_sync_error(path, error))
+    }
+    #[cfg(not(unix))]
+    {
+        #[cfg(test)]
+        if fail_move_dir_sync(path) {
+            // FlushFileBuffers on a handle opened with read access alone fails.
+            return open_directory(path)
+                .and_then(sync_move_directory_handle)
+                .map_err(|error| move_directory_sync_error(path, error));
+        }
+        // The Windows no-replace publisher requests MOVEFILE_WRITE_THROUGH. Win32
+        // does not document an equivalent to fsync on each directory.
+        let _ = path;
+        Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "full"))]
+fn fail_move_dir_sync(path: &Path) -> bool {
+    FAIL_MOVE_DIR_SYNC.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|expected| {
+            crate::paths::canonical_or_absolute(expected)
+                == crate::paths::canonical_or_absolute(path)
+        })
+    })
+}
+
+#[cfg(all(feature = "full", any(unix, test)))]
+fn sync_move_directory_handle(directory: std::fs::File) -> io::Result<()> {
+    directory.sync_all()
+}
+
+#[cfg(all(feature = "full", any(unix, test)))]
+fn move_directory_sync_error(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("Could not sync directory {}: {error}", path.display()),
+    )
+}
+
+/// Makes a move's setup directories and persists the entries this call creates.
+#[cfg(feature = "full")]
+pub(crate) fn create_move_parents(dir: &Path) -> io::Result<()> {
+    finish_move_parents(dir)?;
+    let mut missing = Vec::new();
+    for path in dir.ancestors() {
+        match std::fs::metadata(path) {
+            Ok(meta) if meta.is_dir() => break,
+            Ok(_) => return Err(io::ErrorKind::NotADirectory.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(path),
+            Err(error) => return Err(error),
+        }
+    }
+    for path in missing.into_iter().rev() {
+        match publish_move_directory(path, |_| Ok(())) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {
+                finish_move_directory(path)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn replace_move_path(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        no_replace::replace(from, to)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(from, to)
+    }
+}
+
+/// Persists the surviving file and the namespace entries that lead to it.
+#[cfg(feature = "full")]
+pub(crate) fn sync_move_copy(file: &std::fs::File, path: &Path) -> io::Result<()> {
+    file.sync_all().map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("Could not flush {}: {error}", path.display()),
+        )
+    })?;
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    finish_move_parents(parent)?;
+    sync_move_directory(parent)
+}
+
+/// Detects a Windows handle that denies deletion or renaming before Undo starts.
+#[cfg(all(feature = "full", windows))]
+pub(crate) fn check_move_delete_sharing(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT};
+    std::fs::File::options()
+        .access_mode(DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map(drop)
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn pin_surviving_copy(path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(not(windows))]
+    {
+        open_regular(path, false)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        if !path.symlink_metadata()?.is_file() {
+            return Err(not_a_file(path));
+        }
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        if file.metadata()?.is_file() {
+            Ok(file)
+        } else {
+            Err(not_a_file(path))
+        }
+    }
+}
+
+/// Locks the resolved pathname and the current file identity, in that order. The name
+/// remains protected across replacement and the identity also covers hard-link aliases.
+#[cfg(feature = "full")]
+#[must_use = "hold the target lock until publication and its bookkeeping finish"]
+pub struct TargetLock {
+    target: std::path::PathBuf,
+    identity: String,
+    _descriptors: [LockedTargetFile; 3],
+}
+
+#[cfg(feature = "full")]
+pub(crate) struct LockedTargetFile(std::fs::File);
+
+#[cfg(feature = "full")]
+impl Drop for LockedTargetFile {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+        #[cfg(test)]
+        if let Some(test) = AFTER_TARGET_UNLOCK.with(|hook| hook.borrow_mut().take()) {
+            test();
+        }
+    }
+}
+
+#[cfg(feature = "full")]
+fn lock_target_file(namespace: &str, key: &str) -> io::Result<LockedTargetFile> {
+    lock_target_file_mode(namespace, key, false)
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn lock_target_file_mode(
+    namespace: &str,
+    key: &str,
+    shared: bool,
+) -> io::Result<LockedTargetFile> {
+    let dir = crate::runs::target_lock_folder().ok_or(io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(&dir)?;
+    let name = dir.join(format!("{namespace}-{key}.lock"));
+    let mut options = std::fs::File::options();
+    options.create(true).read(true).write(true).truncate(false);
+    set_regular_open_flags(&mut options, false);
+    let lock = options.open(name)?;
+    if !lock.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if shared {
+        lock.try_lock_shared().map_err(io::Error::from)?;
+    } else {
+        lock.try_lock().map_err(io::Error::from)?;
+    }
+    Ok(LockedTargetFile(lock))
+}
+
+#[cfg(all(test, feature = "full"))]
+thread_local! {
+    pub(crate) static MOVE_ADMISSION_SCOPE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Small writers coexist under a shared guard. Large moves take just its exclusive guard,
+/// avoiding the platform's open-descriptor limit while still excluding coordinated writers.
+#[cfg(feature = "full")]
+fn lock_move_admission(shared: bool) -> io::Result<LockedTargetFile> {
+    #[cfg(test)]
+    if let Some(key) = MOVE_ADMISSION_SCOPE.with(|slot| slot.borrow().clone()) {
+        return lock_target_file_mode("batch", &key, shared);
+    }
+    lock_target_file_mode("batch", "account", shared)
+}
+
+#[cfg(feature = "full")]
+fn target_name_key(target: &Path) -> String {
+    let spelling = target.to_string_lossy();
+    let spelling = if cfg!(windows) {
+        spelling.to_lowercase()
+    } else {
+        spelling.into_owned()
+    };
+    crate::update::sha256_hex(spelling.as_bytes())
+}
+
+/// Reserves all move endpoints before a mutation. Names stay reserved across a rename,
+/// even when no file occupied the name at the time of acquisition.
+#[cfg(feature = "full")]
+pub(crate) struct MoveTargets {
+    resolutions: std::collections::BTreeMap<PathBuf, (PathBuf, PathBuf)>,
+    _guards: Vec<LockedTargetFile>,
+}
+
+/// Keep space for application and filesystem handles under a 256-descriptor limit.
+#[cfg(feature = "full")]
+pub(crate) const MOVE_LOCK_BUDGET: usize = 192;
+
+#[cfg(all(test, unix, feature = "full"))]
+pub(crate) fn test_at_low_descriptor_limit(name: &str) -> bool {
+    if std::env::var_os("MDSHARED_MOVE_LOW_FD_CHILD").is_some() {
+        return false;
+    }
+    // Set the soft limit in a child so concurrently running tests retain their limit.
+    let mut child = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "ulimit -Sn 256 && exec \"$@\"",
+            "move-descriptor-limit",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env("MDSHARED_MOVE_LOW_FD_CHILD", "1")
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("the limited-descriptor move test did not finish");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[cfg(feature = "full")]
+impl MoveTargets {
+    pub(crate) fn acquire<'a>(
+        paths: impl IntoIterator<Item = &'a Path>,
+        reviewed: &std::collections::BTreeMap<PathBuf, PathBuf>,
+        history_handles: usize,
+    ) -> io::Result<Self> {
+        use std::collections::BTreeSet;
+        let paths: Vec<_> = paths.into_iter().collect();
+        let target_budget = MOVE_LOCK_BUDGET.saturating_sub(history_handles);
+        let individual_possible = paths.len() <= target_budget;
+        let mut admission = lock_move_admission(individual_possible)?;
+        let mut names = BTreeSet::new();
+        let mut identities = BTreeSet::new();
+        let mut resolved = Vec::new();
+        let mut resolutions = std::collections::BTreeMap::new();
+        let mut parents = std::collections::BTreeMap::new();
+        for path in paths {
+            let spelled_parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let parent = match parents.entry(spelled_parent) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(crate::paths::canonical_parent_join(spelled_parent)?)
+                }
+            };
+            if reviewed
+                .get(path)
+                .is_some_and(|expected| expected != parent)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "A move parent changed after containment was checked.",
+                ));
+            }
+            let (target, owner) = match std::fs::canonicalize(path) {
+                Ok(target) => {
+                    let file = open_regular(&target, false)?;
+                    let owner = if individual_possible {
+                        let owner = identity_for(&file, false)?;
+                        identities.insert(owner.clone());
+                        Some(owner)
+                    } else {
+                        None
+                    };
+                    (target, owner)
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (
+                    parent.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?),
+                    None,
+                ),
+                Err(e) => return Err(e),
+            };
+            if individual_possible {
+                names.insert(target_name_key(&target));
+                resolved.push((path, target, owner, parent.clone()));
+            } else {
+                resolutions.insert(path.to_path_buf(), (target, parent.clone()));
+            }
+        }
+        let individual = individual_possible && names.len() + identities.len() <= target_budget;
+        if individual_possible && !individual {
+            // Drop the shared admission before trying exclusive admission. The
+            // resolutions below are rechecked after acquiring the new guard.
+            drop(admission);
+            admission = lock_move_admission(false)?;
+        }
+        let mut guards = vec![admission];
+        if individual {
+            for key in &names {
+                guards.push(lock_target_file("name", key)?);
+            }
+            for key in &identities {
+                guards.push(lock_target_file("file", key)?);
+            }
+        }
+        for (path, target, owner, parent) in resolved {
+            let current = std::fs::canonicalize(path);
+            let same = match (owner, current) {
+                (Some(owner), Ok(current)) => {
+                    current == target
+                        && identity_for(&open_regular(&current, false)?, false)? == owner
+                }
+                (None, Err(e)) if e.kind() == io::ErrorKind::NotFound => {
+                    crate::paths::canonical_parent_join(path)? == target
+                }
+                _ => false,
+            };
+            if !same
+                || crate::paths::canonical_parent_join(path.parent().unwrap_or(Path::new("")))?
+                    != parent
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "A move target changed during lock acquisition.",
+                ));
+            }
+            resolutions.insert(path.to_path_buf(), (target, parent));
+        }
+        Ok(Self {
+            resolutions,
+            _guards: guards,
+        })
+    }
+
+    pub(crate) fn check_parents(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.checked_parent(from)?;
+        self.checked_parent(to)?;
+        Ok(())
+    }
+
+    pub(crate) fn checked_parent(&self, path: &Path) -> io::Result<&Path> {
+        let (_, parent) = self
+            .resolutions
+            .get(path)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let current = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        if crate::paths::canonical_parent_join(current)? != *parent {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "A reserved move parent changed.",
+            ));
+        }
+        Ok(parent)
+    }
+
+    pub(crate) fn replace(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        check: impl FnOnce(&Path) -> io::Result<()>,
+        staged: impl FnOnce(&std::fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let target = std::fs::canonicalize(path)?;
+        self.check_parents(path, path)?;
+        if self
+            .resolutions
+            .get(path)
+            .is_none_or(|(expected, _)| expected != &target)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The replacement target is outside the move's locks.",
+            ));
+        }
+        replace_inner(&target, bytes, false, true, |temp| {
+            staged(temp)?;
+            before_checked_publish(path);
+            self.check_parents(path, path)?;
+            if std::fs::canonicalize(path)? != target {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "The replacement target changed.",
+                ));
+            }
+            check(&target)?;
+            self.check_parents(path, path)?;
+            if std::fs::canonicalize(path)? == target {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "The replacement target changed.",
+                ))
+            }
+        })
+    }
+}
+
+#[cfg(feature = "full")]
+impl TargetLock {
+    /// Tries to lock an existing regular file without waiting. Hold the returned
+    /// guard across checks, staging and rename. A competing writer gives
+    /// [`io::ErrorKind::WouldBlock`].
+    pub fn try_acquire(path: &Path) -> io::Result<Self> {
+        let admission = lock_move_admission(true)?;
+        let target = std::fs::canonicalize(path)?;
+        let name_lock = lock_target_file("name", &target_name_key(&target))?;
+        let identity = identity_for(&open_regular(&target, false)?, false)?;
+        let id_lock = lock_target_file("file", &identity)?;
+        let lock = Self {
+            target,
+            identity,
+            _descriptors: [name_lock, id_lock, admission],
+        };
+        lock.check_current(path)?;
+        Ok(lock)
+    }
+
+    /// The canonical name to use when staging and publishing a replacement.
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+
+    /// Checks immediately before publication that the caller's name still resolves
+    /// to the locked file. An independent save can still race a subsequent rename.
+    pub fn check_current(&self, path: &Path) -> io::Result<()> {
+        if std::fs::canonicalize(path)? == self.target
+            && identity_for(&open_regular(&self.target, false)?, false)? == self.identity
+        {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The replacement target changed.",
+            ))
+        }
+    }
+}
+
+/// Legacy gates and disk adapters may delegate to `replace` or `create_new`.
+/// Checkpoint their actual staged handle before publication.
+#[cfg(feature = "full")]
+struct ReplaceReceipt {
+    path: std::path::PathBuf,
+    digest: String,
+    published: Option<String>,
+    defer_note: Option<bool>,
+    staged: Option<StageMoveReceipt>,
+}
+
+#[cfg(feature = "full")]
+type StageMoveReceipt = Box<dyn FnOnce(&str) -> io::Result<()>>;
+
+#[cfg(feature = "full")]
+thread_local! {
+    static REPLACE_RECEIPT: std::cell::RefCell<Option<ReplaceReceipt>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn with_replace_receipt<T>(
+    path: &Path,
+    digest: &str,
+    staged: impl FnOnce(&str) -> io::Result<()> + 'static,
+    action: impl FnOnce() -> T,
+) -> (T, Option<String>) {
+    struct Scope(Option<ReplaceReceipt>);
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            REPLACE_RECEIPT.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let _scope = Scope(REPLACE_RECEIPT.with(|slot| {
+        slot.replace(Some(ReplaceReceipt {
+            path: crate::paths::canonical_or_absolute(path),
+            digest: digest.to_string(),
+            published: None,
+            defer_note: None,
+            staged: Some(Box::new(staged)),
+        }))
+    }));
+    let result = action();
+    let id =
+        REPLACE_RECEIPT.with(|slot| slot.borrow_mut().as_mut().and_then(|r| r.published.take()));
+    (result, id)
+}
+
+#[cfg(feature = "full")]
+fn observe_move_stage(
+    path: &Path,
+    bytes: &[u8],
+    file: &std::fs::File,
+) -> io::Result<Option<String>> {
+    let callback = REPLACE_RECEIPT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let receipt = slot.as_mut()?;
+        if receipt.staged.is_some()
+            && crate::paths::same_path(&receipt.path, &crate::paths::canonical_or_absolute(path))
+            && receipt.digest == crate::update::sha256_hex(bytes)
+        {
+            receipt.staged.take()
+        } else {
+            None
+        }
+    });
+    let Some(checkpoint) = callback else {
+        return Ok(None);
+    };
+    let id = identity(file)?;
+    checkpoint(&id)?;
+    Ok(Some(id))
+}
+
+/// Lets an inherited whole-note writer request the move's publisher after the
+/// overriding gate has returned successfully. Outside a move the call writes normally.
+#[cfg(feature = "full")]
+pub(crate) fn with_deferred_move_note(
+    action: impl FnOnce() -> Result<(), String>,
+    publish: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    REPLACE_RECEIPT.with(|slot| {
+        if let Some(receipt) = slot.borrow_mut().as_mut() {
+            receipt.defer_note = Some(false);
+        }
+    });
+    let result = action();
+    let deferred = REPLACE_RECEIPT.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .and_then(|receipt| receipt.defer_note.take())
+            == Some(true)
+    });
+    result?;
+    if deferred { publish() } else { Ok(()) }
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn defer_move_note(path: &Path, after: &str) -> bool {
+    REPLACE_RECEIPT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(receipt) = slot.as_mut().filter(|receipt| receipt.defer_note.is_some()) else {
+            return false;
+        };
+        if !crate::paths::same_path(&receipt.path, &crate::paths::canonical_or_absolute(path))
+            || receipt.digest != crate::update::sha256_hex(after.as_bytes())
+        {
+            return false;
+        }
+        receipt.defer_note = Some(true);
+        true
+    })
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn can_defer_move_note() -> bool {
+    REPLACE_RECEIPT.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|receipt| receipt.defer_note.is_some())
+    })
+}
+
+/// Stages the replacement in full before asking whether it can still be published. On
+/// refusal the temporary goes away. The check reads the same resolved target that will
+/// be renamed over. The caller's path must still refer to it before publication.
+#[cfg(feature = "full")]
+pub(crate) fn replace_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let lock = TargetLock::try_acquire(path)?;
+    replace_guarded(path, bytes, &lock, check, |_| Ok(()))
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn replace_guarded(
+    path: &Path,
+    bytes: &[u8],
+    lock: &TargetLock,
+    check: impl FnOnce(&Path) -> io::Result<()>,
+    staged: impl FnOnce(&std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    replace_inner(lock.target(), bytes, false, false, |temp| {
+        staged(temp)?;
+        before_checked_publish(path);
+        lock.check_current(path)?;
+        check(lock.target())?;
+        lock.check_current(path)
+    })
+}
+
+fn replace_inner(
+    path: &Path,
+    bytes: &[u8],
+    follow: bool,
+    move_write: bool,
+    check: impl FnOnce(&std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     use std::io::Write;
     let target = match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)?,
+        Ok(m) if follow && m.file_type().is_symlink() => std::fs::canonicalize(path)?,
         Ok(m) if !m.is_file() => return Err(not_a_file(path)),
         Ok(_) => path.to_path_buf(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
@@ -476,20 +1427,54 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         ));
     }
     let (mut file, temp) = create_temporary(&target, old.as_ref())?;
+    #[cfg(feature = "full")]
+    let mut staged_receipt = None;
     let written = file
         .write_all(bytes)
         .and_then(|()| file.flush())
         .and_then(|()| file.sync_all());
-    drop(file);
     let done = written
         .and_then(|()| match old {
             Some(permissions) => std::fs::set_permissions(&temp, permissions),
             None => Ok(()),
         })
-        .and_then(|()| std::fs::rename(&temp, &target));
+        .and_then(|()| check(&file));
+    #[cfg(feature = "full")]
+    let done = done.and_then(|()| {
+        if move_write {
+            Ok(())
+        } else {
+            observe_move_stage(&target, bytes, &file).map(|receipt| staged_receipt = receipt)
+        }
+    });
+    drop(file);
+    #[cfg(feature = "full")]
+    let move_write = move_write || staged_receipt.is_some();
+    let done = done.and_then(|()| {
+        #[cfg(feature = "full")]
+        if move_write {
+            return replace_move_path(&temp, &target);
+        }
+        std::fs::rename(&temp, &target)
+    });
     if let Err(e) = done {
         let _ = std::fs::remove_file(&temp);
         return Err(e);
+    }
+    #[cfg(feature = "full")]
+    if move_write {
+        sync_move_directory(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    }
+    #[cfg(feature = "full")]
+    if let Some(id) = staged_receipt {
+        REPLACE_RECEIPT.with(|slot| {
+            if let Some(receipt) = slot.borrow_mut().as_mut() {
+                receipt.published = Some(id);
+            }
+        });
+    }
+    if move_write {
+        return Ok(());
     }
     // The rename itself, on systems where a folder can be synced.
     #[cfg(unix)]
@@ -499,6 +1484,24 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = d.sync_all();
     }
     Ok(())
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn before_checked_publish(path: &Path) {
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_CHECKED_PUBLISH.with(|hook| hook.borrow_mut().take()) {
+        hook(path);
+    }
+    let _ = path;
+}
+
+#[cfg(all(test, feature = "full"))]
+type PublishHook = Box<dyn FnOnce(&Path)>;
+
+#[cfg(all(test, feature = "full"))]
+thread_local! {
+    pub(crate) static BEFORE_CHECKED_PUBLISH: std::cell::RefCell<Option<PublishHook>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn not_a_file(path: &Path) -> io::Error {
@@ -580,6 +1583,100 @@ const NAME_MAX: usize = 255;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, feature = "full"))]
+    #[test]
+    fn move_reservation_compares_canonical_parent_spellings_exactly() {
+        let dir = scratch("move-parent-case");
+        let parent = dir.join("Trip");
+        std::fs::create_dir(&parent).unwrap();
+        let path = parent.join("note.md");
+        let resolution = std::fs::canonicalize(&parent).unwrap();
+        let reviewed = [(path.clone(), resolution.with_file_name("trip"))].into();
+        let refusal = MoveTargets::acquire([path.as_path()], &reviewed, 0)
+            .err()
+            .unwrap();
+        assert!(
+            refusal
+                .to_string()
+                .contains("after containment was checked")
+        );
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn directory_creation_reports_no_kept_staging_path_if_nothing_was_created() {
+        let dir = scratch("move-directory-not-created");
+        let path = dir.join("missing/new");
+        let failure = create_move_directory(&path).unwrap_err();
+        assert_eq!(failure.kind(), io::ErrorKind::NotFound);
+        assert!(!failure.to_string().contains("staging was kept"));
+        assert!(!move_directory_staging(&path).unwrap().exists());
+    }
+
+    #[cfg(all(windows, feature = "full"))]
+    #[test]
+    fn move_edit_and_checkpoint_replacements_request_write_through() {
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+
+        let dir = scratch("move-write-through");
+        let edit = dir.join("note.md");
+        std::fs::write(&edit, "before").unwrap();
+        let targets = MoveTargets::acquire([edit.as_path()], &Default::default(), 0).unwrap();
+        let expected = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+        no_replace::LAST_MOVE_FLAGS.set(0);
+        targets
+            .replace(&edit, b"after", |_| Ok(()), |_| Ok(()))
+            .unwrap();
+        assert_eq!(no_replace::LAST_MOVE_FLAGS.get(), expected);
+        assert_eq!(std::fs::read(&edit).unwrap(), b"after");
+
+        let checkpoint = dir.join("move.json");
+        std::fs::write(&checkpoint, "before").unwrap();
+        no_replace::LAST_MOVE_FLAGS.set(0);
+        crate::settings::write_move_checkpoint(&checkpoint, "after").unwrap();
+        assert_eq!(no_replace::LAST_MOVE_FLAGS.get(), expected);
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), b"after");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_reads_fail_without_waiting_for_a_writer() {
+        use std::sync::mpsc;
+        let dir = std::env::temp_dir().join(format!("mdshared-read-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("Title.md");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        for (name, check) in [
+            (
+                "bounded",
+                (|p: &Path| read_bounded(p, 128).is_err()) as fn(&Path) -> bool,
+            ),
+            ("stable", |p| read_stable(p, 128).is_err()),
+            #[cfg(feature = "full")]
+            ("library title", |p| {
+                crate::library::title_of(p) == "Title.md"
+            }),
+        ] {
+            let path = fifo.clone();
+            let (send, receive) = mpsc::channel();
+            let reader = std::thread::spawn(move || send.send(check(&path)).unwrap());
+            assert!(
+                receive.recv_timeout(Duration::from_secs(2)).expect(name),
+                "{name}"
+            );
+            reader.join().unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Release review, finding 1: the bounded read gives a file at the limit, refuses one a
     /// byte larger without reading it whole, and keeps the kind of a missing file's error.
@@ -687,6 +1784,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn a_ninety_note_move_reserves_one_handle_with_a_small_descriptor_budget() {
+        #[cfg(unix)]
+        if test_at_low_descriptor_limit(
+            "files::tests::a_ninety_note_move_reserves_one_handle_with_a_small_descriptor_budget",
+        ) {
+            return;
+        }
+        let dir = scratch("mid-sized-move-targets");
+        let endpoints: Vec<_> = (0..90)
+            .flat_map(|i| {
+                let source = dir.join(format!("source-{i}.md"));
+                std::fs::write(&source, b"note").unwrap();
+                [source, dir.join(format!("destination-{i}.md"))]
+            })
+            .collect();
+        MOVE_ADMISSION_SCOPE
+            .with(|slot| *slot.borrow_mut() = Some("mid-sized-move-targets".into()));
+        let held = MoveTargets::acquire(
+            endpoints.iter().map(PathBuf::as_path),
+            &Default::default(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(held._guards.len(), 1);
+        drop(held);
+        MOVE_ADMISSION_SCOPE.with(|slot| *slot.borrow_mut() = None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn seven_hundred_move_sources_share_one_guard_and_exclude_other_writers() {
+        let dir = scratch("bulk-move-targets");
+        let paths: Vec<_> = (0..700)
+            .flat_map(|i| {
+                let source = dir.join(format!("source-{i}.md"));
+                std::fs::write(&source, b"note").unwrap();
+                [source, dir.join(format!("destination-{i}.md"))]
+            })
+            .collect();
+        MOVE_ADMISSION_SCOPE.with(|slot| *slot.borrow_mut() = Some("bulk-move-targets".into()));
+        let held = MoveTargets::acquire(paths.iter().map(PathBuf::as_path), &Default::default(), 0)
+            .unwrap();
+        assert_eq!(held._guards.len(), 1);
+        assert_eq!(
+            TargetLock::try_acquire(&paths[0]).err().unwrap().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(held);
+        assert!(TargetLock::try_acquire(&paths[0]).is_ok());
+        MOVE_ADMISSION_SCOPE.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn a_partial_target_acquisition_unlocks_the_name_before_closing_its_handle() {
+        let dir = scratch("partial-target");
+        let path = dir.join("note.md");
+        std::fs::write(&path, b"note").unwrap();
+        let target = std::fs::canonicalize(&path).unwrap();
+        let owner = identity_for(&open_regular(&target, false).unwrap(), false).unwrap();
+        let _held_identity = lock_target_file("file", &owner).unwrap();
+        let name = target_name_key(&target);
+        let observed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let ran = observed.clone();
+        AFTER_TARGET_UNLOCK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let _other =
+                    lock_target_file("name", &name).expect("the name was explicitly unlocked");
+                ran.set(true);
+            }))
+        });
+        assert_eq!(
+            TargetLock::try_acquire(&path).err().unwrap().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(observed.get());
     }
 
     /// The names directly in `dir`, sorted, to show what was left behind.

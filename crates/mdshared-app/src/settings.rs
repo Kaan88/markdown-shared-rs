@@ -113,6 +113,16 @@ pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
 /// a save. A younger one may belong to a save still running and is kept. What cannot be listed or
 /// removed is left, without an error.
 pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_inner(path, bytes, false)
+}
+
+/// Publishes a move checkpoint and requires its directory sync to succeed.
+#[cfg(feature = "full")]
+pub(crate) fn write_move_checkpoint(path: &Path, text: &str) -> io::Result<()> {
+    write_atomic_inner(path, text.as_bytes(), true)
+}
+
+fn write_atomic_inner(path: &Path, bytes: &[u8], move_checkpoint: bool) -> io::Result<()> {
     use std::io::Write;
     #[cfg(test)]
     if refused::is(path) {
@@ -124,9 +134,23 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let (tmp, mut file) = create_temporary(path)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+    #[cfg(not(feature = "full"))]
+    let _ = move_checkpoint;
+    if let Err(e) = written.and_then(|()| {
+        #[cfg(feature = "full")]
+        if move_checkpoint {
+            return crate::files::replace_move_path(&tmp, path);
+        }
+        std::fs::rename(&tmp, path)
+    }) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
+    }
+    #[cfg(feature = "full")]
+    if move_checkpoint {
+        crate::files::sync_move_directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        sweep_temporaries(path, std::time::SystemTime::now());
+        return Ok(());
     }
     // The rename itself, on systems where a folder can be synced.
     #[cfg(unix)]

@@ -367,7 +367,7 @@ fn has_scheme(path: &str) -> bool {
     })
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     if !s.contains('%') {
         return s.to_string();
     }

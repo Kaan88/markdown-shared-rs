@@ -131,7 +131,8 @@ pub fn listed_as(library: &Library, note: &Path) -> Option<String> {
 /// read or written, and a note that would make the file larger than that is not written
 /// either, both [`PutError::Io`] with words that say so. Whether
 /// the file is open with changes not saved is the caller's to ask first. Gives the title the
-/// note was listed under.
+/// note was listed under. For a library shared by multiple writers, use
+/// [`put_note_coordinated`].
 pub fn put_note(
     file: &Path,
     section: &[String],
@@ -193,6 +194,36 @@ pub fn put_note(
     }
     files::replace(file, &bytes).map_err(io)?;
     Ok(title)
+}
+
+/// A refusal from [`put_note_coordinated`], including the kind of a lock failure.
+#[derive(Debug)]
+pub enum CoordinatedPutError {
+    /// Could not take the library lock. [`std::io::ErrorKind::WouldBlock`] means busy.
+    Lock(std::io::Error),
+    /// The note could not be listed.
+    Put(PutError),
+}
+
+impl std::fmt::Display for CoordinatedPutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Lock(error) => error.fmt(f),
+            Self::Put(error) => error.fmt(f),
+        }
+    }
+}
+
+/// [`put_note`] with the library's shared lock held across the read, check and write.
+/// Returns immediately when the library is busy, so the caller can retry the whole edit.
+pub fn put_note_coordinated(
+    file: &Path,
+    section: &[String],
+    note: &Path,
+    dir: &Path,
+) -> Result<String, CoordinatedPutError> {
+    let _lock = super::LibraryLock::for_update(dir).map_err(CoordinatedPutError::Lock)?;
+    put_note(file, section, note, dir).map_err(CoordinatedPutError::Put)
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@
 //! line, and the record. Deliberately not here: paths, I/O, or any second spelling of a taken
 //! name (`gardening-2.md` is never made: a taken name is refused on its row).
 
-use super::compose::{consume, contains_part, eol, finish};
+use super::compose::{consume, eol, finish};
 use super::{
     Check, HeadingFault, MAX_NEW_NOTES, MAX_NOTES, Note, Part, PlacedParts, Plan, ProofError,
     heading, scan, update_open_blocks,
@@ -528,9 +528,7 @@ impl Plan {
                     note: id,
                     proposed: words.clone(),
                 });
-                if contains_part(dest, &self.source, part.range.clone()) {
-                    part.checks.push(Check::AlreadyThere);
-                }
+                part.find_duplicate(dest, &self.source, self.exact_duplicates);
                 update_open_blocks(part, dest, self.source_open);
             }
             if let Some(slot) = self.new.rows.get_mut(row) {

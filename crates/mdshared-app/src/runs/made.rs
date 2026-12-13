@@ -23,8 +23,8 @@
 use super::{
     Bin, Failure, Gate, Kind, Link, LinkRemoval, NoteRec, Original, PartsNote,
     RECORD_VERSION_NEW_NOTES, Reach, Record, RewriteFile, Sent, State, UndoPlan, UndoReport,
-    UndoWork, count, digest_of, has_extension, has_parent_dir, list_library, load, named_in,
-    same_file, seal, sections_eq,
+    UndoWork, count, digest_of, has_extension, has_parent_dir, list_library_with_size_policy, load,
+    named_in, parts_source_still_whole, same_file, seal, sections_eq,
 };
 use crate::paths::same_path;
 use std::io;
@@ -527,7 +527,7 @@ pub(super) fn plan_made(record: &Record, library: &Path, plan: &mut UndoPlan) {
     if made.is_empty() {
         return;
     }
-    let listed = list_library(library);
+    let listed = list_library_with_size_policy(library, true);
     // A library that could not be read in full cannot say which lines still list a note: undo
     // does nothing at all then, as undo of every other run does (review of mdedit #51,
     // finding 8). The source is not put back either, so the run is whole as it was.
@@ -646,6 +646,7 @@ impl Undo<'_, '_> {
     pub(super) fn run(
         self,
         record: &Record,
+        source: &Original,
         plan: &UndoPlan,
         report: &mut UndoReport,
         work: &mut UndoWork<'_>,
@@ -658,7 +659,9 @@ impl Undo<'_, '_> {
         // Read again now: the source is back, and the plan was made a while ago. A library that
         // cannot be read in full now keeps every line and every note, and the run stays to be
         // undone again (finding 8).
-        if (!plan.links.is_empty() || !plan.notes.is_empty()) && !list_library(library).complete {
+        if (!plan.links.is_empty() || !plan.notes.is_empty())
+            && !list_library_with_size_policy(library, true).complete
+        {
             report.held_back.extend(plan.notes.iter().cloned());
             report
                 .failures
@@ -666,14 +669,24 @@ impl Undo<'_, '_> {
             return;
         }
         for (file, removals) in &plan.links {
-            if !work.remove_links(self.gate, file, removals, &[], report) {
+            if !parts_source_still_whole(source, report)
+                || !work.remove_links(self.gate, file, removals, &[], report)
+            {
                 return;
             }
         }
         if plan.notes.is_empty() {
             return;
         }
-        let listed = list_library(library);
+        let _lock = match crate::library::LibraryLock::try_acquire(library) {
+            Ok(lock) => lock,
+            Err(e) => {
+                report.held_back.extend(plan.notes.iter().cloned());
+                report.failures.push(Failure::new(library, e.to_string()));
+                return;
+            }
+        };
+        let listed = list_library_with_size_policy(library, true);
         // A library that cannot be read in full now keeps every note, and that is a failure:
         // the run stays to be undone again, not marked undone with its notes left (review of
         // toolkit #369, finding 11).
@@ -699,7 +712,20 @@ impl Undo<'_, '_> {
                 report.kept.push(note.clone());
                 continue;
             };
-            match self.disposal.dispose(self.bin, note, &own.sha256) {
+            if !parts_source_still_whole(source, report) {
+                return;
+            }
+            let source_is_whole = || {
+                if digest_of(&source.path).is_some_and(|d| d.eq_ignore_ascii_case(&source.sha256)) {
+                    Ok(())
+                } else {
+                    Err("The source changed before the made note could be removed.".into())
+                }
+            };
+            match self
+                .disposal
+                .dispose_checked(self.bin, note, &own.sha256, &source_is_whole)
+            {
                 Ok(()) => {
                     report.removed_notes.push(note.clone());
                     if !work.note_removed(note, report) {

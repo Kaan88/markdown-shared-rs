@@ -201,12 +201,21 @@ impl Folder {
         max: u64,
         accept: &dyn Fn(&[u8]) -> bool,
     ) -> io::Result<bool> {
+        self.remove_checked_handle(name, max, &|_, bytes| accept(bytes))
+    }
+
+    pub(super) fn remove_checked_handle(
+        &self,
+        name: &OsStr,
+        max: u64,
+        accept: &dyn Fn(&File, &[u8]) -> bool,
+    ) -> io::Result<bool> {
         let mut file = self.open_plain(name)?;
         let before = file.metadata()?;
         let bytes = read_at_most(&mut file, max)?;
         super::before_removing();
         let after = file.metadata()?;
-        if !accept(&bytes) || !unchanged(&before, &after) {
+        if !accept(&file, &bytes) || !unchanged(&before, &after) {
             return Ok(false);
         }
         let now = self.open_plain(name)?.metadata()?;
@@ -267,7 +276,12 @@ impl Folder {
         Ok(())
     }
 
-    pub(super) fn replace(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
+    pub(super) fn replace(
+        &self,
+        name: &OsStr,
+        bytes: &[u8],
+        check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         // Opened only to ask what it is; `O_NONBLOCK` so a pipe under the name does not wait.
         let old = File::from(open_at(
             &self.dir,
@@ -299,7 +313,7 @@ impl Folder {
                 Err(e) => return Err(e),
             };
             self.fill(made, &temp, bytes, Some(mode))?;
-            if let Err(e) = rename_at(&self.dir, &temp, name) {
+            if let Err(e) = check().and_then(|()| rename_at(&self.dir, &temp, name)) {
                 unlink_at(&self.dir, &temp);
                 return Err(e);
             }

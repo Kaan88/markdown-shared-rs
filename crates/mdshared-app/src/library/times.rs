@@ -174,16 +174,44 @@ impl Times {
 /// is not there is made new. A file of that name that holds anything else, is not UTF-8 text,
 /// is not a file or cannot be read is left as it is, and the error says so in words an app can
 /// show (review of mdedit #53, F17). The log is read and written whole, through a temporary
-/// file and a rename ([`settings::write_atomic`]). Two threads of one process recording at once
-/// are held one after the other by a lock of the library folder's, and both opens are kept; two
-/// apps writing at once lose at most the other's one line and never the file. When the log
+/// file and a rename ([`settings::write_atomic`]). Calls in the same process are serialized.
+/// Use [`record_open_coordinated`] when multiple applications write the same log. When the log
 /// already holds a later open of the note, the later one is kept, and the log stays newest first.
 /// A `when` before 1970 is written as 1970.
 pub fn record_open(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> {
+    let lock = open_log_lock(dir);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    write_open(dir, note, when)
+}
+
+fn open_log_lock(dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = norm(&paths::canonical_or_absolute(dir));
+    LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key)
+        .or_default()
+        .clone()
+}
+
+/// Records an open under the shared library lock. On [`io::ErrorKind::WouldBlock`],
+/// keep the original timestamp and retry from the caller's worker or event loop.
+pub fn record_open_coordinated(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> {
+    let _lock = super::LibraryLock::for_update(dir)?;
+    let lock = open_log_lock(dir);
+    let _held = match lock.try_lock() {
+        Ok(held) => held,
+        Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Err(io::ErrorKind::WouldBlock.into()),
+    };
+    write_open(dir, note, when)
+}
+
+fn write_open(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> {
     let written = written(&log_path(dir, note));
     let key = norm(&super::resolve(&written, dir));
-    let lock = lock_of(dir);
-    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     own::update(dir, &OWN, |now| {
         let mut log = now.map(parse_log).unwrap_or_default();
         #[cfg(test)]
@@ -212,21 +240,6 @@ pub fn record_open(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> 
         }
         Ok(log_text(&log))
     })
-}
-
-/// The lock of the log of the library folder `dir` in this process, the same for every spelling of
-/// the folder: [`record_open`] holds it from its read of the log to its write, so two opens
-/// recorded at once by two threads both stay in the log rather than the later write drop the
-/// earlier (review of mdedit #53, F11). Two processes are not held by it: between them the last
-/// write wins whole, as the log's notes say.
-fn lock_of(dir: &Path) -> Arc<Mutex<()>> {
-    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
-    let key = norm(&paths::canonical_or_absolute(dir));
-    let mut locks = LOCKS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    locks.entry(key).or_default().clone()
 }
 
 /// Drops the oldest lines of `log` until its text is no larger than the reader takes

@@ -200,22 +200,84 @@ pub fn same_note(a: &Path, b: &Path) -> bool {
     same_path(&lexical(a), &lexical(b))
 }
 
-/// The note entry of any group that names the file `file`, and its group. The spellings of the
-/// path may differ (`./a.md`, `../library/a.md`, links and drive letters in another case), so
-/// the text is folded first, and the disk is asked for the files that share a name with it
-/// ([`canonical_or_absolute`]: links resolved).
+/// The note entry of any group that names `file`, and its group. Only entries with the same
+/// basename need a disk lookup, so opening an unlisted note does not probe unrelated files.
 pub fn listing<'a>(library: &'a Library, file: &Path) -> Option<(&'a Group, &'a Entry)> {
-    let name = file.file_name()?;
-    let real = std::cell::OnceCell::new();
-    library.entries().find(|(_, e)| {
-        same_note(&e.path, file)
-            || (e.path.file_name().is_some_and(|n| {
-                n.to_string_lossy().to_lowercase() == name.to_string_lossy().to_lowercase()
-            }) && {
-                let wanted = real.get_or_init(|| canonical_or_absolute(file));
-                same_path(&canonical_or_absolute(&e.path), wanted)
+    let name = file.file_name()?.to_string_lossy().to_lowercase();
+    let names = std::cell::OnceCell::new();
+    library.entries().find(|(_, entry)| {
+        same_note(&entry.path, file)
+            || entry.path.file_name().is_some_and(|name_at| {
+                name_at.to_string_lossy().to_lowercase() == name
+                    && names.get_or_init(|| resolved_match(file))(&entry.path)
             })
     })
+}
+
+/// Finds a listing by resolved identity even if a symlink or hard link has a different name.
+/// Use this for ownership decisions. It may inspect every entry in the library.
+pub fn listing_resolved<'a>(library: &'a Library, file: &Path) -> Option<(&'a Group, &'a Entry)> {
+    file.file_name()?;
+    library
+        .entries()
+        .find(|(_, e)| same_note(&e.path, file))
+        .or_else(|| {
+            let names = resolved_match(file);
+            library.entries().find(|(_, e)| names(&e.path))
+        })
+}
+
+#[cfg(unix)]
+pub(crate) type FileIdentity = (u64, u64);
+#[cfg(windows)]
+pub(crate) type FileIdentity = crate::runs::file_id_windows::FileId;
+#[cfg(not(any(unix, windows)))]
+pub(crate) type FileIdentity = PathBuf;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static IDENTITY_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn file_identity(path: &Path) -> Option<FileIdentity> {
+    #[cfg(test)]
+    IDENTITY_PROBES.with(|count| count.set(count.get() + 1));
+    read_identity(path)
+}
+
+/// Compares candidates against one reference, including aliases with different names.
+pub(crate) fn resolved_match(file: &Path) -> impl Fn(&Path) -> bool {
+    let identity = file_identity(file);
+    let canonical = std::cell::OnceCell::new();
+    move |path| {
+        if same_note(path, file) {
+            return true;
+        }
+        if let (Some(expected), Some(actual)) = (&identity, file_identity(path)) {
+            return *expected == actual;
+        }
+        same_path(
+            canonical.get_or_init(|| canonical_or_absolute(file)),
+            &canonical_or_absolute(path),
+        )
+    }
+}
+
+#[cfg(unix)]
+fn read_identity(path: &Path) -> Option<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = path.metadata().ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn read_identity(path: &Path) -> Option<FileIdentity> {
+    crate::runs::file_id_windows::read_following(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_identity(path: &Path) -> Option<FileIdentity> {
+    std::fs::canonicalize(path).ok()
 }
 
 /// The library as the app shows it: a library file that only names a note is not a group. A
@@ -227,8 +289,20 @@ pub fn listing<'a>(library: &'a Library, file: &Path) -> Option<(&'a Group, &'a 
 /// another on purpose.
 pub fn without_notes(full: &Library) -> Library {
     let mut groups = Vec::with_capacity(full.groups.len());
+    let identities = std::cell::OnceCell::new();
     for group in &full.groups {
-        let hidden = group.entries.is_empty() && listing(full, &group.file).is_some();
+        let hidden = group.entries.is_empty()
+            && (full.entries().any(|(_, e)| same_note(&e.path, &group.file))
+                || match file_identity(&group.file) {
+                    Some(id) => identities
+                        .get_or_init(|| {
+                            full.entries()
+                                .filter_map(|(_, e)| file_identity(&e.path))
+                                .collect::<HashSet<_>>()
+                        })
+                        .contains(&id),
+                    None => listing_resolved(full, &group.file).is_some(),
+                });
         if !hidden {
             groups.push(group.clone());
         }
@@ -690,5 +764,41 @@ mod tests {
         assert_eq!(group_drop(&rows, 10), None);
         assert_eq!(group_drop(&rows, 99), None);
         assert_eq!(group_drop(&[], 0), None);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_listing_under_a_different_file_name_still_names_the_target() {
+        let dir =
+            std::env::temp_dir().join(format!("mdshared-listing-alias-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("notes")).unwrap();
+        let work = dir.join("work.md");
+        let alias = dir.join("notes/alias.md");
+        std::fs::write(&work, "# Work\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&work, &alias).unwrap();
+        #[cfg(windows)]
+        std::fs::hard_link(&work, &alias).unwrap();
+        std::fs::write(
+            dir.join("group.md"),
+            "# Group\n\n- [Work](notes/alias.md)\n",
+        )
+        .unwrap();
+        let full = super::super::read(&dir);
+        let (group, entry) = listing_resolved(&full, &work).unwrap();
+        assert_eq!(group.name, "Group");
+        assert!(same_note(&entry.path, &alias));
+        assert_eq!(without_notes(&full).groups.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn looking_up_an_unlisted_note_does_not_probe_other_basenames() {
+        let full = written();
+        assert!(full.entries().next().is_some());
+        let note = full.dir.join("never-listed.md");
+        IDENTITY_PROBES.with(|count| count.set(0));
+        assert!(listing(&full, &note).is_none());
+        assert_eq!(IDENTITY_PROBES.with(std::cell::Cell::get), 0);
     }
 }

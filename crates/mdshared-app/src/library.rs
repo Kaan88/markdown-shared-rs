@@ -36,6 +36,8 @@
 //! [`times`] the times of its notes that the sorts go by and a pane writes beside a note.
 
 mod bounded;
+mod lock;
+mod move_listing;
 pub mod order;
 mod own;
 pub mod put;
@@ -43,6 +45,8 @@ pub mod times;
 pub mod tree;
 
 pub use bounded::{ReadTextError, read_text_bounded};
+pub use lock::LibraryLock;
+pub use move_listing::{GroupEdit, MoveListingError, move_listing};
 pub use order::{add_note_before, add_written_before, move_note_before};
 
 #[cfg(test)]
@@ -250,7 +254,7 @@ fn first_heading(path: &Path) -> Option<String> {
         // Too large to read whole: its start is enough for a heading.
         use std::io::Read;
         let mut bytes = Vec::new();
-        std::fs::File::open(path)
+        files::open_regular(path, true)
             .ok()?
             .take(TITLE_BYTES as u64)
             .read_to_end(&mut bytes)
@@ -321,11 +325,35 @@ pub struct Parsed {
 /// folder a path with no root is taken from. Nothing is read from disk here, so [`Entry::missing`]
 /// is false and a note with no title written keeps an empty one; [`read`] fills both in.
 pub fn parse(text: &str, base: &Path) -> Parsed {
+    parse_listing(text, base, false).expect("a display read can return a prefix")
+}
+
+/// A write or deletion needs the entire listing. Refuse a file that exceeds the
+/// entry or section-path budget before allocating the first item beyond that budget.
+pub(crate) fn parse_checked(text: &str, base: &Path) -> Result<Parsed, &'static str> {
+    parse_listing(text, base, true)
+}
+
+fn parse_listing(text: &str, base: &Path, complete: bool) -> Result<Parsed, &'static str> {
+    const SECTION_BYTES: usize = 8 * MAX_FILE_BYTES;
+    let mut section_bytes = SECTION_BYTES;
+    let mut charge = |open: &[(usize, &str)]| {
+        let cost = open.iter().fold(0usize, |sum, (_, title)| {
+            sum.saturating_add(title.len() + std::mem::size_of::<String>())
+        });
+        match section_bytes.checked_sub(cost) {
+            Some(left) => {
+                section_bytes = left;
+                true
+            }
+            None => false,
+        }
+    };
     let mut name: Option<String> = None;
     let mut home: Option<PathBuf> = None;
     let mut sections: Vec<Vec<String>> = Vec::new();
     // The headings open at this line, with the level each was written at.
-    let mut open: Vec<(usize, String)> = Vec::new();
+    let mut open: Vec<(usize, &str)> = Vec::new();
     let mut entries: Vec<Entry> = Vec::new();
     let mut fence: Option<String> = None;
     for (n, line) in text.lines().enumerate() {
@@ -350,10 +378,18 @@ pub fn parse(text: &str, base: &Path) -> Parsed {
                     while open.last().is_some_and(|(l, _)| *l >= level) {
                         open.pop();
                     }
-                    open.push((level, text.to_string()));
-                    let path: Vec<String> = open.iter().map(|(_, t)| t.clone()).collect();
-                    if !sections.contains(&path) {
-                        sections.push(path);
+                    open.push((level, text));
+                    if !sections.iter().any(|section| {
+                        section.len() == open.len()
+                            && section.iter().zip(&open).all(|(a, (_, b))| a == b)
+                    }) {
+                        if !charge(&open) {
+                            if complete {
+                                return Err("the group headings require too much listing memory");
+                            }
+                            break;
+                        }
+                        sections.push(open.iter().map(|(_, t)| t.to_string()).collect());
                     }
                 }
             }
@@ -366,26 +402,32 @@ pub fn parse(text: &str, base: &Path) -> Parsed {
             home = Some(resolve(&folder, base));
             continue;
         }
-        if entries.len() >= MAX_ENTRIES {
+        if !complete && entries.len() >= MAX_ENTRIES {
             continue;
         }
         if let Some((title, path)) = note_line(line) {
+            if entries.len() >= MAX_ENTRIES || !charge(&open) {
+                if complete {
+                    return Err("the group listing exceeds its entry or section limit");
+                }
+                break;
+            }
             let path = resolve(&path, base);
             entries.push(Entry {
                 title,
                 path,
-                sections: open.iter().map(|(_, t)| t.clone()).collect(),
+                sections: open.iter().map(|(_, t)| t.to_string()).collect(),
                 line: n + 1,
                 missing: false,
             });
         }
     }
-    Parsed {
+    Ok(Parsed {
         name,
         home,
         sections,
         entries,
-    }
+    })
 }
 
 /// A heading line as its level and its text.
@@ -399,7 +441,7 @@ fn heading(line: &str) -> Option<(usize, &str)> {
 
 /// The folder a `home:` line names, as the line gives it. The key reads in any case, and the
 /// value may be written in `<>` with `%20` in it, as a note's path may.
-fn home_line(line: &str) -> Option<String> {
+pub(crate) fn home_line(line: &str) -> Option<String> {
     let (key, value) = line.trim_start().split_once(':')?;
     if !key.trim().eq_ignore_ascii_case("home") {
         return None;
@@ -430,6 +472,32 @@ fn note_line(line: &str) -> Option<(String, String)> {
     }
     let (path, bracketed) = unwrap_path(t);
     looks_like_path(&path, bracketed).then_some((String::new(), path))
+}
+
+/// The bytes around a listing destination. A legacy move may replace only that destination.
+pub(crate) fn move_destination_context(line: &str, home: bool) -> Option<(&str, &str)> {
+    let target = if home {
+        home_line(line)?;
+        line.split_once(':')?.1.trim()
+    } else {
+        note_line(line)?;
+        let item = line.trim();
+        let item = ["- ", "* ", "+ "]
+            .into_iter()
+            .find_map(|lead| item.strip_prefix(lead))
+            .unwrap_or(item)
+            .trim();
+        if let Some((_, rest)) = item
+            .strip_prefix('[')
+            .and_then(|item| item.split_once("]("))
+        {
+            rest.strip_suffix(')')?.trim()
+        } else {
+            item
+        }
+    };
+    let start = target.as_ptr() as usize - line.as_ptr() as usize;
+    Some((&line[..start], &line[start + target.len()..]))
 }
 
 /// A path as the file holds it, and whether it was written in `<>`: the brackets are taken off,
@@ -1250,6 +1318,10 @@ pub fn set_group_home(text: &str, home: &Path) -> Option<String> {
     doc.lines
         .splice(heading + 1..heading + 1, add.into_iter().map(Line::from));
     Some(doc.into_text())
+}
+
+pub(crate) fn home_row(text: &str) -> Option<usize> {
+    Text::new(text).home_row()
 }
 
 /// Removes the group's `home:` line, and any second one that would otherwise become it, and

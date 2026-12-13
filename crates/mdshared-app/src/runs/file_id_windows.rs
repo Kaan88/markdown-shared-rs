@@ -42,18 +42,30 @@ impl FileId {
 /// if the query fails or returns zeros in place of an identity. Explicit stream paths also
 /// give no identity: an NTFS file number identifies the file, not the individual data stream.
 pub(crate) fn read(path: &Path) -> Option<FileId> {
+    read_with(path, FILE_FLAG_OPEN_REPARSE_POINT)
+}
+
+pub(crate) fn read_following(path: &Path) -> Option<FileId> {
+    read_with(path, 0)
+}
+
+fn read_with(path: &Path, flags: u32) -> Option<FileId> {
     if path.file_name()?.to_str()?.contains(':') {
         return None;
     }
     let file = OpenOptions::new()
         .access_mode(0)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | flags)
         .open(path)
         .ok()?;
-    match extended_id(&file) {
+    of_file(&file)
+}
+
+pub(crate) fn of_file(file: &File) -> Option<FileId> {
+    match extended_id(file) {
         Ok(id) => id,
-        Err(error) if unsupported(&error) => legacy_id(&file),
+        Err(error) if unsupported(&error) => legacy_id(file),
         Err(_) => None,
     }
 }

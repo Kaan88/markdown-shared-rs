@@ -137,7 +137,22 @@ pub(super) fn create_new(library: &Root, path: &Path, bytes: &[u8]) -> io::Resul
 /// read-only, and not a link.
 pub(super) fn replace(library: &Root, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let (folder, name) = reach(library, path)?;
-    folder.replace(&name, bytes)
+    folder.replace(&name, bytes, || Ok(()))
+}
+
+/// Checks the current bytes through the held folder after staging the replacement.
+pub(super) fn replace_checked(
+    library: &Root,
+    path: &Path,
+    bytes: &[u8],
+    max: u64,
+    accept: impl FnOnce(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let (folder, name) = reach(library, path)?;
+    folder.replace(&name, bytes, || {
+        crate::files::before_checked_publish(path);
+        accept(&folder.read(&name, max)?)
+    })
 }
 
 /// Removes the file `path`, only inside `root` (the library folder, or the folder a group's
@@ -179,6 +194,14 @@ pub(super) fn remove_checked_at(
     max: u64,
     accept: &dyn Fn(&[u8]) -> bool,
 ) -> io::Result<()> {
+    remove_checked_handle(path, max, &|_, bytes| accept(bytes))
+}
+
+pub(super) fn remove_checked_handle(
+    path: &Path,
+    max: u64,
+    accept: &dyn Fn(&std::fs::File, &[u8]) -> bool,
+) -> io::Result<()> {
     let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -190,7 +213,7 @@ pub(super) fn remove_checked_at(
     } else {
         parent
     };
-    match Folder::at(parent)?.remove_checked(name, max, accept)? {
+    match Folder::at(parent)?.remove_checked_handle(name, max, accept)? {
         true => Ok(()),
         false => Err(changed(path)),
     }
@@ -292,7 +315,12 @@ impl Folder {
     fn create_new(&self, _name: &std::ffi::OsStr, _bytes: &[u8]) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
-    fn replace(&self, _name: &std::ffi::OsStr, _bytes: &[u8]) -> io::Result<()> {
+    fn replace(
+        &self,
+        _name: &std::ffi::OsStr,
+        _bytes: &[u8],
+        _check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
     fn remove(&self, _name: &std::ffi::OsStr, _folder: bool) -> io::Result<()> {
@@ -309,6 +337,14 @@ impl Folder {
         _name: &std::ffi::OsStr,
         _max: u64,
         _accept: &dyn Fn(&[u8]) -> bool,
+    ) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn remove_checked_handle(
+        &self,
+        _name: &std::ffi::OsStr,
+        _max: u64,
+        _accept: &dyn Fn(&std::fs::File, &[u8]) -> bool,
     ) -> io::Result<bool> {
         Err(io::ErrorKind::Unsupported.into())
     }

@@ -184,6 +184,20 @@ impl Order {
         Ok(written)
     }
 
+    /// [`Order::write`] with the shared library lock. A busy writer gives
+    /// [`io::ErrorKind::WouldBlock`] immediately.
+    pub fn write_coordinated(&self, dir: &Path) -> io::Result<()> {
+        let _lock = super::LibraryLock::for_update(dir)?;
+        self.write(dir)
+    }
+
+    /// [`Order::write_merged`] with the shared library lock held across the read, merge
+    /// and write. A busy writer gives [`io::ErrorKind::WouldBlock`] immediately.
+    pub fn write_merged_coordinated(&self, dir: &Path, read: &Order) -> io::Result<Order> {
+        let _lock = super::LibraryLock::for_update(dir)?;
+        self.write_merged(dir, read)
+    }
+
     /// `now` with what this value changes from `read` put onto it, part by part: the sort is
     /// this value's when it differs from `read`'s and `now`'s otherwise, and the same for the
     /// order of the groups as a whole. A part both changed is this value's: the caller's

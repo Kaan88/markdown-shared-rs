@@ -33,6 +33,23 @@ fn unsupported() -> io::Error {
 /// system gave it.
 #[cfg(windows)]
 pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    move_file(from, to, 0)
+}
+
+/// Replaces a move's published file with the same write-through request.
+#[cfg(all(windows, feature = "full"))]
+pub(super) fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING;
+    move_file(from, to, MOVEFILE_REPLACE_EXISTING)
+}
+
+#[cfg(all(test, windows, feature = "full"))]
+thread_local! {
+    pub(super) static LAST_MOVE_FLAGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(windows)]
+fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
     let wide = |path: &Path| -> io::Result<Vec<u16>> {
@@ -47,9 +64,12 @@ pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
         Ok(units)
     };
     let (from, to) = (wide(from)?, wide(to)?);
+    let flags = flags | MOVEFILE_WRITE_THROUGH;
+    #[cfg(all(test, feature = "full"))]
+    LAST_MOVE_FLAGS.set(flags);
     // SAFETY: both arguments are NUL-terminated UTF-16 strings that live across the call, and
-    // the flags ask for no replace: the call reads the two strings and nothing else of ours.
-    let moved = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+    // the call reads the two strings and nothing else of ours.
+    let moved = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) };
     if moved != 0 {
         return Ok(());
     }

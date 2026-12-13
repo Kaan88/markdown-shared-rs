@@ -400,7 +400,7 @@ fn rewritten(text: &str, from: &Path, to: &Path, plan: &[Planned], i: usize) -> 
             .map_or(p, |(_, f)| f.target())
             .to_path_buf()
     };
-    links::rewrite(text, from, to, &place, &[])
+    links::rewrite(text, from, to, &place)
 }
 
 /// The most link passes: each pass settles at least one more file of a chain of links, so a
@@ -888,7 +888,7 @@ pub fn move_plan(
                     None => p.to_path_buf(),
                 }
             };
-            let (after, n) = links::rewrite(text, base, base, &place, &[]);
+            let (after, n) = links::rewrite(text, base, base, &place);
             if n == 0 || kept + text.len() > KEPT_MAX {
                 for t in &targets {
                     stay(&mut out, t, TOO_LARGE);
