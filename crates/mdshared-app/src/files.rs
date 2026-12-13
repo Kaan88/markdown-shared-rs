@@ -505,7 +505,7 @@ fn no_hard_links(e: &io::Error) -> bool {
 /// rename (the other name keeps the old bytes); so are what a rename never carries, a Windows
 /// file's own access list and its alternate streams.
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_inner(path, bytes, true, |_| Ok(()))
+    replace_inner(path, bytes, true, false, |_| Ok(()))
 }
 
 /// Replaces an existing file under the same nonblocking target locks as run publication.
@@ -604,13 +604,17 @@ pub(crate) fn move_directory_staging(path: &Path) -> Option<PathBuf> {
 pub(crate) fn create_move_directory(path: &Path) -> io::Result<String> {
     let target = move_directory_staging(path).ok_or(io::ErrorKind::InvalidInput)?;
     let kept = |error: io::Error| {
-        io::Error::new(
-            error.kind(),
-            format!(
-                "Directory staging was kept at {}: {error}",
-                target.display()
-            ),
-        )
+        if target.symlink_metadata().is_ok() {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "Directory staging was kept at {}: {error}",
+                    target.display()
+                ),
+            )
+        } else {
+            error
+        }
     };
     std::fs::create_dir(&target).map_err(kept)?;
     #[cfg(test)]
@@ -646,28 +650,33 @@ thread_local! {
 }
 
 #[cfg(feature = "full")]
-fn sync_move_directory(path: &Path) -> io::Result<()> {
-    #[cfg(test)]
-    if FAIL_MOVE_DIR_SYNC.with(|slot| slot.borrow().as_deref() == Some(path)) {
-        return Err(io::Error::other(format!(
-            "Could not sync directory {}",
-            path.display()
-        )));
-    }
+pub(crate) fn sync_move_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        std::fs::canonicalize(path)
-            .and_then(|resolved| open_directory(&resolved))
-            .and_then(|directory| directory.sync_all())
-            .map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!("Could not sync directory {}: {error}", path.display()),
-                )
-            })
+        (|| -> io::Result<()> {
+            let directory = open_directory(&std::fs::canonicalize(path)?)?;
+            #[cfg(test)]
+            let directory =
+                if FAIL_MOVE_DIR_SYNC.with(|slot| slot.borrow().as_deref() == Some(path)) {
+                    // fsync on this descriptor fails at the real syscall.
+                    let (socket, _) = std::os::unix::net::UnixStream::pair()?;
+                    std::fs::File::from(std::os::fd::OwnedFd::from(socket))
+                } else {
+                    directory
+                };
+            sync_move_directory_handle(directory)
+        })()
+        .map_err(|error| move_directory_sync_error(path, error))
     }
     #[cfg(not(unix))]
     {
+        #[cfg(test)]
+        if FAIL_MOVE_DIR_SYNC.with(|slot| slot.borrow().as_deref() == Some(path)) {
+            // FlushFileBuffers on a handle opened with read access alone fails.
+            return open_directory(path)
+                .and_then(sync_move_directory_handle)
+                .map_err(|error| move_directory_sync_error(path, error));
+        }
         // The Windows no-replace publisher requests MOVEFILE_WRITE_THROUGH. Win32
         // does not document an equivalent to fsync on each directory.
         let _ = path;
@@ -675,30 +684,54 @@ fn sync_move_directory(path: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(all(feature = "full", any(unix, test)))]
+fn sync_move_directory_handle(directory: std::fs::File) -> io::Result<()> {
+    directory.sync_all()
+}
+
+#[cfg(all(feature = "full", any(unix, test)))]
+fn move_directory_sync_error(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("Could not sync directory {}: {error}", path.display()),
+    )
+}
+
+/// Persists the namespace from a move's published path to the filesystem root.
+/// Locking can create directories before there is a journal to name them.
+#[cfg(feature = "full")]
+pub(crate) fn sync_move_ancestry(path: &Path) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    #[cfg(unix)]
+    let parent = std::fs::canonicalize(parent)?;
+    for directory in parent.ancestors() {
+        sync_move_directory(directory)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn replace_move_path(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        no_replace::replace(from, to)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(from, to)
+    }
+}
+
 /// Persists the surviving file and the namespace entries that lead to it.
 #[cfg(feature = "full")]
-pub(crate) fn sync_move_copy(
-    file: &std::fs::File,
-    path: &Path,
-    newly_created: impl Fn(&Path) -> bool,
-) -> io::Result<()> {
+pub(crate) fn sync_move_copy(file: &std::fs::File, path: &Path) -> io::Result<()> {
     file.sync_all().map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("Could not flush {}: {error}", path.display()),
         )
     })?;
-    for directory in path
-        .parent()
-        .ok_or(io::ErrorKind::InvalidInput)?
-        .ancestors()
-    {
-        sync_move_directory(directory)?;
-        if !newly_created(directory) {
-            break;
-        }
-    }
-    Ok(())
+    sync_move_ancestry(path)
 }
 
 #[cfg(feature = "full")]
@@ -804,7 +837,7 @@ impl MoveTargets {
             let parent = crate::paths::canonical_parent_join(parent)?;
             if reviewed
                 .get(path)
-                .is_some_and(|expected| !crate::paths::same_path(expected, &parent))
+                .is_some_and(|expected| expected != &parent)
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -898,7 +931,7 @@ impl MoveTargets {
                 "The replacement target is outside the move's locks.",
             ));
         }
-        replace_inner(&target, bytes, false, |temp| {
+        replace_inner(&target, bytes, false, true, |temp| {
             staged(temp)?;
             before_checked_publish(path);
             self.check_parents(path, path)?;
@@ -1045,6 +1078,15 @@ pub(crate) fn defer_move_note(path: &Path, after: &str) -> bool {
     })
 }
 
+#[cfg(feature = "full")]
+pub(crate) fn can_defer_move_note() -> bool {
+    REPLACE_RECEIPT.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|receipt| receipt.defer_note.is_some())
+    })
+}
+
 /// Stages the replacement in full before asking whether it can still be published. On
 /// refusal the temporary goes away. The check reads the same resolved target that will
 /// be renamed over. The caller's path must still refer to it before publication.
@@ -1066,7 +1108,7 @@ pub(crate) fn replace_guarded(
     check: impl FnOnce(&Path) -> io::Result<()>,
     staged: impl FnOnce(&std::fs::File) -> io::Result<()>,
 ) -> io::Result<()> {
-    replace_inner(lock.target(), bytes, false, |temp| {
+    replace_inner(lock.target(), bytes, false, false, |temp| {
         staged(temp)?;
         before_checked_publish(path);
         lock.check_current(path)?;
@@ -1079,6 +1121,7 @@ fn replace_inner(
     path: &Path,
     bytes: &[u8],
     follow: bool,
+    move_write: bool,
     check: impl FnOnce(&std::fs::File) -> io::Result<()>,
 ) -> io::Result<()> {
     use std::io::Write;
@@ -1122,10 +1165,22 @@ fn replace_inner(
         })
         .and_then(|()| check(&file));
     drop(file);
-    let done = done.and_then(|()| std::fs::rename(&temp, &target));
+    #[cfg(feature = "full")]
+    let move_write = move_write || staged_receipt.is_some();
+    let done = done.and_then(|()| {
+        #[cfg(feature = "full")]
+        if move_write {
+            return replace_move_path(&temp, &target);
+        }
+        std::fs::rename(&temp, &target)
+    });
     if let Err(e) = done {
         let _ = std::fs::remove_file(&temp);
         return Err(e);
+    }
+    #[cfg(feature = "full")]
+    if move_write {
+        sync_move_directory(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     }
     #[cfg(feature = "full")]
     if let Some(id) = staged_receipt {
@@ -1134,6 +1189,9 @@ fn replace_inner(
                 receipt.published = Some(id);
             }
         });
+    }
+    if move_write {
+        return Ok(());
     }
     // The rename itself, on systems where a folder can be synced.
     #[cfg(unix)]
@@ -1242,6 +1300,63 @@ const NAME_MAX: usize = 255;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, feature = "full"))]
+    #[test]
+    fn move_reservation_compares_canonical_parent_spellings_exactly() {
+        let dir = scratch("move-parent-case");
+        let parent = dir.join("Trip");
+        std::fs::create_dir(&parent).unwrap();
+        let path = parent.join("note.md");
+        let resolution = std::fs::canonicalize(&parent).unwrap();
+        let reviewed = [(path.clone(), resolution.with_file_name("trip"))].into();
+        let refusal = MoveTargets::acquire([path.as_path()], &reviewed)
+            .err()
+            .unwrap();
+        assert!(
+            refusal
+                .to_string()
+                .contains("after containment was checked")
+        );
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn directory_creation_reports_no_kept_staging_path_if_nothing_was_created() {
+        let dir = scratch("move-directory-not-created");
+        let path = dir.join("missing/new");
+        let failure = create_move_directory(&path).unwrap_err();
+        assert_eq!(failure.kind(), io::ErrorKind::NotFound);
+        assert!(!failure.to_string().contains("staging was kept"));
+        assert!(!move_directory_staging(&path).unwrap().exists());
+    }
+
+    #[cfg(all(windows, feature = "full"))]
+    #[test]
+    fn move_edit_and_checkpoint_replacements_request_write_through() {
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+
+        let dir = scratch("move-write-through");
+        let edit = dir.join("note.md");
+        std::fs::write(&edit, "before").unwrap();
+        let targets = MoveTargets::acquire([edit.as_path()], &Default::default()).unwrap();
+        let expected = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+        no_replace::LAST_MOVE_FLAGS.set(0);
+        targets
+            .replace(&edit, b"after", |_| Ok(()), |_| Ok(()))
+            .unwrap();
+        assert_eq!(no_replace::LAST_MOVE_FLAGS.get(), expected);
+        assert_eq!(std::fs::read(&edit).unwrap(), b"after");
+
+        let checkpoint = dir.join("move.json");
+        std::fs::write(&checkpoint, "before").unwrap();
+        no_replace::LAST_MOVE_FLAGS.set(0);
+        crate::settings::write_move_checkpoint(&checkpoint, "after").unwrap();
+        assert_eq!(no_replace::LAST_MOVE_FLAGS.get(), expected);
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), b"after");
+    }
 
     #[cfg(unix)]
     #[test]

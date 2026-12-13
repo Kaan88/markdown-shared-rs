@@ -577,7 +577,8 @@ pub struct Original {
     /// The digest of the run's replacement text. Undo puts the original back only while the
     /// file holds this text. A parts source has no digest here until its outcome is saved.
     pub written: String,
-    /// The original's length in bytes.
+    /// The original's length in bytes. A move's note edit records the length of
+    /// the replacement instead, so Undo can reopen the proved revision.
     pub len: u64,
     /// The original began with a UTF-8 byte order mark; undo writes it back with one.
     pub bom: bool,
@@ -1458,7 +1459,12 @@ impl Record {
                 continue;
             }
             match create_new(&path, text.as_bytes()) {
-                Ok(()) => return Ok((path, lock)),
+                Ok(()) => {
+                    if self.version == RECORD_VERSION_MOVE_OWNERS {
+                        crate::files::sync_move_ancestry(&path)?;
+                    }
+                    return Ok((path, lock));
+                }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
@@ -1565,7 +1571,11 @@ impl Record {
         } else {
             seal::for_close(self, path, library, json)
         };
-        crate::settings::write_atomic(path, &text)?;
+        if self.version == RECORD_VERSION_MOVE_OWNERS {
+            crate::settings::write_move_checkpoint(path, &text)?;
+        } else {
+            crate::settings::write_atomic(path, &text)?;
+        }
         if self.version == RECORD_VERSION_MOVE_OWNERS
             && close_revision(path)?.as_deref() != Some(&text)
         {

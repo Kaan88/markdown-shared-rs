@@ -125,6 +125,13 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `<merge>` **mdshared-app** stops moves on a checkpoint sync error, flushes a surviving copy's
+  full ancestry before retiring its source, and requires receipt-capable adapters for
+  cross-volume group moves and link carry. Undo restores only recorded note link
+  occurrences, verifies expanded notes within the signed size, and keeps a referring
+  note when its linked target cannot return. **[action: carry forward the kept paths and
+  checkpoint errors in the move report]** [Library and run writes](features/release-library-run-writes.md).
+
 - **`mdshared-app`** binds move reservations to the parent paths checked for containment
   and requires copy persistence before retiring a source. Undo keeps digest-only legacy
   copies, reports unproved folders and staging directories, and verifies the original note

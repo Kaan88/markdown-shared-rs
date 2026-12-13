@@ -15,6 +15,8 @@ use std::path::{Component, Path, PathBuf};
 
 /// The most bytes of a note, or of a file that may link to a picture, read for its links.
 pub(super) const TEXT_MAX: u64 = 8 * 1024 * 1024;
+/// A move can expand a note only by the changed bytes it can fit in its journal.
+pub(super) const RECOVERY_TEXT_MAX: u64 = TEXT_MAX + crate::runs::RECORD_MAX;
 
 /// The most files read to learn who else links to what. Past it, nothing is carried.
 pub(super) const USERS_MAX: usize = 10_000;
@@ -43,20 +45,34 @@ pub(super) struct Link {
 
 /// The note's text, when a move can rewrite it: a regular file, UTF-8, not past [`TEXT_MAX`].
 pub(super) fn note_text(path: &Path) -> Option<String> {
-    String::from_utf8(read_regular(path, TEXT_MAX, false)?).ok()
+    note_text_up_to(path, TEXT_MAX)
 }
 
-/// Reverses recorded link lines in order, including a local absolute destination
-/// that a move wrote when no relative path could cross to the other drive.
-pub(super) fn reverse_reviewed(text: &str, edits: &[Edit]) -> Option<String> {
-    use std::collections::{BTreeMap, VecDeque};
-    let mut replacements = BTreeMap::<&str, VecDeque<&str>>::new();
-    for edit in edits {
-        replacements
-            .entry(&edit.before)
-            .or_default()
-            .push_back(&edit.after);
+pub(super) fn note_text_up_to(path: &Path, limit: u64) -> Option<String> {
+    String::from_utf8(read_regular(path, limit, false)?).ok()
+}
+
+pub(super) fn recovery_note_text(
+    path: &Path,
+    checkpoint: Option<&crate::runs::Original>,
+) -> Option<String> {
+    let limit = checkpoint
+        .map(|edit| edit.len)
+        .filter(|len| (TEXT_MAX..=RECOVERY_TEXT_MAX).contains(len))
+        .unwrap_or(TEXT_MAX);
+    let text = note_text_up_to(path, limit)?;
+    if text.len() as u64 > TEXT_MAX
+        && !checkpoint.is_some_and(|edit| {
+            edit.len == text.len() as u64
+                && edit.written == crate::update::sha256_hex(text.as_bytes())
+        })
+    {
+        return None;
     }
+    Some(text)
+}
+
+fn active_lines(text: &str) -> impl Iterator<Item = bool> + '_ {
     let mut offsets = Vec::new();
     wikilink::scan(text, |link| {
         if matches!(link.syntax, LinkSyntax::Inline | LinkSyntax::Definition) {
@@ -75,13 +91,54 @@ pub(super) fn reverse_reviewed(text: &str, edits: &[Edit]) -> Option<String> {
     offsets.sort_unstable();
     let mut offsets = offsets.into_iter().peekable();
     let mut end = 0;
-    let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
+    text.split_inclusive('\n').map(move |line| {
         end += line.len();
         let mut active = false;
         while offsets.next_if(|offset| *offset < end).is_some() {
             active = true;
         }
+        active
+    })
+}
+
+/// Reverses only the recorded occurrences in the note's signed revision.
+pub(super) fn reverse_reviewed(text: &str, edits: &[Edit]) -> Option<String> {
+    let mut pending = edits.iter().peekable();
+    let mut out = String::with_capacity(text.len());
+    for (index, (line, active)) in text
+        .split_inclusive('\n')
+        .zip(active_lines(text))
+        .enumerate()
+    {
+        if let Some(edit) = pending.peek()
+            && edit.note_line()? == index + 1
+        {
+            let current = body(line);
+            if !active || current != edit.before {
+                return None;
+            }
+            out.push_str(&edit.after);
+            out.push_str(&line[current.len()..]);
+            pending.next();
+        } else {
+            out.push_str(line);
+        }
+    }
+    pending.next().is_none().then_some(out)
+}
+
+/// Version 1 recorded only line text. Refuse a review with ambiguous matches.
+pub(super) fn legacy_reverse_reviewed(text: &str, edits: &[Edit]) -> Option<String> {
+    use std::collections::{BTreeMap, VecDeque};
+    let mut replacements = BTreeMap::<&str, VecDeque<&str>>::new();
+    for edit in edits {
+        replacements
+            .entry(&edit.before)
+            .or_default()
+            .push_back(&edit.after);
+    }
+    let mut out = String::with_capacity(text.len());
+    for (line, active) in text.split_inclusive('\n').zip(active_lines(text)) {
         let current = body(line);
         if active && let Some(queue) = replacements.get_mut(current) {
             out.push_str(queue.pop_front()?);
@@ -337,10 +394,11 @@ fn body(line: &str) -> &str {
 pub(super) fn edits(old: &str, new: &str) -> Vec<Edit> {
     old.split_inclusive('\n')
         .zip(new.split_inclusive('\n'))
-        .filter(|(o, n)| body(o) != body(n))
-        .map(|(o, n)| Edit {
+        .enumerate()
+        .filter(|(_, (o, n))| body(o) != body(n))
+        .map(|(index, (o, n))| Edit {
             kind: ChangeKind::Link,
-            sections: Vec::new(),
+            sections: vec![(index + 1).to_string()],
             before: body(o).to_string(),
             after: body(n).to_string(),
         })

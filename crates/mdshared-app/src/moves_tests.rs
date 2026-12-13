@@ -936,6 +936,63 @@ fn cleanup_requires_a_sync_of_the_parent_of_each_new_destination_directory() {
 }
 
 #[test]
+fn copied_sources_are_kept_if_the_new_library_ancestry_cannot_be_synced() {
+    let (dir, old, _) = old_library("new-library-sync");
+    let new = dir.join("New Parent/New Library");
+    let original = old.join("Work/a.md");
+    let copy = new.join("Work/a.md");
+    let watched = copy.clone();
+    MOVE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |record| {
+            if move_progress(record, &watched, "forward-cleanup").is_some() {
+                crate::files::FAIL_MOVE_DIR_SYNC
+                    .with(|slot| *slot.borrow_mut() = Some(dir.clone()));
+            }
+            true
+        }));
+    });
+    let mut disk = flaky();
+    disk.cross = true;
+    let report = do_write(&plan_library(&old, &new).request(), &mut gate(), &mut disk);
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    crate::files::FAIL_MOVE_DIR_SYNC.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(text(&original), "# A\n");
+    assert_eq!(text(&copy), "# A\n");
+    assert!(
+        report.leftovers.iter().any(|failure| {
+            failure.path == original && failure.why.contains("Could not sync directory")
+        }),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_checkpoint_directory_sync_failure_stops_before_the_next_transfer() {
+    let w = world("checkpoint-directory-sync");
+    let run_dir = w.library.join(runs::RUNS_DIR);
+    MOVE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |record| {
+            if record.originals.iter().any(|step| step.text == "forward") {
+                crate::files::FAIL_MOVE_DIR_SYNC
+                    .with(|slot| *slot.borrow_mut() = Some(run_dir.clone()));
+            }
+            true
+        }));
+    });
+    let mut disk = flaky();
+    let report = do_write(&group_plan(&w).request(), &mut gate(), &mut disk);
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    crate::files::FAIL_MOVE_DIR_SYNC.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(disk.renames, 0);
+    assert!(
+        report
+            .close_error
+            .is_some_and(|why| why.contains("Could not sync directory"))
+    );
+    assert!(w.library.join("Work/Tokyo/a.md").exists() && !w.work.join("Tokyo/a.md").exists());
+}
+
+#[test]
 fn undo_preserves_the_relative_links_of_a_group_that_was_never_rewritten() {
     let (_dir, old, new) = old_library("before-forward-edit");
     let group = old.join("Work.md");
@@ -1772,6 +1829,11 @@ fn old_move_revision(report: Report, library: &Path) -> (PathBuf, Record, runs::
     let mut record = report.record.unwrap();
     record.version = runs::RECORD_VERSION;
     record.originals.clear();
+    for change in &mut record.moved.as_mut().unwrap().changes {
+        if change.edit.kind == ChangeKind::Link {
+            change.edit.sections.clear();
+        }
+    }
     record.close(&path, library).unwrap();
     let (record, revision) = runs::load_with_revision(&path, library).unwrap();
     (path, record, revision)
@@ -1827,6 +1889,93 @@ fn world_with_a_shared_picture(tag: &str, note: &str) -> World {
     let w = world_with(tag, note, &["shared.png"]);
     put(&w.library.join("Work/Tokyo/c.md"), "![](shared.png)\n");
     w
+}
+
+#[test]
+fn undo_reverses_only_the_changed_occurrence_of_an_identical_active_link_line() {
+    let library = scratch("partly-repeated-note-links");
+    let inbox = library.join("Work/Inbox");
+    let destination = library.join("Work/Reports/a.md");
+    let original = "![](shared.png)\n![](../Inbox/shared.png)\n";
+    put(&inbox.join("a.md"), original);
+    put(&inbox.join("c.md"), "![](shared.png)\n");
+    put(&inbox.join("shared.png"), "picture");
+    put(
+        &library.join("Work.md"),
+        "# Work\n\nhome: Work\n\n## Reports\n\n- [A](Work/Inbox/a.md)\n",
+    );
+    let group = library::read(&library).groups.remove(0);
+    let mut plan = plan_group(&library, &group);
+    carry(&mut plan);
+    let report = do_write(&plan.request(), &mut gate(), &mut flaky());
+    assert_eq!(report.state(), Some(State::Done), "{report:?}");
+    assert_eq!(text(&destination), "![](../Inbox/shared.png)\n".repeat(2));
+    let path = report.record_path.unwrap();
+    let record = runs::load(&path, &library).unwrap();
+    let back = undo(&path, &record, &library, &mut gate(), &mut flaky());
+    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert_eq!(text(&inbox.join("a.md")), original);
+}
+
+#[test]
+fn undo_reads_a_note_expanded_past_the_forward_limit_using_its_checkpoint() {
+    let prefix = "![](shared.png)\n";
+    let original = format!(
+        "{prefix}{}",
+        "x".repeat(links::TEXT_MAX as usize - prefix.len())
+    );
+    let w = world_with_a_shared_picture("expanded-note", &original);
+    let moved = do_write(&carried_plan(&w).request(), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done), "{:?}", moved.start_error);
+    let forward = w.work.join("Tokyo/a.md");
+    assert!(forward.metadata().unwrap().len() > links::TEXT_MAX);
+    let path = moved.record_path.unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert!(text(&w.library.join("Work/Tokyo/a.md")) == original);
+}
+
+#[test]
+fn undo_keeps_a_referring_note_when_its_restored_link_target_cannot_return() {
+    let w = world_with("kept-link-target", "[B](../b.md)\n", &[]);
+    let moved = do_write(&carried_plan(&w).request(), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    let a = w.work.join("Tokyo/a.md");
+    let b = w.work.join("Food/b.md");
+    assert_eq!(text(&a), "[B](../Food/b.md)\n");
+    put(&b, "Edited after the move\n");
+    let path = moved.record_path.unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert_eq!(back.state(), Some(State::UndoPending), "{back:?}");
+    assert!(
+        back.kept
+            .iter()
+            .any(|(path, why)| { path == &a && why.contains("target of its restored links") })
+    );
+    assert!(a.exists() && b.exists() && !w.library.join("Work/Tokyo/a.md").exists());
+}
+
+#[test]
+fn undo_rolls_back_a_referring_note_when_a_link_target_fails_to_transfer() {
+    let w = world_with("failed-link-target-return", "[B](../b.md)\n", &[]);
+    let moved = do_write(&carried_plan(&w).request(), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    let a = w.work.join("Tokyo/a.md");
+    let b = w.work.join("Food/b.md");
+    let path = moved.record_path.unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    let mut disk = flaky();
+    disk.race = Some(("b.md".into(), "An unrelated file\n".into()));
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut disk);
+    assert!(
+        back.rolled_back
+            .is_some_and(|failure| failure.why.contains("restored links"))
+    );
+    assert_eq!(text(&a), "[B](../Food/b.md)\n");
+    assert!(b.exists() && !w.library.join("Work/Tokyo/a.md").exists());
+    assert_eq!(text(&w.library.join("Work/b.md")), "An unrelated file\n");
 }
 
 #[test]
@@ -2371,6 +2520,37 @@ fn the_original_move_entry_points_use_legacy_cross_volume_hooks() {
     );
     assert!(copy.exists() && copy.with_extension("owned").exists());
     assert!(!w.library.join("Work/Tokyo/a.md").exists());
+}
+
+#[test]
+fn legacy_cross_volume_group_and_link_edits_are_refused_before_the_first_mutation() {
+    let (dir, old, _) = old_library("legacy-cross-group");
+    let new = dir.join("missing/new");
+    let w = world_with_a_shared_picture("legacy-cross-note", "![](shared.png)\n");
+    for (request, source, target) in [
+        (plan_library(&old, &new).request(), old, new),
+        (
+            carried_plan(&w).request(),
+            w.library.clone(),
+            w.work.clone(),
+        ),
+    ] {
+        MOVE_VOLUME.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |folder| {
+                Some(if folder.starts_with(&source) { 1 } else { 2 })
+            }));
+        });
+        let mut disk = OriginalMoveAdapter::new(true, false);
+        let report = write(&request, &mut gate(), &mut disk);
+        MOVE_VOLUME.with(|slot| *slot.borrow_mut() = None);
+        assert!(
+            report
+                .start_error
+                .is_some_and(|why| why.contains("receipt-capable"))
+        );
+        assert!(report.record_path.is_none() && !target.exists());
+        assert_eq!((disk.copies, disk.dirs, disk.removals), (0, 0, 0));
+    }
 }
 
 #[test]
