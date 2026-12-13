@@ -235,6 +235,16 @@ Paths below are relative to each app's source directory.
 These changes run during library reads, writes and run operations. They add no drawing, layout,
 or work per keystroke or scroll frame.
 
+## Known limits
+
+- If another app saves a group between the final check and the gate's write in `GateLocking::Gate` mode, unsigned Undo can write group text that differs from the approved preview.
+- If someone moves a file back by hand after the first signed Undo checkpoint, resumed Undo can skip the pending edit and leave the returned file with its moved link text.
+- On case-sensitive storage, returning a loose `travel.md` beside a `Travel.md` group can leave Undo pending.
+- If a move's `.done` log is a hard link to another file, logging a step adds the line to that other file too.
+- On macOS, if a return filename and a required directory use composed and decomposed spellings of the same name, the collision can pass review and stop Undo when it tries to use both paths.
+- Review refuses an unchanged UTF-16 note from an unsigned move made with link carry off and sends it to manual recovery.
+- If a restored link has a missing target and an unrelated imported note in the same folder has a non-ASCII name, Undo can report an ambiguous spelling and send the move to manual recovery.
+
 ## Verification
 
 On Windows with Rust 1.99.1, formatting and all five release Clippy configurations

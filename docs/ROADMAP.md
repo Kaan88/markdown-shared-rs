@@ -130,6 +130,7 @@ coordinates, the nearest monitor, `WM_DPICHANGED`, never restore minimised) are 
 | F8 | **Keep filing destinations inside their intended folder through redirected parents.** Check the full parent chain for symlinks and Windows junctions, and keep the destination contained through the write. Exercise a redirect above an existing destination directory. [`mdedit` #62 review](https://github.com/Kaan88/markdown-editor-rs/pull/62) | M | high | none decided | `moves::in_the_way`, `moves::copy_in` | open |
 | F9 | **Compare canonically equivalent file names on macOS.** Match the destination file system's Unicode normalization rules when comparing names claimed by a run. Test a composed name and its decomposed equivalent. [`mdedit` #62 review](https://github.com/Kaan88/markdown-editor-rs/pull/62) | M | medium | none decided | `paths::same_path`, `moves::copy_in` | open |
 | F10 | **Avoid quadratic name comparisons when filing 2,000 rows.** Measure a run of that size and index destination claims while preserving collision order and the existing comparison rules. [`mdedit` #62 review](https://github.com/Kaan88/markdown-editor-rs/pull/62) | M | medium | none decided | `moves::copy_in` | open |
+| F11 | **Known limits in library move recovery.** The seven findings from the review of `3422d35a` are recorded under [Known limits](features/release-library-run-writes.md#known-limits). | — | — | — | `mdshared-app` `moves`, `runs` | deferred by the owner, 2026-12-13 |
 
 ## Media
 
