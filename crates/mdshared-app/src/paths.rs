@@ -54,7 +54,7 @@ pub fn canonical_or_absolute(path: &Path) -> PathBuf {
 }
 
 /// A missing path: its nearest existing ancestor canonicalized, the missing tail appended.
-fn canonical_parent_join(path: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn canonical_parent_join(path: &Path) -> std::io::Result<PathBuf> {
     let abs = std::path::absolute(path)?;
     let mut tail = Vec::new();
     let mut cur = abs.as_path();

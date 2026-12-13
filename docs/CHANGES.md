@@ -125,6 +125,12 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- **`mdshared-app`** checks group and target ownership before Undo transfers files. Signed
+  version 1 moves can be reviewed, and exact matches can be undone. **[opt-in:
+  `moves::review_legacy_move`, `moves::recoverable_move_folders`, `Expected::for_body` and
+  the proof-aware `moves::Files` hooks]** **[action: migrate custom move adapters and show
+  recovery conflicts]** [Library and run writes](features/release-library-run-writes.md).
+
 - **`mdshared-app`** uses signed version 3 move journals with file ownership evidence and room
   for both directions. A conflict keeps files when the surviving copy or an interrupted edit
   cannot be proved. **[opt-in: `moves::write_with_locking`, `moves::undo_with_revision`,

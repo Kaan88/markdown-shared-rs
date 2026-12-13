@@ -518,16 +518,31 @@ pub fn replace_coordinated(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 #[cfg(feature = "full")]
 pub(crate) fn identity(file: &std::fs::File) -> io::Result<String> {
+    identity_for(file, true)
+}
+
+#[cfg(feature = "full")]
+fn identity_for(file: &std::fs::File, durable: bool) -> io::Result<String> {
+    #[cfg(test)]
+    if durable && NO_TEST_FILE_GENERATION.with(std::cell::Cell::get) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "The filesystem does not give this file a stable generation.",
+        ));
+    }
+    let _ = durable;
     #[cfg(unix)]
     let id = {
         use std::os::unix::fs::MetadataExt;
         let meta = file.metadata()?;
-        format!(
-            "unix:{}:{}:{:?}",
-            meta.dev(),
-            meta.ino(),
-            meta.created().ok()
-        )
+        let created = meta.created().ok();
+        if durable && created.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "The filesystem does not give this file a stable generation.",
+            ));
+        }
+        format!("unix:{}:{}:{:?}", meta.dev(), meta.ino(), created)
     };
     #[cfg(windows)]
     let id = format!(
@@ -538,6 +553,14 @@ pub(crate) fn identity(file: &std::fs::File) -> io::Result<String> {
     #[cfg(not(any(unix, windows)))]
     let id = return Err(io::ErrorKind::Unsupported.into());
     Ok(crate::update::sha256_hex(id.as_bytes()))
+}
+
+#[cfg(all(test, feature = "full"))]
+thread_local! {
+    pub(crate) static NO_TEST_FILE_GENERATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AFTER_TARGET_UNLOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {
+        std::cell::RefCell::new(None)
+    };
 }
 
 #[cfg(feature = "full")]
@@ -599,15 +622,145 @@ pub(crate) fn pin_surviving_copy(path: &Path) -> io::Result<std::fs::File> {
 pub struct TargetLock {
     target: std::path::PathBuf,
     identity: String,
-    descriptors: Vec<std::fs::File>,
+    _descriptors: [LockedTargetFile; 2],
 }
 
 #[cfg(feature = "full")]
-impl Drop for TargetLock {
+struct LockedTargetFile(std::fs::File);
+
+#[cfg(feature = "full")]
+impl Drop for LockedTargetFile {
     fn drop(&mut self) {
-        for lock in &self.descriptors {
-            let _ = lock.unlock();
+        let _ = self.0.unlock();
+        #[cfg(test)]
+        if let Some(test) = AFTER_TARGET_UNLOCK.with(|hook| hook.borrow_mut().take()) {
+            test();
         }
+    }
+}
+
+#[cfg(feature = "full")]
+fn lock_target_file(namespace: &str, key: &str) -> io::Result<LockedTargetFile> {
+    let dir = crate::runs::target_lock_folder().ok_or(io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(&dir)?;
+    let name = dir.join(format!("{namespace}-{key}.lock"));
+    let mut options = std::fs::File::options();
+    options.create(true).read(true).write(true).truncate(false);
+    set_regular_open_flags(&mut options, false);
+    let lock = options.open(name)?;
+    if !lock.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    lock.try_lock().map_err(io::Error::from)?;
+    Ok(LockedTargetFile(lock))
+}
+
+#[cfg(feature = "full")]
+fn target_name_key(target: &Path) -> String {
+    let spelling = target.to_string_lossy();
+    let spelling = if cfg!(windows) {
+        spelling.to_lowercase()
+    } else {
+        spelling.into_owned()
+    };
+    crate::update::sha256_hex(spelling.as_bytes())
+}
+
+/// Reserves all move endpoints before a mutation. Names stay reserved across a rename,
+/// even when no file occupied the name at the time of acquisition.
+#[cfg(feature = "full")]
+pub(crate) struct MoveTargets {
+    names: std::collections::BTreeSet<String>,
+    _guards: Vec<LockedTargetFile>,
+}
+
+#[cfg(feature = "full")]
+impl MoveTargets {
+    pub(crate) fn acquire<'a>(paths: impl IntoIterator<Item = &'a Path>) -> io::Result<Self> {
+        use std::collections::BTreeSet;
+        let mut names = BTreeSet::new();
+        let mut identities = BTreeSet::new();
+        let mut resolved = Vec::new();
+        for path in paths {
+            let (target, owner) = match std::fs::canonicalize(path) {
+                Ok(target) => {
+                    let owner = identity_for(&open_regular(&target, false)?, false)?;
+                    identities.insert(owner.clone());
+                    (target, Some(owner))
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    (crate::paths::canonical_parent_join(path)?, None)
+                }
+                Err(e) => return Err(e),
+            };
+            names.insert(target_name_key(&target));
+            resolved.push((path, target, owner));
+        }
+        let mut guards = Vec::new();
+        for key in &names {
+            guards.push(lock_target_file("name", key)?);
+        }
+        for key in &identities {
+            guards.push(lock_target_file("file", key)?);
+        }
+        for (path, target, owner) in resolved {
+            let current = std::fs::canonicalize(path);
+            let same = match (owner, current) {
+                (Some(owner), Ok(current)) => {
+                    current == target
+                        && identity_for(&open_regular(&current, false)?, false)? == owner
+                }
+                (None, Err(e)) if e.kind() == io::ErrorKind::NotFound => {
+                    crate::paths::canonical_parent_join(path)? == target
+                }
+                _ => false,
+            };
+            if !same {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "A move target changed during lock acquisition.",
+                ));
+            }
+        }
+        Ok(Self {
+            names,
+            _guards: guards,
+        })
+    }
+
+    pub(crate) fn replace(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        check: impl FnOnce(&Path) -> io::Result<()>,
+        staged: impl FnOnce(&std::fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let target = std::fs::canonicalize(path)?;
+        if !self.names.contains(&target_name_key(&target)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The replacement target is outside the move's locks.",
+            ));
+        }
+        replace_inner(&target, bytes, false, |temp| {
+            staged(temp)?;
+            before_checked_publish(path);
+            if std::fs::canonicalize(path)? != target {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "The replacement target changed.",
+                ));
+            }
+            check(&target)?;
+            if std::fs::canonicalize(path)? == target {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "The replacement target changed.",
+                ))
+            }
+        })
     }
 }
 
@@ -618,33 +771,13 @@ impl TargetLock {
     /// [`io::ErrorKind::WouldBlock`].
     pub fn try_acquire(path: &Path) -> io::Result<Self> {
         let target = std::fs::canonicalize(path)?;
-        let dir = crate::runs::target_lock_folder().ok_or(io::ErrorKind::NotFound)?;
-        std::fs::create_dir_all(&dir)?;
-        let locked = |namespace: &str, key: &str| -> io::Result<std::fs::File> {
-            let name = dir.join(format!("{namespace}-{key}.lock"));
-            let mut options = std::fs::File::options();
-            options.create(true).read(true).write(true).truncate(false);
-            set_regular_open_flags(&mut options, false);
-            let lock = options.open(name)?;
-            if !lock.metadata()?.is_file() {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            lock.try_lock().map_err(io::Error::from)?;
-            Ok(lock)
-        };
-        let spelling = target.to_string_lossy();
-        let spelling = if cfg!(windows) {
-            spelling.to_lowercase()
-        } else {
-            spelling.into_owned()
-        };
-        let name_lock = locked("name", &crate::update::sha256_hex(spelling.as_bytes()))?;
-        let identity = identity(&open_regular(&target, false)?)?;
-        let id_lock = locked("file", &identity)?;
+        let name_lock = lock_target_file("name", &target_name_key(&target))?;
+        let identity = identity_for(&open_regular(&target, false)?, false)?;
+        let id_lock = lock_target_file("file", &identity)?;
         let lock = Self {
             target,
             identity,
-            descriptors: vec![name_lock, id_lock],
+            _descriptors: [name_lock, id_lock],
         };
         lock.check_current(path)?;
         Ok(lock)
@@ -659,7 +792,7 @@ impl TargetLock {
     /// to the locked file. An independent save can still race a subsequent rename.
     pub fn check_current(&self, path: &Path) -> io::Result<()> {
         if std::fs::canonicalize(path)? == self.target
-            && identity(&open_regular(&self.target, false)?)? == self.identity
+            && identity_for(&open_regular(&self.target, false)?, false)? == self.identity
         {
             Ok(())
         } else {
@@ -1053,6 +1186,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn a_partial_target_acquisition_unlocks_the_name_before_closing_its_handle() {
+        let dir = scratch("partial-target");
+        let path = dir.join("note.md");
+        std::fs::write(&path, b"note").unwrap();
+        let target = std::fs::canonicalize(&path).unwrap();
+        let owner = identity_for(&open_regular(&target, false).unwrap(), false).unwrap();
+        let _held_identity = lock_target_file("file", &owner).unwrap();
+        let name = target_name_key(&target);
+        let observed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let ran = observed.clone();
+        AFTER_TARGET_UNLOCK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let _other =
+                    lock_target_file("name", &name).expect("the name was explicitly unlocked");
+                ran.set(true);
+            }))
+        });
+        assert_eq!(
+            TargetLock::try_acquire(&path).err().unwrap().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(observed.get());
     }
 
     /// The names directly in `dir`, sorted, to show what was left behind.

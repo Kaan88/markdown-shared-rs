@@ -441,7 +441,7 @@ fn heading(line: &str) -> Option<(usize, &str)> {
 
 /// The folder a `home:` line names, as the line gives it. The key reads in any case, and the
 /// value may be written in `<>` with `%20` in it, as a note's path may.
-fn home_line(line: &str) -> Option<String> {
+pub(crate) fn home_line(line: &str) -> Option<String> {
     let (key, value) = line.trim_start().split_once(':')?;
     if !key.trim().eq_ignore_ascii_case("home") {
         return None;
