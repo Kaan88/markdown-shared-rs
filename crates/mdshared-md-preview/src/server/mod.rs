@@ -36,6 +36,11 @@ pub struct Server {
     options: Options,
     /// The pane in device pixels; nothing is drawn until it is known.
     size: Option<(u32, u32)>,
+    /// The last requested geometry before clamping, including the exact scale bits.
+    view_request: Option<(u32, u32, u32, bool)>,
+    repeat_view: bool,
+    /// The unchanged renderer frame has already been replayed for a retry.
+    replayed_view: bool,
     /// The page row at the pane's top, device pixels.
     top: f32,
     /// The caret's place, to show again after the text changes.
@@ -95,6 +100,9 @@ impl Server {
             doc: None,
             options: Options::default(),
             size: None,
+            view_request: None,
+            repeat_view: false,
+            replayed_view: false,
             top: 0.0,
             follow: None,
             lines: 1,
@@ -161,6 +169,8 @@ impl Server {
                 scale,
                 dark,
             } => {
+                let request = (width, height, scale.to_bits(), dark);
+                self.repeat_view = self.view_request.replace(request) == Some(request);
                 // No larger than a frame can carry: a few hundred thousand px a side asked for
                 // tens of gigabytes (audit 4, E10).
                 let (width, height) = (width.min(wire::MAX_SIDE), height.min(wire::MAX_SIDE));
@@ -177,10 +187,8 @@ impl Server {
                     base_dir: self.options.base_dir.clone(),
                 };
                 let new_size = Some((width.max(1), height.max(1)));
-                // The editor repeats its View when it could not apply an update.
-                // Resend the whole viewport even when its geometry is unchanged.
-                self.whole = true;
                 if new_size != self.size || !same(&options, &self.options) {
+                    self.whole = true;
                     self.size = new_size;
                     self.options = options;
                     if let Some(doc) = &self.doc {
@@ -671,6 +679,7 @@ impl Server {
         if !self.dirty {
             return Ok(None);
         }
+        let repeat_view = std::mem::take(&mut self.repeat_view);
         let started = Instant::now();
         if self.picture_geometry
             && self.selection_dirty
@@ -693,7 +702,19 @@ impl Server {
             .view_frame_sized(doc, &self.options, self.top, size);
         let (width, rows) = (frame.bitmap.width, frame.bitmap.height);
         let row = width as usize * 4;
-        let band = if self.whole { None } else { frame.band }.map(|(first, count)| {
+        let frame_changed = frame.band != Some((0, 0)) || frame.shift != 0;
+        if frame_changed {
+            self.replayed_view = false;
+        }
+        // A repeated View can recover a failed display update. Offer one replay
+        // of unchanged pixels even if an older editor keeps asking at idle.
+        let replay = repeat_view && !self.replayed_view;
+        let band = if self.whole || replay {
+            None
+        } else {
+            frame.band
+        }
+        .map(|(first, count)| {
             let first = first.min(rows);
             (first, count.min(rows - first))
         });
@@ -717,6 +738,7 @@ impl Server {
             return Err(FrameUnavailable);
         };
         self.whole = false;
+        self.replayed_view |= replay && !frame_changed;
         let total = self
             .renderer
             .page_layout()

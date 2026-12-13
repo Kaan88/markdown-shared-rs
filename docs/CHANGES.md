@@ -125,6 +125,8 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `mdshared-md-preview` adds `Update::apply_owned` to move validated whole-frame pixels into the display. A failed frame apply hides the old pixels. An exact repeated `Request::View` gets one replay of an unchanged frame, and both ends of the pipe allow an 8K frame with its fixed metadata. [opt-in: use `Update::apply_owned` and a one-retry client failure path] [behaviour change: borrowed apply blanks on failure, and requests that only match after clamping receive an acknowledgement] [action: update the preview reader with the server for maximum-size packets] [mdedit pin-move steps and audit](features/r2-picture-panics.md#mdedit-pin-move)
+
 - `mdshared-md-preview` answers a repeated `Request::View` with the whole cached frame when the viewport is unchanged. An editor whose display buffer could not accept a frame can recover with its existing retry. [behaviour change: repeating the pane request asks for all pixels] [Picture decoding and drawing limits](features/r2-picture-panics.md)
 
 - `mdshared-md-preview` reserves receiver pixel buffers and clears the displayed preview if a new frame cannot be published. `mdshared-md-render` keeps the decoded still if borrowed animation bytes cannot be copied. `mdshared-text` checks sparse CBDT lookups and retains byte-aligned colour strikes. `mdshared-ui` reuses source rows and counts exact rounding work when choosing the filter order. [behaviour change: allocation failures and incompatible sparse strikes use the empty preview, still frame or glyph fallback] [Picture decoding and drawing limits](features/r2-picture-panics.md)

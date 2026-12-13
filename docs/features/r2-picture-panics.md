@@ -27,11 +27,21 @@ copying a shared picture. Both whole updates and bands reserve their copies fall
 The writer streams frame and picture bytes from those buffers into the preview pipe.
 On a failed frame copy the server sends an empty whole frame so an idle editor clears
 the previous page. The next request can get a fresh whole frame. The receiver reserves
-the message and pixel buffers fallibly, checks picture dimensions before copying RGBA,
-and preserves its existing framebuffer if replacement storage cannot be reserved.
-Repeating `Request::View` requests a whole frame. When geometry and content are
-unchanged, the renderer reuses the cached viewport without relayout or repaint.
-mdedit already repeats this request after a failed display update.
+the message and pixel buffers fallibly and checks picture dimensions before copying
+RGBA. `Update::apply_owned` moves a validated whole frame into the display and clears
+the display on failure. Borrowed `Update::apply` blanks the old pixels in place on a
+failed frame update, keeping the old buffer length and dimensions consistent.
+An exact repeated `Request::View` gets at most one replay of the cached viewport
+without relayout or repaint. A different request that clamps to the same geometry
+gets the ordinary acknowledgement when the renderer has no update.
+
+The preview packet limit includes a maximum 8192 × 8192 frame and 116 bytes of
+framing and fixed metadata, measured after the eight-byte message header. The
+writer and reader check the same limit. Variable-length selection, clipboard and
+picture payloads use the remaining space. An oversized selection sends an empty
+overlay and an oversized clipboard or picture reply is omitted. The largest
+packets require the updated reader and server. The version 7 wire fields and
+previously fitting payloads keep their encoding.
 The Markdown renderer
 allocates a scroll band before shifting the retained rows. If that allocation fails,
 it repaints the retained viewport and publishes the whole frame at the new position.
@@ -154,6 +164,62 @@ mutations and passed in the unmodified release workspace suite.
 | `a_file_that_grows_after_the_handle_check_is_read_at_most` | Read without the extra-byte cap |
 | `excess_bytes_read_after_the_handle_check_are_refused` | Omit the final size check |
 | `a_thumbnail_source_replaced_with_a_fifo_is_refused_without_waiting` (Unix) | A blocking open misses the receive deadline. An open without the regular-file check returns the wrong result |
+
+## mdedit pin move
+
+Apply the changes below in `bins/mdedit/src/preview_pane.rs` at the pin move.
+The pipe server needs the updated toolkit pin too.
+
+1. Add `display_retry_used: bool` to `Pane` and initialize it to `false`. Reset it
+   in `set_view` only after detecting a genuinely different `v` and in `set_text`
+   only when sending a new document or version. Leave `Sent::view` as the last
+   original key, including the scale bits.
+2. In `poll`, keep the acknowledgement check and read `u.top`, `u.total` and
+   `u.line` into locals before consuming `u`. Replace `u.apply` with
+   `u.apply_owned(&mut self.frame.pixels, &mut size)`. On success, assign the
+   dimensions and use the saved metadata. Reset `display_retry_used` for an
+   installed nonempty frame. Record `first_page` only on that success and set
+   `frame_source` only for a nonempty frame whose `text_due` is zero.
+3. On failure, clear `self.frame.pixels` and set `self.frame.width` and
+   `self.frame.height` to zero. This branch also works with borrowed `apply`.
+   Set `frame_source`, `painted_page`, `presented_page` and `page_line` to
+   `None`, call `cancel_picture()`, and set `top` and `total` to zero. Increment
+   `frame_serial` and `generation` and set `changed = true`. The existing
+   `has_frame_for` draw check then shows the blank pane.
+4. Remove the failure branch's unconditional `self.sent.view = None`. When
+   `display_retry_used` is false and `self.sent.view` is
+   `Some((width, height, scale_bits, dark))`, set the flag to true and call
+   `self.send(Request::View { width, height, scale: f32::from_bits(scale_bits), dark })`
+   directly. Keep the sent key intact. A second failure or an acknowledgement
+   stays blank without scheduling another retry. A pipe read failure still
+   follows the existing `Event::Ended` notice path.
+
+## Sixth review
+
+The Windows release workspace passed 5,920 tests with 155 ignored. The combined
+UI features, host-only and preview-server suites passed 667, 396 and 58 tests.
+Formatting, six Windows Clippy checks and the catalogue, unsafe-code and
+app-documentation checks passed. The four preview and picture crates passed
+the Linux release cross-check from Windows. Linux and macOS runtimes and
+application windows were outside this run.
+
+The frame recovery test forces the borrowed allocation failure, checks that A's
+pixels are blank, and moves B's already decoded buffer into the display while
+display reservations still fail. The pointer check verifies the move. The
+maximum frame tests count the bytes the writer emits and check the encoded
+length against the reader without allocating a second 256 MiB buffer.
+All seven regressions passed in the Windows release profile and failed in that
+profile with their individual fixes undone.
+
+| Windows release regression | Single mutation |
+|---|---|
+| `a_failed_display_reservation_recovers_the_new_document_on_the_repeated_view` | Copy a whole owned update into the display instead of moving it |
+| `a_failed_borrowed_display_reservation_blanks_the_old_pixels_in_place` | Leave the old borrowed pixels on reservation failure |
+| `an_invalid_update_blanks_the_display_instead_of_shifting_stale_pixels` | Leave the owned display dimensions and allocation on validation failure |
+| `sustained_display_failure_blanks_the_display_and_gets_only_one_cached_replay` | Replay an unchanged frame even after its retry was used |
+| `a_distinct_out_of_range_view_that_clamps_to_the_same_geometry_is_acknowledged` | Treat different raw pane requests as exact repeats |
+| `an_eight_k_frame_fits_with_and_without_fixed_answers` | Restore the writer's 64-byte framing budget |
+| `an_over_budget_header_is_rejected_before_writing_or_reserving` | Write a header beyond the shared body limit |
 
 ## Fifth review
 

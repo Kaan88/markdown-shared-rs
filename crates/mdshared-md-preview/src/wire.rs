@@ -10,12 +10,20 @@ use std::path::PathBuf;
 /// The server's first line: the protocol's name and version.
 pub const MAGIC: &[u8; 12] = b"MDVPREVIEW7\n";
 
-/// The largest message either side accepts: a frame of 8K by 8K pixels.
-pub const MAX_MESSAGE: usize = 8192 * 8192 * 4 + 64;
-
 /// The widest and tallest pane a server draws, in device pixels: the largest frame a message
 /// carries. A larger [`Request::View`] is drawn at this size.
 pub const MAX_SIDE: u32 = 8192;
+
+const FRAME_PREFIX_BYTES: usize = 12 * 4;
+const EMPTY_TRAILER_BYTES: usize = 6 * 4;
+// The selection count, clipboard lengths, task, gap and complete block reply.
+const EXTRA_TRAILER_BYTES: usize = 4 + 8 + 8 + 4 + 20;
+const MAX_FRAME_BYTES: usize = MAX_SIDE as usize * MAX_SIDE as usize * 4;
+
+/// The largest message body either side accepts, including a full 8K frame and
+/// its fixed metadata. Variable-length answers use the space left in that body.
+pub const MAX_MESSAGE: usize =
+    MAX_FRAME_BYTES + FRAME_PREFIX_BYTES + EMPTY_TRAILER_BYTES + EXTRA_TRAILER_BYTES;
 
 /// What the editor asks for. A server applies everything that is waiting and then draws once.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,7 +34,7 @@ pub enum Request {
         base_dir: Option<PathBuf>,
     },
     /// The pane: its size in device pixels, the device scale and the theme. Repeat the
-    /// request to get a whole frame when the previous update could not be applied.
+    /// exact request to get one whole reply when the last frame could not be applied.
     View {
         width: u32,
         height: u32,
@@ -205,15 +213,51 @@ impl Update {
 
     /// Applies the update to the editor's copy of the frame, `width * height * 4` bytes; a copy
     /// of another size is replaced by a whole frame. False when the frame cannot be applied
-    /// or its storage cannot be reserved. The old pixels and size are kept on failure.
+    /// or its storage cannot be reserved. A failed frame update blanks the old pixels in
+    /// place. Skip acknowledgements before applying updates.
     pub fn apply(&self, frame: &mut Vec<u8>, size: &mut (u32, u32)) -> bool {
-        let Some((row, bytes)) = frame_bytes(
+        let applied = self.apply_copy(frame, size);
+        if !applied && !self.is_ack() {
+            frame.fill(0);
+        }
+        applied
+    }
+
+    /// Takes ownership of a received update. Whole frames move their validated pixel buffer
+    /// into the display without allocating. Bands update an existing display in place and
+    /// acknowledgements leave it alone. False clears the display and sets the size to zero.
+    pub fn apply_owned(self, frame: &mut Vec<u8>, size: &mut (u32, u32)) -> bool {
+        if self.is_ack() {
+            return true;
+        }
+        let applied = if self.band.is_some() {
+            self.apply_copy(frame, size)
+        } else if self.checked_frame().is_some() {
+            *size = (self.width, self.height);
+            *frame = self.pixels;
+            true
+        } else {
+            false
+        };
+        if !applied {
+            *size = (0, 0);
+            *frame = Vec::new();
+        }
+        applied
+    }
+
+    fn checked_frame(&self) -> Option<(usize, usize)> {
+        frame_bytes(
             self.width,
             self.height,
             self.shift,
             self.band,
             self.pixels.len(),
-        ) else {
+        )
+    }
+
+    fn apply_copy(&self, frame: &mut Vec<u8>, size: &mut (u32, u32)) -> bool {
+        let Some((row, bytes)) = self.checked_frame() else {
             return false;
         };
         match self.band {
@@ -393,6 +437,9 @@ fn frame(kind: u32, body: &[u8], w: &mut impl Write) -> io::Result<()> {
 }
 
 fn write_header(w: &mut impl Write, kind: u32, len: usize) -> io::Result<()> {
+    if len > MAX_MESSAGE {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let len = u32::try_from(len).map_err(|_| io::ErrorKind::InvalidInput)?;
     w.write_all([kind, len].map(u32::to_le_bytes).as_flattened())
 }
@@ -600,10 +647,42 @@ pub fn write_update(w: &mut impl Write, u: &Update) -> io::Result<()> {
     ]
     .map(u32::to_le_bytes);
     let prefix = prefix.as_flattened();
+    let fixed_trailer = EMPTY_TRAILER_BYTES
+        + 4 * usize::from(u.selection.is_some())
+        + 8 * usize::from(u.copied.is_some())
+        + 8 * usize::from(u.task.is_some())
+        + 4 * usize::from(u.gap_y.is_some())
+        + u.block
+            .flatten()
+            .map_or(0, |block| 12 + 8 * usize::from(block.at.is_some()));
+    let fixed = prefix
+        .len()
+        .checked_add(u.pixels.len())
+        .and_then(|size| size.checked_add(fixed_trailer))
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let remaining = MAX_MESSAGE
+        .checked_sub(fixed)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    // A large selection clears its display overlay if the rectangles do not fit.
+    // A clipboard reply is either sent intact or left out.
+    let selection = u.selection.as_deref().map(|rects| {
+        rects
+            .len()
+            .checked_mul(16)
+            .filter(|&bytes| bytes <= remaining)
+            .map_or((&rects[..0], 0), |bytes| (rects, bytes))
+    });
+    let selection_bytes = selection.map_or(0, |(_, bytes)| bytes);
+    let copied = u.copied.as_ref().and_then(|c| {
+        let bytes = c.text.len().checked_add(c.html.len())?;
+        (bytes <= remaining - selection_bytes).then_some((c, bytes))
+    });
     let mut b = Vec::new();
-    match &u.selection {
+    b.try_reserve_exact(fixed_trailer + selection_bytes + copied.map_or(0, |(_, bytes)| bytes))
+        .map_err(|_| io::ErrorKind::OutOfMemory)?;
+    match selection {
         None => put_u32(&mut b, 0),
-        Some(rects) => {
+        Some((rects, _)) => {
             put_u32(&mut b, 1);
             put_u32(&mut b, rects.len() as u32);
             for r in rects {
@@ -613,9 +692,9 @@ pub fn write_update(w: &mut impl Write, u: &Update) -> io::Result<()> {
             }
         }
     }
-    match &u.copied {
+    match copied {
         None => put_u32(&mut b, 0),
-        Some(c) => {
+        Some((c, _)) => {
             put_u32(&mut b, 1);
             put_bytes(&mut b, c.text.as_bytes());
             put_bytes(&mut b, c.html.as_bytes());
@@ -802,6 +881,10 @@ pub fn read_update(r: &mut impl Read) -> io::Result<Option<Update>> {
         }));
     }
 }
+
+#[cfg(test)]
+#[path = "wire_budget_tests.rs"]
+mod budget_tests;
 
 /// Reads the server's first line; false when it is not [`MAGIC`].
 pub fn read_magic(r: &mut impl Read) -> bool {
@@ -1009,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn a_display_keeps_its_old_pixels_and_size_when_growth_fails() {
+    fn a_failed_borrowed_display_reservation_blanks_the_old_pixels_in_place() {
         let update = read_update(&mut &write_test_update()[..]).unwrap().unwrap();
         let mut pixels = vec![71; 4];
         let mut size = (1, 1);
@@ -1018,7 +1101,7 @@ mod tests {
         });
         assert!(!result);
         assert_eq!(size, (1, 1));
-        assert_eq!(pixels, [71; 4]);
+        assert_eq!(pixels, [0; 4]);
     }
 
     fn write_test_update() -> Vec<u8> {
@@ -1147,15 +1230,14 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_band_never_shifts_the_kept_pixels() {
-        let mut frame: Vec<u8> = (0..12).collect();
-        let kept = frame.clone();
+    fn an_invalid_update_blanks_the_display_instead_of_shifting_stale_pixels() {
         let mut size = (1, 3);
         for (width, height, shift, band) in [
             (1, 3, 1, Some((3, 1))),
             (1, 3, 4, Some((2, 1))),
             (u32::MAX, u32::MAX, 0, None),
         ] {
+            let mut frame: Vec<u8> = (1..=12).collect();
             let update = Update {
                 width,
                 height,
@@ -1165,8 +1247,12 @@ mod tests {
                 ..Update::default()
             };
             assert!(!update.apply(&mut frame, &mut size));
-            assert_eq!(frame, kept);
+            assert_eq!(frame, [0; 12]);
             assert_eq!(size, (1, 3));
+            assert!(!update.clone().apply_owned(&mut frame, &mut size));
+            assert!(frame.is_empty());
+            assert_eq!(size, (0, 0));
+            size = (1, 3);
             let mut wire = Vec::new();
             write_update(&mut wire, &update).unwrap();
             assert!(read_update(&mut wire.as_slice()).is_err());
