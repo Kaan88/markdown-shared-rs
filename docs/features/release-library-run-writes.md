@@ -292,6 +292,7 @@ or work per keystroke or scroll frame.
 - A move using the account-level lock can temporarily block a Parts cut in another library or a document save that uses `TargetLock`. [Target lock contention](#target-lock-contention)
 - A move with many histories can also temporarily block other run writers under the same account. [Target lock contention](#target-lock-contention)
 - Signed-v1 Undo reads kept notes as UTF-8. If a kept, edited note is UTF-16, Undo keeps every remaining candidate. The notes stay where they were moved.
+- If a sync client or an older app adds a link to a kept note after signed-v1 Undo's final recheck, the link can break when its target returns. This needs a partial legacy Undo and a concurrent edit linking to a returning file; neither file's contents are lost.
 - Account-wide history exclusion covers writers using the new guard. An older toolkit process uses only per-record locks.
 - Toolkit pin `9d016e82` labels a v3 journal over 4 MiB unreadable because it checks size before version. It preserves the journal.
 
