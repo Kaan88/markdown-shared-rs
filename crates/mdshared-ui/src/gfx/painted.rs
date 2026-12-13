@@ -124,7 +124,12 @@ impl Scaled {
         let (row_lo, row_hi) = rows.reach();
         let vis_w = vw as usize;
         let stride = width as usize * 4;
-        let mut across = vec![[0f32; 4]; vis_w * (row_hi - row_lo)];
+        // A narrow, tall source drawn very wide and short can need far more scratch
+        // space than either picture. Bound the horizontal pass before allocating it.
+        let count = scratch_pixels(vis_w, row_hi - row_lo)?;
+        let mut across = Vec::new();
+        across.try_reserve_exact(count).ok()?;
+        across.resize(count, [0.0; 4]);
         for (k, sy) in (row_lo..row_hi).enumerate() {
             let line = &rgba[sy * stride..(sy + 1) * stride];
             let out = &mut across[k * vis_w..(k + 1) * vis_w];
@@ -161,6 +166,11 @@ impl Scaled {
         }
         px
     }
+}
+
+fn scratch_pixels(width: usize, rows: usize) -> Option<usize> {
+    let count = width.checked_mul(rows)?;
+    (count <= (256 * 1024 * 1024) / size_of::<[f32; 4]>()).then_some(count)
 }
 
 /// One premultiplied source pixel `px` laid over the BGRA destination pixel `d`, with
@@ -245,7 +255,9 @@ impl Painter<'_> {
     ///
     /// Shrunk, each pixel is the average of the picture under it, weighed in premultiplied
     /// alpha so that a cut-out gets no dark fringe; enlarged, neighbours are mixed. A buffer
-    /// shorter than `width * height * 4`, an empty picture or an empty rectangle draws nothing.
+    /// shorter than `width * height * 4` or an empty picture draws nothing. The scaled rectangle
+    /// must have finite edges and sides that fit in `i32` device pixels. A scale that needs
+    /// more than 256 MiB of intermediate pixels also draws nothing.
     #[allow(clippy::too_many_arguments)] // a picture, where it goes and how: no natural grouping
     pub fn image(
         &mut self,
@@ -256,7 +268,14 @@ impl Painter<'_> {
         radius: f32,
         alpha: f32,
     ) {
-        if alpha.is_nan() {
+        if alpha.is_nan()
+            || self.scale <= 0.0
+            || dst.w * self.scale >= i32::MAX as f32
+            || dst.h * self.scale >= i32::MAX as f32
+            || ![dst.x, dst.y, dst.x + dst.w, dst.y + dst.h]
+                .into_iter()
+                .all(|edge| (edge * self.scale).is_finite())
+        {
             return;
         }
         let alpha = alpha.clamp(0.0, 1.0);
@@ -363,6 +382,44 @@ mod tests {
 
     const WHITE: [u8; 3] = [255, 255, 255];
     const BLACK: [u8; 3] = [0, 0, 0];
+
+    #[test]
+    fn picture_scratch_stays_within_the_allocation_limit() {
+        assert_eq!(scratch_pixels(4096, 4096), Some(4096 * 4096));
+        assert_eq!(scratch_pixels(4097, 4096), None);
+        assert_eq!(scratch_pixels(usize::MAX, 2), None);
+    }
+
+    #[test]
+    fn a_picture_with_nonfinite_edges_draws_nothing() {
+        let bmp = page(4, 4, 1.0, |p| {
+            p.image(
+                &[0, 0, 0, 255],
+                1,
+                1,
+                Rect::new(0.0, 0.0, f32::INFINITY, 4.0),
+                0.0,
+                1.0,
+            );
+        });
+        assert!(bmp.pixels.iter().all(|&pixel| pixel == 255));
+    }
+
+    #[test]
+    fn a_finite_scale_that_cannot_fit_in_device_pixels_draws_nothing() {
+        let bmp = page(4, 4, 1.0, |p| {
+            p.scale = f32::MAX;
+            p.image(
+                &[0, 0, 0, 255],
+                1,
+                1,
+                Rect::new(0.0, 0.0, 1.0, 1.0),
+                0.0,
+                1.0,
+            );
+        });
+        assert!(bmp.pixels.iter().all(|&pixel| pixel == 255));
+    }
 
     /// A white page `w` by `h` with `draw` on it, at a scale.
     fn page(w: u32, h: u32, scale: f32, draw: impl FnOnce(&mut Painter<'_>)) -> Bitmap {

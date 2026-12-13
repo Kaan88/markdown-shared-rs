@@ -153,6 +153,22 @@ fn a_picture_over_the_limits_is_refused_with_the_size_its_header_claims() {
 }
 
 #[test]
+fn the_png_size_limit_is_checked_when_only_the_header_is_present() {
+    let mut png = Vec::new();
+    png::Encoder::new(&mut png, 8192, 8192)
+        .write_header()
+        .unwrap();
+    assert_eq!(dimensions(&png), Some((8192, 8192)));
+    assert_eq!(
+        decode_png(&png, Limits::DEFAULT),
+        Err(Error::TooLarge {
+            width: 8192,
+            height: 8192
+        })
+    );
+}
+
+#[test]
 fn damaged_and_unknown_bytes_give_an_error_and_never_a_panic() {
     assert_eq!(
         decode(b"", Limits::DEFAULT),
@@ -189,12 +205,41 @@ fn damaged_and_unknown_bytes_give_an_error_and_never_a_panic() {
             }
         }
         // Either a picture within the limits or an error: never a panic.
-        if let Ok(image) = decode(&bytes, Limits::new(64, 4096)) {
+        let limits = Limits::new(64, 4096);
+        let result = match sniff(&bytes) {
+            Format::Jpeg => decode_jpeg(&bytes, limits),
+            Format::Png => decode_png(&bytes, limits),
+            _ => decode(&bytes, limits),
+        };
+        if let Ok(image) = result {
             assert!(image.width <= 64 && image.height <= 64);
             assert_eq!(image.rgba.len(), (image.width * image.height * 4) as usize);
         }
         let _ = dimensions(&bytes);
     }
+}
+
+#[test]
+fn scaling_rejects_a_side_beyond_its_limit_before_building_weights() {
+    let im = numbered(2, 2);
+    assert!(im.scaled(65_537, 1).is_none());
+}
+
+#[test]
+fn scaling_rejects_the_largest_requested_side_and_pixel_count() {
+    let im = numbered(2, 2);
+    assert!(im.scaled(u32::MAX, 1).is_none());
+    assert!(im.scaled(65_536, 65_536).is_none());
+}
+
+#[test]
+fn image_operations_check_pixels_after_a_caller_changes_the_dimensions() {
+    let mut im = numbered(2, 2);
+    im.width = u32::MAX;
+    assert_eq!(im.pixel(0, 1), None);
+    assert_eq!(im.scaled(1, 1), None);
+    assert_eq!(im.scaled_to_fit(u32::MAX, 2), None);
+    assert_eq!(orient(im.clone(), 6), im);
 }
 
 #[test]

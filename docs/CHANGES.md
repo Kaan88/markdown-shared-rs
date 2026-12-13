@@ -123,6 +123,10 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-13
+
+- `mdshared-text`, `mdshared-md-render` and `mdshared-ui` check picture headers and buffer sizes before allocation, bound animation input and picture scaling, and skip invalid frame and glyph geometry. [behaviour change: oversized or malformed inputs use the existing failure, placeholder or no-draw path] [Picture decoding and drawing limits](features/r2-picture-panics.md)
+
 ### 2026-12-12
 
 - `fix/theme-stroke-cache` **mdshared-ui**. **[behaviour change: opt-in theme styles]** Settled tick strokes share coverage across colours and nearby fractional offsets, with bounded eviction. Outlined ticks too small for their stroke skip the outline. A fully transparent popup dismisses on a pointer press, and cascade routing follows the visible submenu. Disabled selected chips and pill tabs keep the system highlight colours in high contrast.

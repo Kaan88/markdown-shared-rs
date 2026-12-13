@@ -387,12 +387,18 @@ impl TextEngine {
         font: &FontData,
         coords: impl Iterator<Item = i16> + Clone,
         size: f32,
-    ) -> Entry {
+    ) -> Option<Entry> {
+        if !size.is_finite() || size <= 0.0 || size > 4096.0 {
+            return None;
+        }
         let cache_key = (font.data.id(), font.index);
-        let (data, offset, font_key) = self.fonts.entry(cache_key).or_insert_with(|| {
-            let r = FontRef::from_index(font.data.as_ref(), font.index as usize).expect("font");
-            (font.clone(), r.offset, r.key)
-        });
+        let (data, offset, font_key) = match self.fonts.entry(cache_key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let r = FontRef::from_index(font.data.as_ref(), font.index as usize)?;
+                entry.insert((font.clone(), r.offset, r.key))
+            }
+        };
         let font_ref = FontRef {
             data: data.data.as_ref(),
             offset: *offset,
@@ -432,7 +438,7 @@ impl TextEngine {
                 size,
             )
         {
-            return entry;
+            return Some(entry);
         }
         let image = if color.is_some() {
             color
@@ -467,7 +473,7 @@ impl TextEngine {
         };
         let tick = self.tick;
         let Some(image) = image else {
-            return Entry {
+            return Some(Entry {
                 left: 0,
                 top: 0,
                 w: 0,
@@ -476,9 +482,14 @@ impl TextEngine {
                 data: Box::new([]),
                 native: 0,
                 last_used: tick,
-            };
+            });
         };
         let (w, h) = (image.placement.width, image.placement.height);
+        let count = (w as usize).checked_mul(h as usize)?;
+        let channels = if image.content == Content::Mask { 1 } else { 4 };
+        if count.checked_mul(channels)? != image.data.len() {
+            return None;
+        }
         let (pixels, data) = match image.content {
             Content::Color => {
                 // Swash layers colour outlines onto transparent pixels, but bitmap strikes
@@ -491,7 +502,8 @@ impl TextEngine {
                 (pixels, image.data.into_boxed_slice())
             }
             Content::SubpixelMask => {
-                let mut data = Vec::with_capacity((w * h * 3) as usize);
+                let mut data = Vec::new();
+                data.try_reserve_exact(count.checked_mul(3)?).ok()?;
                 let level = self.experiment.level();
                 for pixel in image.data.as_chunks::<4>().0 {
                     if level < 1.0 {
@@ -507,14 +519,15 @@ impl TextEngine {
                 (GlyphPixels::Mask, data.into_boxed_slice())
             }
             Content::Mask => {
-                let mut data = Vec::with_capacity((w * h * 3) as usize);
+                let mut data = Vec::new();
+                data.try_reserve_exact(count.checked_mul(3)?).ok()?;
                 for &a in &image.data {
                     data.extend_from_slice(&[a, a, a]);
                 }
                 (GlyphPixels::Mask, data.into_boxed_slice())
             }
         };
-        Entry {
+        Some(Entry {
             left: image.placement.left,
             top: image.placement.top,
             w,
@@ -523,7 +536,7 @@ impl TextEngine {
             data,
             native: 0,
             last_used: tick,
-        }
+        })
     }
 
     /// Called when the cache is over `cap`: drops the least recently drawn glyphs until it is at
@@ -756,7 +769,11 @@ impl TextEngine {
                         continue;
                     }
                     self.stats.misses += 1;
-                    let entry = self.raster(key, font, coords.iter().map(|c| c.to_bits()), size);
+                    let Some(entry) =
+                        self.raster(key, font, coords.iter().map(|c| c.to_bits()), size)
+                    else {
+                        continue;
+                    };
                     self.stats.bytes += entry.data.len() + ENTRY_OVERHEAD;
                     self.stats.entries += 1;
                     self.stats.peak_bytes = self.stats.peak_bytes.max(self.stats.bytes);
@@ -918,20 +935,25 @@ fn blit(
     if entry.w == 0 || entry.h == 0 {
         return;
     }
-    let (x0, y0) = (gx + entry.left, gy - entry.top);
-    let (w, h) = (entry.w as i32, entry.h as i32);
+    let (x0, y0) = (gx.saturating_add(entry.left), gy.saturating_sub(entry.top));
+    let Ok(w) = i32::try_from(entry.w) else {
+        return;
+    };
+    let Ok(h) = i32::try_from(entry.h) else {
+        return;
+    };
     let bpp = if entry.pixels == GlyphPixels::Mask {
         3
     } else {
         4
     };
     let cs = x0.max(clip.0);
-    let ce = (x0 + w).min(clip.2);
-    for row in y0.max(clip.1)..(y0 + h).min(clip.3) {
-        if ce <= cs {
-            continue;
-        }
-        let so = ((row - y0) * w + (cs - x0)) as usize * bpp;
+    let ce = x0.saturating_add(w).min(clip.2);
+    if ce <= cs {
+        return;
+    }
+    for row in y0.max(clip.1)..y0.saturating_add(h).min(clip.3) {
+        let so = ((row - y0) as usize * w as usize + (cs - x0) as usize) * bpp;
         let d0 = (row as usize * fb.width as usize + cs as usize) * 4;
         let n = (ce - cs) as usize;
         let src = &entry.data[so..so + n * bpp];
@@ -998,6 +1020,52 @@ fn blit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_font_face_is_skipped_before_rasterizing() {
+        let font = FontData::new(vec![0u8; 12].into(), 0);
+        let size = 16.0_f32;
+        let key = Key {
+            font: font.data.id(),
+            index: font.index,
+            glyph: 1,
+            size: size.to_bits(),
+            sub: 0,
+            coords: 0,
+            skew: 0,
+        };
+        let mut engine = TextEngine::new(1 << 20);
+        assert!(
+            engine
+                .raster(key, &font, std::iter::empty(), size)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_glyph_position_past_the_largest_coordinate_is_clipped_away() {
+        let mut bmp = Bitmap::new(2, 2);
+        let glyph = Entry {
+            w: 1,
+            h: 1,
+            left: 1,
+            top: 1,
+            pixels: GlyphPixels::Mask,
+            data: Box::new([255; 3]),
+            native: 0,
+            last_used: 0,
+        };
+        blit(
+            &mut bmp,
+            (0, 0, 2, 2),
+            &glyph,
+            (i32::MAX, i32::MIN),
+            [255; 4],
+            [&[255; 256]; 3],
+            Ground::Opaque,
+        );
+        assert_eq!(bmp.pixels, vec![0; 16]);
+    }
     use parley::{Alignment, AlignmentOptions, FontFamily, LayoutContext, StyleProperty};
 
     /// A wrapped paragraph in the UI's sans face, `size` device px, `width` device px wide.
@@ -1052,20 +1120,22 @@ mod tests {
             .map('😀');
         let mut engine = TextEngine::new(1 << 20);
         let size = 32.0_f32;
-        let entry = engine.raster(
-            Key {
-                skew: 0,
-                font: font.data.id(),
-                index: 0,
-                glyph,
-                size: size.to_bits(),
-                sub: 0,
-                coords: 0,
-            },
-            &font,
-            std::iter::empty(),
-            size,
-        );
+        let entry = engine
+            .raster(
+                Key {
+                    skew: 0,
+                    font: font.data.id(),
+                    index: 0,
+                    glyph,
+                    size: size.to_bits(),
+                    sub: 0,
+                    coords: 0,
+                },
+                &font,
+                std::iter::empty(),
+                size,
+            )
+            .unwrap();
         assert_eq!(entry.pixels, GlyphPixels::PremultipliedRgba);
         let mut bmp = Bitmap::new(entry.w, entry.h);
         let clip = (0, 0, entry.w as i32, entry.h as i32);

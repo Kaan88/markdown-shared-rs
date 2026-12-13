@@ -250,7 +250,7 @@ impl ImageStore {
         let entry = self.entries.get_mut(id as usize)?;
         if let (Some(anim), Slot::Ready(full)) = (entry.anim.as_mut(), &entry.slot) {
             let (dw, dh) = (w.round().max(1.0) as u32, h.round().max(1.0) as u32);
-            let small = dw * 2 < full.width || dh * 2 < full.height;
+            let small = crate::anim::below_half((dw, dh), (full.width, full.height));
             let size = small.then_some((dw, dh));
             if anim.size != size {
                 // Another zoom or width: frames kept for the old box are of no use.

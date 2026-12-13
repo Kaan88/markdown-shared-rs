@@ -234,50 +234,21 @@ fn fits(width: u32, height: u32) -> bool {
 }
 
 fn decode_png(bytes: &[u8]) -> Option<DecodedImage> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    // 8-bit output with an alpha channel, so everything below has one shape to handle.
-    decoder.set_transformations(
-        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
-    );
-    let mut reader = decoder.read_info().ok()?;
-    let (width, height) = {
-        let info = reader.info();
-        (info.width, info.height)
-    };
-    if !fits(width, height) {
-        return None;
-    }
-    let mut buffer = vec![0u8; reader.output_buffer_size()?];
-    let frame = reader.next_frame(&mut buffer).ok()?;
-    let (width, height) = (frame.width, frame.height);
-    let data = &buffer[..frame.buffer_size()];
-    let rgba = match frame.color_type {
-        png::ColorType::Rgba => data.to_vec(),
-        png::ColorType::Rgb => data
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
-            .collect(),
-        png::ColorType::GrayscaleAlpha => data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
-            .collect(),
-        png::ColorType::Grayscale => data
-            .iter()
-            .flat_map(|grey| [*grey, *grey, *grey, 255])
-            .collect(),
-        // EXPAND above means palette images arrive as RGB or RGBA.
-        png::ColorType::Indexed => return None,
-    };
+    use mdshared_text::image::{Limits, decode};
+    let image = decode(bytes, Limits::new(u32::MAX, MAX_PIXELS)).ok()?;
     Some(DecodedImage {
-        width,
-        height,
-        baseline: height,
-        rgba,
+        width: image.width,
+        height: image.height,
+        baseline: image.height,
+        rgba: image.rgba,
     })
+}
+
+pub(crate) fn zeroed(len: usize) -> Option<Vec<u8>> {
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(len).ok()?;
+    pixels.resize(len, 0);
+    Some(pixels)
 }
 
 fn decode_jpeg(bytes: &[u8]) -> Option<DecodedImage> {
@@ -288,8 +259,13 @@ fn decode_jpeg(bytes: &[u8]) -> Option<DecodedImage> {
     if !fits(width, height) {
         return None;
     }
-    let pixels = decoder.decode().ok()?;
-    let count = (width as usize) * (height as usize);
+    let count = (width as usize).checked_mul(height as usize)?;
+    let len = decoder.output_buffer_size()?;
+    if ![count, count * 3, count * 4].contains(&len) {
+        return None;
+    }
+    let mut pixels = zeroed(len)?;
+    decoder.decode_into(&mut pixels).ok()?;
     let rgba = if pixels.len() == count * 4 {
         pixels
     } else if pixels.len() == count * 3 {
@@ -346,12 +322,13 @@ fn decode_gif(bytes: &[u8]) -> Option<DecodedImage> {
     if !fits(width, height) {
         return None;
     }
-    let mut pixels = vec![0u8; decoder.buffer_size()];
-    if pixels.len() != frame_w as usize * frame_h as usize * 4 {
+    let len = frame_w as usize * frame_h as usize * 4;
+    if decoder.buffer_size() != len {
         return None;
     }
+    let mut pixels = zeroed(len)?;
     decoder.read_into_buffer(&mut pixels).ok()?;
-    let mut rgba = vec![0u8; width as usize * height as usize * 4];
+    let mut rgba = zeroed(width as usize * height as usize * 4)?;
     let copy = frame_w.min(width.saturating_sub(left)) as usize * 4;
     // A frame that starts past the screen's right edge has nothing to copy, and its `to` offset
     // could lie beyond the buffer.
@@ -363,7 +340,8 @@ fn decode_gif(bytes: &[u8]) -> Option<DecodedImage> {
     for row in 0..rows {
         let from = row as usize * frame_w as usize * 4;
         let to = ((top + row) as usize * width as usize + left as usize) * 4;
-        rgba[to..to + copy].copy_from_slice(&pixels[from..from + copy]);
+        rgba.get_mut(to..to + copy)?
+            .copy_from_slice(pixels.get(from..from + copy)?);
     }
     Some(DecodedImage {
         width,
@@ -381,7 +359,12 @@ fn decode_webp(bytes: &[u8]) -> Option<DecodedImage> {
     if !fits(width, height) {
         return None;
     }
-    let mut buffer = vec![0u8; decoder.output_buffer_size()?];
+    let components = if decoder.has_alpha() { 4 } else { 3 };
+    let len = width as usize * height as usize * components;
+    if decoder.output_buffer_size() != Some(len) {
+        return None;
+    }
+    let mut buffer = zeroed(len)?;
     decoder.read_image(&mut buffer).ok()?;
     let rgba = if decoder.has_alpha() {
         buffer

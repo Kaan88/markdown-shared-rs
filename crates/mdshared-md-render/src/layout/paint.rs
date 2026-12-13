@@ -89,18 +89,33 @@ impl CachedBlock {
 /// Copies an opaque image the size of its box to `(left, top)`: an animation frame the worker
 /// already scaled, so putting it up is a row copy and not a filter.
 fn copy_opaque(frame: &mut Bitmap, image: &crate::image::DecodedImage, left: i32, top: i32) {
-    let (width, height) = (image.width as i32, image.height as i32);
-    let (c0, c1) = ((-left).max(0), (frame.width as i32 - left).min(width));
-    let (r0, r1) = ((-top).max(0), (frame.height as i32 - top).min(height));
-    if c0 >= c1 || r0 >= r1 || image.rgba.len() < (width * height * 4) as usize {
+    let (Ok(width), Ok(height)) = (i32::try_from(image.width), i32::try_from(image.height)) else {
+        return;
+    };
+    let (c0, c1) = (
+        left.saturating_neg().max(0),
+        (frame.width as i32).saturating_sub(left).min(width),
+    );
+    let (r0, r1) = (
+        top.saturating_neg().max(0),
+        (frame.height as i32).saturating_sub(top).min(height),
+    );
+    let source_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|area| area.checked_mul(4));
+    if c0 >= c1 || r0 >= r1 || source_len.is_none_or(|len| image.rgba.len() < len) {
         return;
     }
     let count = (c1 - c0) as usize * 4;
     for row in r0..r1 {
-        let from = ((row * width + c0) * 4) as usize;
-        let to = (((top + row) * frame.width as i32 + left + c0) * 4) as usize;
-        let source = &image.rgba[from..from + count];
-        let target = &mut frame.pixels[to..to + count];
+        let from = (row as usize * width as usize + c0 as usize) * 4;
+        let to = ((top + row) as usize * frame.width as usize + (left + c0) as usize) * 4;
+        let (Some(source), Some(target)) = (
+            image.rgba.get(from..from + count),
+            frame.pixels.get_mut(to..to + count),
+        ) else {
+            return;
+        };
         // RGBA to the bitmap's BGRA.
         for (out, pixel) in target
             .as_chunks_mut::<4>()
@@ -198,5 +213,38 @@ impl<'a, 'b> Pager<'a, 'b> {
             }
         }
         engine.stats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::DecodedImage;
+
+    #[test]
+    fn a_fitted_animation_at_the_smallest_integer_coordinate_is_clipped() {
+        let mut frame = Bitmap::new(2, 2);
+        let image = DecodedImage {
+            width: 1,
+            height: 1,
+            baseline: 1,
+            rgba: vec![255; 4],
+        };
+        copy_opaque(&mut frame, &image, i32::MIN, 0);
+        copy_opaque(&mut frame, &image, 0, i32::MIN);
+        assert_eq!(frame.pixels, vec![0; 16]);
+    }
+
+    #[test]
+    fn a_fitted_frame_with_more_claimed_pixels_than_bytes_is_skipped() {
+        let mut frame = Bitmap::new(2, 2);
+        let image = DecodedImage {
+            width: 1 << 30,
+            height: 1,
+            baseline: 1,
+            rgba: vec![255; 4],
+        };
+        copy_opaque(&mut frame, &image, 0, 0);
+        assert_eq!(frame.pixels, vec![0; 16]);
     }
 }

@@ -269,6 +269,25 @@ fn a_stored_picture_larger_than_its_key_counts_as_damaged() {
 }
 
 #[test]
+fn a_thumbnail_cache_file_over_the_encoded_size_limit_is_discarded() {
+    let dir = Dir::new("large-cache-file");
+    let path = dir.join("source.png");
+    write_png(&path, 1, 1, [0; 4]);
+    let cache = DiskCache::new(dir.join("cache"), 1 << 20);
+    let key = DiskKey::of(&path, 64).unwrap();
+    cache.store(&key, &plain(1, 1, [0; 4])).unwrap();
+    let stored = cache.dir().join(key.file_name());
+    std::fs::File::options()
+        .write(true)
+        .open(&stored)
+        .unwrap()
+        .set_len(MAX_FILE_BYTES + 1)
+        .unwrap();
+    assert!(cache.load(&key).is_none());
+    assert!(!stored.exists());
+}
+
+#[test]
 fn trimming_removes_the_oldest_thumbnails_until_the_folder_fits() {
     let dir = Dir::new("trim");
     let cache_dir = dir.join("cache");

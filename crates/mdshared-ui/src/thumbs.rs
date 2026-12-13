@@ -30,7 +30,7 @@
 //! age is the files' own modification time.
 
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -271,9 +271,17 @@ impl DiskCache {
     /// recently used when the folder is trimmed.
     pub fn load(&self, key: &DiskKey) -> Option<Image> {
         let path = self.dir.join(key.file_name());
-        let bytes = std::fs::read(&path).ok()?;
         let side = key.side.max(1);
-        match image::decode(&bytes, Limits::new(side, u64::from(side) * u64::from(side))) {
+        let limits = Limits::new(side, u64::from(side) * u64::from(side));
+        let bytes = match read_picture(&path) {
+            Ok(bytes) => bytes,
+            Err(Failure::TooLarge) => {
+                _ = std::fs::remove_file(&path);
+                return None;
+            }
+            Err(_) => return None,
+        };
+        match image::decode(&bytes, limits) {
             Ok(im) => {
                 if let Ok(f) = std::fs::File::options().write(true).open(&path) {
                     _ = f.set_modified(SystemTime::now());
@@ -333,6 +341,23 @@ impl DiskCache {
     }
 }
 
+/// Checks the opened file's length, then enforces the same cap if the file grows while read.
+fn read_picture(path: &Path) -> Result<Vec<u8>, Failure> {
+    let unreadable = |e: io::Error| Failure::Unreadable(e.kind());
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    if file.metadata().map_err(unreadable)?.len() > MAX_FILE_BYTES {
+        return Err(Failure::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(Failure::TooLarge);
+    }
+    Ok(bytes)
+}
+
 /// Shrinks an already decoded picture to a nonzero thumbnail bucket, or returns it as is
 /// (not copied) when it fits. The shrinking is [`Image::scaled_to_fit`], which builds no
 /// full-size intermediate buffer.
@@ -365,7 +390,7 @@ pub fn make(
         // No result is wanted; the error is never seen.
         return Err(Failure::Unreadable(io::ErrorKind::Interrupted));
     }
-    let bytes = std::fs::read(path).map_err(|e| Failure::Unreadable(e.kind()))?;
+    let bytes = read_picture(path)?;
     let full = image::decode(&bytes, Limits::DEFAULT).map_err(Failure::Picture)?;
     drop(bytes);
     let thumb = shrink(full, key.side).ok_or(Failure::Picture(image::Error::Damaged))?;

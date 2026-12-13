@@ -3,37 +3,12 @@
 /// Decodes a PNG into 8-bit RGBA, top-down: the pixels, the width and the height. `None` for
 /// anything that is not a PNG this can read, or one larger than 4096 px a side.
 pub fn decode_png_rgba(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = decoder.read_info().ok()?;
-    let info = reader.info();
-    if info.width == 0 || info.height == 0 || info.width > 4096 || info.height > 4096 {
+    use crate::image::{Limits, decode};
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;
     }
-    let mut buf = vec![0; reader.output_buffer_size()?];
-    let frame = reader.next_frame(&mut buf).ok()?;
-    buf.truncate(frame.buffer_size());
-    if frame.bit_depth != png::BitDepth::Eight {
-        return None;
-    }
-    let rgba = match frame.color_type {
-        png::ColorType::Rgba => buf,
-        png::ColorType::Rgb => buf
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|c| [c[0], c[1], c[2], 255])
-            .collect(),
-        png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        png::ColorType::GrayscaleAlpha => buf
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|c| [c[0], c[0], c[0], c[1]])
-            .collect(),
-        png::ColorType::Indexed => return None,
-    };
-    Some((rgba, frame.width, frame.height))
+    let image = decode(bytes, Limits::new(4096, 4096 * 4096)).ok()?;
+    Some((image.rgba, image.width, image.height))
 }
 
 /// 8-bit BGRA pixels, top-down, stride `width * 4`. Ordinary drawing assumes opaque pixels.
@@ -60,11 +35,27 @@ pub fn blend_premultiplied(dst: &mut [u8; 4], rgb: [u8; 3], coverage: u8) {
 }
 
 impl Bitmap {
+    /// A zero-filled framebuffer. A size over 256 MiB or an allocation failure gives an
+    /// empty, zero-by-zero framebuffer.
     pub fn new(width: u32, height: u32) -> Bitmap {
+        let mut pixels = Vec::new();
+        if width <= i32::MAX as u32
+            && height <= i32::MAX as u32
+            && let Some(len) = pixel_bytes(width, height)
+            && len <= 256 * 1024 * 1024
+            && pixels.try_reserve_exact(len).is_ok()
+        {
+            pixels.resize(len, 0);
+            return Bitmap {
+                width,
+                height,
+                pixels,
+            };
+        }
         Bitmap {
-            width,
-            height,
-            pixels: vec![0; width as usize * height as usize * 4],
+            width: 0,
+            height: 0,
+            pixels,
         }
     }
 
@@ -84,7 +75,7 @@ impl Bitmap {
         let mut writer = encoder
             .write_header()
             .map_err(|e| std::io::Error::other(e.to_string()))?;
-        let mut rgb = Vec::with_capacity(self.width as usize * self.height as usize * 3);
+        let mut rgb = Vec::with_capacity(self.pixels.len() / 4 * 3);
         for c in self.pixels.as_chunks::<4>().0 {
             rgb.extend_from_slice(&[c[2], c[1], c[0]]);
         }
@@ -107,13 +98,14 @@ impl Bitmap {
         }
     }
 
-    /// An antialiased rounded rectangle. `radius` 0 draws a plain rectangle.
+    /// An antialiased rounded rectangle. `radius` 0 draws a plain rectangle. Non-finite
+    /// coordinates, sizes and radii draw nothing.
     ///
     /// Rows whose pixels are all fully covered are stored in one pass, and only the pixels the edges
     /// cut through run the distance formula and blend. This is the hot path for code-block, table and
     /// callout backgrounds: on the 1 MB fixture it was most of a scroll frame.
     pub fn rrect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, rgb: [u8; 3]) {
-        if w <= 0.0 || h <= 0.0 {
+        if ![x, y, w, h, radius].into_iter().all(f32::is_finite) || w <= 0.0 || h <= 0.0 {
             return;
         }
         let r = radius.clamp(0.0, w.min(h) / 2.0);
@@ -151,7 +143,9 @@ impl Bitmap {
                 let limit = (hw - r) + qmax;
                 (
                     ((cx - limit).ceil() as i32).max(xs),
-                    (((cx + limit - 1.0).floor() as i32) + 1).min(xe),
+                    ((cx + limit - 1.0).floor() as i32)
+                        .saturating_add(1)
+                        .min(xe),
                 )
             });
             match span {
@@ -204,7 +198,8 @@ impl Bitmap {
 
     /// Draws a straight-alpha RGBA image scaled into the rectangle at `(x, y)`: bilinearly, or by
     /// area averaging when it is shrunk below half size on either axis, where bilinear sampling
-    /// skips source pixels and turns fine detail into moiré.
+    /// skips source pixels and turns fine detail into moiré. A short source buffer, non-finite
+    /// rectangle or size too large for integer coordinates draws nothing.
     #[allow(clippy::too_many_arguments)] // a rectangle and a source size: no natural grouping
     pub fn image(
         &mut self,
@@ -216,10 +211,20 @@ impl Bitmap {
         w: f32,
         h: f32,
     ) {
-        if source_width == 0 || source_height == 0 || w <= 0.0 || h <= 0.0 {
+        if source_width == 0
+            || source_height == 0
+            || w <= 0.0
+            || h <= 0.0
+            || w >= i32::MAX as f32
+            || h >= i32::MAX as f32
+            || ![x, y, w, h].into_iter().all(f32::is_finite)
+        {
             return;
         }
-        if rgba.len() < source_width as usize * source_height as usize * 4 {
+        if pixel_bytes(source_width, source_height).is_none_or(|len| len > rgba.len())
+            // The area filter accumulates up to 255² × 256² per source pixel.
+            || u64::from(source_width) * u64::from(source_height) > u64::MAX / (255 * 255 * 256 * 256)
+        {
             return;
         }
         let (draw_width, draw_height) = (w.round().max(1.0) as i32, h.round().max(1.0) as i32);
@@ -248,8 +253,8 @@ impl Bitmap {
         let (left, top) = (x.round() as i32, y.round() as i32);
         let (draw_width, draw_height) = (w.round().max(1.0) as i32, h.round().max(1.0) as i32);
         let (frame_width, frame_height) = (self.width as i32, self.height as i32);
-        let (c0, c1) = ((-left).max(0), (frame_width - left).min(draw_width));
-        let (r0, r1) = ((-top).max(0), (frame_height - top).min(draw_height));
+        let (c0, c1) = visible_cells(left, draw_width, frame_width);
+        let (r0, r1) = visible_cells(top, draw_height, frame_height);
         if c0 >= c1 || r0 >= r1 {
             return;
         }
@@ -342,6 +347,8 @@ impl Bitmap {
         let (frame_width, frame_height) = (self.width as i32, self.height as i32);
         let (left, top) = (x.round() as i32, y.round() as i32);
         let (draw_width, draw_height) = (w.round().max(1.0) as i32, h.round().max(1.0) as i32);
+        let (c0, c1) = visible_cells(left, draw_width, frame_width);
+        let (r0, r1) = visible_cells(top, draw_height, frame_height);
         let (sw, sh) = (source_width as f32, source_height as f32);
         let (last_x, last_y) = (source_width as usize - 1, source_height as usize - 1);
         let sample = |sx: usize, sy: usize| -> [f32; 4] {
@@ -353,22 +360,16 @@ impl Bitmap {
                 rgba[i + 3] as f32,
             ]
         };
-        for row in 0..draw_height {
+        for row in r0..r1 {
             let py = top + row;
-            if py < 0 || py >= frame_height {
-                continue;
-            }
             let sy = ((row as f32 + 0.5) / draw_height as f32 * sh - 0.5).clamp(0.0, sh - 1.0);
             // The floating-point upper bound can round past the last source pixel.
             let sy_floor = sy.floor();
             let y1 = (sy_floor as usize).min(last_y);
             let y2 = (y1 + 1).min(last_y);
             let fy = sy - sy_floor;
-            for column in 0..draw_width {
+            for column in c0..c1 {
                 let px = left + column;
-                if px < 0 || px >= frame_width {
-                    continue;
-                }
                 let sx =
                     ((column as f32 + 0.5) / draw_width as f32 * sw - 0.5).clamp(0.0, sw - 1.0);
                 let sx_floor = sx.floor();
@@ -404,6 +405,20 @@ impl Bitmap {
     }
 }
 
+fn pixel_bytes(width: u32, height: u32) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)
+}
+
+/// The cells of a draw that land in the framebuffer, in coordinates relative to its origin.
+fn visible_cells(origin: i32, draw: i32, frame: i32) -> (i32, i32) {
+    (
+        origin.saturating_neg().max(0),
+        frame.saturating_sub(origin).min(draw),
+    )
+}
+
 /// Fills a BGRX run with one color, two pixels per store where it can.
 #[inline]
 fn fill(dst: &mut [u8], rgb: [u8; 3]) {
@@ -430,6 +445,56 @@ fn coverage(qx: f32, qy: f32, r: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nonfinite_rounded_rectangle_leaves_the_bitmap_alone() {
+        let mut bm = Bitmap::new(4, 4);
+        let before = bm.pixels.clone();
+        bm.rrect(0.0, 0.0, f32::NAN, f32::NAN, 1.0, [255; 3]);
+        bm.rrect(0.0, 0.0, 4.0, 4.0, f32::NAN, [255; 3]);
+        assert_eq!(bm.pixels, before);
+    }
+
+    #[test]
+    fn a_rounded_rectangle_can_extend_past_the_largest_integer_coordinate() {
+        let mut bm = Bitmap::new(4, 4);
+        bm.rrect(0.0, 0.0, 3.0e9, 4.0, 0.0, [255; 3]);
+        assert_eq!(bm.pixels, vec![255; 4 * 4 * 4]);
+    }
+
+    #[test]
+    fn an_unrepresentable_framebuffer_is_empty() {
+        let bm = Bitmap::new(u32::MAX, u32::MAX);
+        assert_eq!((bm.width, bm.height, bm.pixels.len()), (0, 0, 0));
+    }
+
+    #[test]
+    fn an_image_whose_source_length_overflows_draws_nothing() {
+        let mut bm = Bitmap::new(4, 4);
+        bm.image(&[], u32::MAX, u32::MAX, 0.0, 0.0, 4.0, 4.0);
+        assert_eq!(bm.pixels, vec![0; 4 * 4 * 4]);
+    }
+
+    #[test]
+    fn an_image_cannot_be_drawn_at_a_size_past_the_integer_range() {
+        let mut bm = Bitmap::new(4, 4);
+        bm.image(&[255; 4], 1, 1, 0.0, 0.0, f32::MAX, 4.0);
+        assert_eq!(bm.pixels, vec![0; 4 * 4 * 4]);
+    }
+
+    #[test]
+    fn an_area_sample_at_the_smallest_integer_coordinate_is_clipped_away() {
+        let mut bm = Bitmap::new(4, 4);
+        bm.image(&[255; 4 * 4], 4, 1, i32::MIN as f32, 0.0, 1.0, 1.0);
+        assert_eq!(bm.pixels, vec![0; 4 * 4 * 4]);
+    }
+
+    #[test]
+    fn a_bilinear_sample_past_the_largest_integer_coordinate_is_clipped_away() {
+        let mut bm = Bitmap::new(4, 4);
+        bm.image(&[255; 4], 1, 1, i32::MAX as f32, 0.0, 3.0, 1.0);
+        assert_eq!(bm.pixels, vec![0; 4 * 4 * 4]);
+    }
 
     /// The per-pixel form `rrect` used before it grew its opaque-row fast path: every pixel runs the
     /// distance and blend. The fast path must be pixel-identical to this.
