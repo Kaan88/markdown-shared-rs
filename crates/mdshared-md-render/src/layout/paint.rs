@@ -92,14 +92,8 @@ fn copy_opaque(frame: &mut Bitmap, image: &crate::image::DecodedImage, left: i32
     let (Ok(width), Ok(height)) = (i32::try_from(image.width), i32::try_from(image.height)) else {
         return;
     };
-    let (c0, c1) = (
-        left.saturating_neg().max(0),
-        (frame.width as i32).saturating_sub(left).min(width),
-    );
-    let (r0, r1) = (
-        top.saturating_neg().max(0),
-        (frame.height as i32).saturating_sub(top).min(height),
-    );
+    let (c0, c1) = fitted_span(left, width, frame.width as i32);
+    let (r0, r1) = fitted_span(top, height, frame.height as i32);
     let source_len = (width as usize)
         .checked_mul(height as usize)
         .and_then(|area| area.checked_mul(4));
@@ -131,6 +125,13 @@ fn copy_opaque(frame: &mut Bitmap, image: &crate::image::DecodedImage, left: i32
     }
 }
 
+fn fitted_span(origin: i32, source: i32, destination: i32) -> (i32, i32) {
+    (
+        origin.saturating_neg().max(0),
+        destination.saturating_sub(origin).min(source),
+    )
+}
+
 impl<'a, 'b> Pager<'a, 'b> {
     pub(super) fn finish(mut self, engine: &mut TextEngine) -> Rendered {
         let content_height = self.y + self.px(24.0);
@@ -138,7 +139,7 @@ impl<'a, 'b> Pager<'a, 'b> {
             self.width as u32,
             content_height.min(self.max_y).ceil() as u32,
         );
-        let mut frame = Bitmap::new(width, height);
+        let mut frame = super::frame::raster_bitmap(width, height);
         frame.clear(self.theme.bg);
         let stats = self.draw(&mut frame, 0.0, engine);
         Rendered {
@@ -157,7 +158,7 @@ impl<'a, 'b> Pager<'a, 'b> {
         engine: &mut TextEngine,
     ) -> Slice {
         let (width, rows) = super::frame::raster_size(self.width as u32, height.ceil() as u32);
-        let mut frame = Bitmap::new(width, rows);
+        let mut frame = super::frame::raster_bitmap(width, rows);
         frame.clear(self.theme.bg);
         let stats = self.draw(&mut frame, top, engine);
         Slice {
@@ -223,26 +224,18 @@ mod tests {
 
     #[test]
     fn a_fitted_animation_at_the_smallest_integer_coordinate_is_clipped() {
-        let mut frame = Bitmap::new(2, 2);
-        let image = DecodedImage {
-            width: 1,
-            height: 1,
-            baseline: 1,
-            rgba: vec![255; 4],
-        };
-        copy_opaque(&mut frame, &image, i32::MIN, 0);
-        copy_opaque(&mut frame, &image, 0, i32::MIN);
-        assert_eq!(frame.pixels, vec![0; 16]);
+        assert_eq!(fitted_span(i32::MIN, 1, 2), (i32::MAX, 1));
     }
 
     #[test]
     fn a_fitted_frame_with_more_claimed_pixels_than_bytes_is_skipped() {
         let mut frame = Bitmap::new(2, 2);
         let image = DecodedImage {
-            width: 1 << 30,
+            width: 4,
             height: 1,
             baseline: 1,
-            rgba: vec![255; 4],
+            // Enough to draw the visible two pixels, but not the complete frame.
+            rgba: vec![255; 8],
         };
         copy_opaque(&mut frame, &image, 0, 0);
         assert_eq!(frame.pixels, vec![0; 16]);

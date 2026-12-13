@@ -25,13 +25,18 @@ fn layout_device_width(options: &Options) -> u32 {
     (logical_width * scale).round() as u32
 }
 
-/// Cap the bytes passed to `Bitmap::new`, including on 32-bit hosts. Page renders can be
+const MAX_RASTER_BYTES: u32 = 256 * 1024 * 1024;
+
+/// Cap the bytes passed to the raster allocation, including on 32-bit hosts. Page renders can be
 /// taller than a viewport, so height is bounded by the remaining byte budget, not the width cap.
 pub(super) fn raster_size(width: u32, rows: u32) -> (u32, u32) {
-    const MAX_RASTER_BYTES: u32 = 256 * 1024 * 1024;
     let width = width.clamp(1, MAX_WIDTH);
     let stride = width.checked_mul(4).expect("bounded width");
     (width, rows.clamp(1, MAX_RASTER_BYTES / stride))
+}
+
+pub(super) fn raster_bitmap(width: u32, rows: u32) -> Bitmap {
+    Bitmap::try_new(width, rows, MAX_RASTER_BYTES as usize).unwrap_or_else(|| Bitmap::new(0, 0))
 }
 
 impl DocumentRenderer {
@@ -168,7 +173,7 @@ impl DocumentRenderer {
             }
             frame.top = top;
         } else {
-            let mut bitmap = Bitmap::new(width, rows);
+            let mut bitmap = raster_bitmap(width, rows);
             bitmap.clear(background);
             self.frame = Some(Frame {
                 bitmap,
@@ -194,7 +199,7 @@ impl DocumentRenderer {
             let frame = self.frame.as_mut().expect("frame");
             pager.draw(&mut frame.bitmap, top, &mut self.engine)
         } else {
-            let mut band_bitmap = Bitmap::new(width, count);
+            let mut band_bitmap = raster_bitmap(width, count);
             band_bitmap.clear(background);
             let stats = pager.draw(&mut band_bitmap, band_top, &mut self.engine);
             let frame = self.frame.as_mut().expect("frame");

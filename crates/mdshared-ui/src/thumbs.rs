@@ -273,8 +273,8 @@ impl DiskCache {
         let path = self.dir.join(key.file_name());
         let side = key.side.max(1);
         let limits = Limits::new(side, u64::from(side) * u64::from(side));
-        let bytes = match read_picture(&path) {
-            Ok(bytes) => bytes,
+        let (file, bytes) = match read_picture(&path, true) {
+            Ok(picture) => picture,
             Err(Failure::TooLarge) => {
                 _ = std::fs::remove_file(&path);
                 return None;
@@ -283,9 +283,7 @@ impl DiskCache {
         };
         match image::decode(&bytes, limits) {
             Ok(im) => {
-                if let Ok(f) = std::fs::File::options().write(true).open(&path) {
-                    _ = f.set_modified(SystemTime::now());
-                }
+                _ = file.set_modified(SystemTime::now());
                 Some(im)
             }
             Err(_) => {
@@ -342,17 +340,31 @@ impl DiskCache {
 }
 
 /// Checks the opened file's length, then enforces the same cap if the file grows while read.
-fn read_picture(path: &Path) -> Result<Vec<u8>, Failure> {
+fn read_picture(path: &Path, touch: bool) -> Result<(std::fs::File, Vec<u8>), Failure> {
+    let (mut file, metadata) = mdshared_app::paths::open_regular(path, touch)
+        .or_else(|e| {
+            if touch {
+                mdshared_app::paths::open_regular(path, false)
+            } else {
+                Err(e)
+            }
+        })
+        .map_err(|e| Failure::Unreadable(e.kind()))?;
+    let bytes = read_bounded(&mut file, metadata.len(), MAX_FILE_BYTES)?;
+    Ok((file, bytes))
+}
+
+fn read_bounded(mut reader: impl Read, len: u64, limit: u64) -> Result<Vec<u8>, Failure> {
     let unreadable = |e: io::Error| Failure::Unreadable(e.kind());
-    let file = std::fs::File::open(path).map_err(unreadable)?;
-    if file.metadata().map_err(unreadable)?.len() > MAX_FILE_BYTES {
+    if len > limit {
         return Err(Failure::TooLarge);
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1)
+    (&mut reader)
+        .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(unreadable)?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
+    if bytes.len() as u64 > limit {
         return Err(Failure::TooLarge);
     }
     Ok(bytes)
@@ -365,7 +377,11 @@ fn shrink(source: Image, side: u32) -> Option<Image> {
     if source.width.max(source.height) <= side {
         return Some(source);
     }
-    source.scaled_to_fit(side, side)
+    source.scaled_to_fit_with_limits(
+        side,
+        side,
+        Limits::new(side, u64::from(side) * u64::from(side)),
+    )
 }
 
 /// Makes one thumbnail, as a worker does: the disk cache first, then the file. This is the
@@ -390,7 +406,7 @@ pub fn make(
         // No result is wanted; the error is never seen.
         return Err(Failure::Unreadable(io::ErrorKind::Interrupted));
     }
-    let bytes = read_picture(path)?;
+    let (_, bytes) = read_picture(path, false)?;
     let full = image::decode(&bytes, Limits::DEFAULT).map_err(Failure::Picture)?;
     drop(bytes);
     let thumb = shrink(full, key.side).ok_or(Failure::Picture(image::Error::Damaged))?;

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use swash::scale::image::Content;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
-use swash::zeno::{Format, Vector};
+use swash::zeno::{Format, Placement, Vector};
 use swash::{CacheKey, FontRef};
 
 #[cfg(windows)]
@@ -23,6 +23,7 @@ mod directwrite;
 mod experiment;
 mod icon_face;
 mod native;
+mod raster_budget;
 mod vertical;
 #[doc(hidden)]
 pub use experiment::Experiment;
@@ -166,6 +167,7 @@ struct Entry {
     top: i32,
     w: u32,
     h: u32,
+    stride: usize,
     pixels: GlyphPixels,
     data: Box<[u8]>,
     /// 0 for a glyph of the toolkit's rasteriser; otherwise DirectWrite drew it and this is one
@@ -173,6 +175,44 @@ struct Entry {
     native: u8,
     /// The engine's tick when this glyph was last drawn, for least-recently-used eviction.
     last_used: u64,
+}
+
+impl Entry {
+    fn new(
+        place: Placement,
+        pixels: GlyphPixels,
+        data: Box<[u8]>,
+        native: u8,
+        last_used: u64,
+    ) -> Option<Self> {
+        let (w, h) = (place.width, place.height);
+        i32::try_from(w).ok()?;
+        i32::try_from(h).ok()?;
+        let bpp = 3 + usize::from(pixels != GlyphPixels::Mask);
+        let stride = (w as usize).checked_mul(bpp)?;
+        if stride.checked_mul(h as usize)? != data.len() {
+            return None;
+        }
+        Some(Self {
+            left: place.left,
+            top: place.top,
+            w,
+            h,
+            stride,
+            pixels,
+            data,
+            native,
+            last_used,
+        })
+    }
+
+    #[inline]
+    fn origin(&self, gx: i32, gy: i32) -> (i64, i64) {
+        (
+            i64::from(gx) + i64::from(self.left),
+            i64::from(gy) - i64::from(self.top),
+        )
+    }
 }
 
 /// Map slot and box overhead per cached glyph, so the cap bounds real memory.
@@ -388,7 +428,7 @@ impl TextEngine {
         coords: impl Iterator<Item = i16> + Clone,
         size: f32,
     ) -> Option<Entry> {
-        if !size.is_finite() || size <= 0.0 || size > 4096.0 {
+        if !size.is_finite() || size <= 0.0 {
             return None;
         }
         let cache_key = (font.data.id(), font.index);
@@ -419,13 +459,27 @@ impl TextEngine {
             0.0
         };
         // Keep colour sources as they were. Only the monochrome fallback uses fitted outlines.
-        let color = Render::new(&[
-            Source::ColorOutline(0),
-            Source::ColorBitmap(StrikeWith::BestFit),
-        ])
-        .format(format)
-        .offset(offset)
-        .render(&mut unhinted, key.glyph);
+        let cap = self.cap.saturating_sub(ENTRY_OVERHEAD);
+        let color = if unhinted.has_color_outlines()
+            && unhinted
+                .scale_color_outline(key.glyph)
+                .is_some_and(|outline| raster_budget::outline(&outline, cap))
+        {
+            Render::new(&[Source::ColorOutline(0)])
+                .format(format)
+                .offset(offset)
+                .render(&mut unhinted, key.glyph)
+        } else {
+            None
+        };
+        let color = color.or_else(|| {
+            if !unhinted.has_color_bitmaps()
+                || !raster_budget::bitmap(font_ref, font.index, key.glyph, size, cap)
+            {
+                return None;
+            }
+            unhinted.scale_color_bitmap(key.glyph, StrikeWith::BestFit)
+        });
         if color.is_none()
             && self.directwrite
             && let Some(entry) = raster_native(
@@ -473,16 +527,13 @@ impl TextEngine {
         };
         let tick = self.tick;
         let Some(image) = image else {
-            return Some(Entry {
-                left: 0,
-                top: 0,
-                w: 0,
-                h: 0,
-                pixels: GlyphPixels::Mask,
-                data: Box::new([]),
-                native: 0,
-                last_used: tick,
-            });
+            return Entry::new(
+                Placement::default(),
+                GlyphPixels::Mask,
+                Box::new([]),
+                0,
+                tick,
+            );
         };
         let (w, h) = (image.placement.width, image.placement.height);
         let count = (w as usize).checked_mul(h as usize)?;
@@ -527,16 +578,7 @@ impl TextEngine {
                 (GlyphPixels::Mask, data.into_boxed_slice())
             }
         };
-        Some(Entry {
-            left: image.placement.left,
-            top: image.placement.top,
-            w,
-            h,
-            pixels,
-            data,
-            native: 0,
-            last_used: tick,
-        })
+        Entry::new(image.placement, pixels, data, 0, tick)
     }
 
     /// Called when the cache is over `cap`: drops the least recently drawn glyphs until it is at
@@ -828,16 +870,18 @@ fn raster_native(
         }
         None => return None,
     };
-    Some(Entry {
-        left: glyph.left,
-        top: glyph.top,
-        w: glyph.w,
-        h: glyph.h,
-        pixels: GlyphPixels::Mask,
-        data: glyph.data.into_boxed_slice(),
-        native: native as u8 + 1,
-        last_used: tick,
-    })
+    Entry::new(
+        Placement {
+            left: glyph.left,
+            top: glyph.top,
+            width: glyph.w,
+            height: glyph.h,
+        },
+        GlyphPixels::Mask,
+        glyph.data.into_boxed_slice(),
+        native as u8 + 1,
+        tick,
+    )
 }
 
 /// Off Windows there is no system rasteriser.
@@ -932,32 +976,24 @@ fn blit(
     [lr, lg, lb]: [&[u8; 256]; 3],
     ground: Ground,
 ) {
-    if entry.w == 0 || entry.h == 0 {
+    let (x0, y0) = entry.origin(gx, gy);
+    let cs = x0.max(i64::from(clip.0));
+    let ce = (x0 + i64::from(entry.w)).min(i64::from(clip.2));
+    let rs = y0.max(i64::from(clip.1));
+    let re = (y0 + i64::from(entry.h)).min(i64::from(clip.3));
+    if ce <= cs || re <= rs {
         return;
     }
-    let (x0, y0) = (gx.saturating_add(entry.left), gy.saturating_sub(entry.top));
-    let Ok(w) = i32::try_from(entry.w) else {
-        return;
-    };
-    let Ok(h) = i32::try_from(entry.h) else {
-        return;
-    };
-    let bpp = if entry.pixels == GlyphPixels::Mask {
-        3
-    } else {
-        4
-    };
-    let cs = x0.max(clip.0);
-    let ce = x0.saturating_add(w).min(clip.2);
-    if ce <= cs {
-        return;
-    }
-    for row in y0.max(clip.1)..y0.saturating_add(h).min(clip.3) {
-        let so = ((row - y0) as usize * w as usize + (cs - x0) as usize) * bpp;
-        let d0 = (row as usize * fb.width as usize + cs as usize) * 4;
-        let n = (ce - cs) as usize;
+    let bpp = 3 + usize::from(entry.pixels != GlyphPixels::Mask);
+    let dst_stride = fb.width as usize * 4;
+    let mut so = (rs - y0) as usize * entry.stride + (cs - x0) as usize * bpp;
+    let mut d0 = rs as usize * dst_stride + cs as usize * 4;
+    let n = (ce - cs) as usize;
+    for _ in rs..re {
         let src = &entry.data[so..so + n * bpp];
         let dst = &mut fb.pixels[d0..d0 + n * 4];
+        so += entry.stride;
+        d0 += dst_stride;
         if entry.pixels != GlyphPixels::Mask {
             for (s, d) in src
                 .as_chunks::<4>()
@@ -1044,27 +1080,51 @@ mod tests {
 
     #[test]
     fn a_glyph_position_past_the_largest_coordinate_is_clipped_away() {
-        let mut bmp = Bitmap::new(2, 2);
-        let glyph = Entry {
-            w: 1,
-            h: 1,
-            left: 1,
-            top: 1,
-            pixels: GlyphPixels::Mask,
-            data: Box::new([255; 3]),
-            native: 0,
-            last_used: 0,
-        };
-        blit(
-            &mut bmp,
-            (0, 0, 2, 2),
-            &glyph,
-            (i32::MAX, i32::MIN),
-            [255; 4],
-            [&[255; 256]; 3],
-            Ground::Opaque,
+        let glyph = Entry::new(
+            Placement {
+                width: 1,
+                height: 1,
+                left: 1,
+                top: 1,
+            },
+            GlyphPixels::Mask,
+            Box::new([255; 3]),
+            0,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            glyph.origin(i32::MAX, i32::MIN),
+            (i64::from(i32::MAX) + 1, i64::from(i32::MIN) - 1)
         );
-        assert_eq!(bmp.pixels, vec![0; 16]);
+    }
+
+    #[test]
+    fn a_large_em_can_still_have_a_small_drawable_glyph() {
+        let font = FontData::new(
+            include_bytes!("../testdata/fonts/fixed-regular.ttf")
+                .to_vec()
+                .into(),
+            0,
+        );
+        let glyph = FontRef::from_index(font.data.as_ref(), 0)
+            .unwrap()
+            .charmap()
+            .map('·');
+        let size = 4200.0_f32;
+        let key = Key {
+            font: font.data.id(),
+            index: 0,
+            glyph,
+            size: size.to_bits(),
+            sub: 0,
+            coords: 0,
+            skew: 0,
+        };
+        let mut engine = TextEngine::new(4 << 20);
+        let entry = engine.raster(key, &font, std::iter::empty(), size).unwrap();
+        assert!(entry.data.iter().any(|&a| a != 0));
+        assert_eq!(entry.stride, entry.w as usize * 3);
     }
     use parley::{Alignment, AlignmentOptions, FontFamily, LayoutContext, StyleProperty};
 
@@ -1184,16 +1244,19 @@ mod tests {
                 64,
             ),
         ] {
-            let entry = Entry {
-                left: 0,
-                top: 0,
-                w: 2,
-                h: 1,
+            let entry = Entry::new(
+                Placement {
+                    left: 0,
+                    top: 0,
+                    width: 2,
+                    height: 1,
+                },
                 pixels,
-                data: data.into_boxed_slice(),
-                native: 0,
-                last_used: 0,
-            };
+                data.into_boxed_slice(),
+                0,
+                0,
+            )
+            .unwrap();
             let mut bmp = Bitmap::new(2, 1);
             bmp.pixels
                 .copy_from_slice(&[21, 21, 21, 179, 21, 21, 21, 179]);

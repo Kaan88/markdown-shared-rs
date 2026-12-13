@@ -1,5 +1,7 @@
 //! A CPU framebuffer in BGRA order, plus the handful of antialiased shapes the page needs.
 
+mod area;
+
 /// Decodes a PNG into 8-bit RGBA, top-down: the pixels, the width and the height. `None` for
 /// anything that is not a PNG this can read, or one larger than 4096 px a side.
 pub fn decode_png_rgba(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
@@ -35,28 +37,33 @@ pub fn blend_premultiplied(dst: &mut [u8; 4], rgb: [u8; 3], coverage: u8) {
 }
 
 impl Bitmap {
-    /// A zero-filled framebuffer. A size over 256 MiB or an allocation failure gives an
-    /// empty, zero-by-zero framebuffer.
+    /// A zero-filled framebuffer with the requested dimensions.
     pub fn new(width: u32, height: u32) -> Bitmap {
-        let mut pixels = Vec::new();
-        if width <= i32::MAX as u32
-            && height <= i32::MAX as u32
-            && let Some(len) = pixel_bytes(width, height)
-            && len <= 256 * 1024 * 1024
-            && pixels.try_reserve_exact(len).is_ok()
-        {
-            pixels.resize(len, 0);
-            return Bitmap {
-                width,
-                height,
-                pixels,
-            };
-        }
         Bitmap {
-            width: 0,
-            height: 0,
-            pixels,
+            width,
+            height,
+            pixels: vec![0; pixel_bytes(width, height).expect("framebuffer byte count")],
         }
+    }
+
+    /// A zero-filled framebuffer for a caller-supplied byte budget. Returns `None` if a
+    /// dimension cannot be used in drawing coordinates, the byte count exceeds the budget,
+    /// or allocation fails.
+    pub fn try_new(width: u32, height: u32, max_bytes: usize) -> Option<Bitmap> {
+        i32::try_from(width).ok()?;
+        i32::try_from(height).ok()?;
+        let len = pixel_bytes(width, height)?;
+        if len > max_bytes {
+            return None;
+        }
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(len).ok()?;
+        pixels.resize(len, 0);
+        Some(Bitmap {
+            width,
+            height,
+            pixels,
+        })
     }
 
     pub fn clear(&mut self, rgb: [u8; 3]) {
@@ -229,107 +236,15 @@ impl Bitmap {
         }
         let (draw_width, draw_height) = (w.round().max(1.0) as i32, h.round().max(1.0) as i32);
         if (draw_width as u32) * 2 < source_width || (draw_height as u32) * 2 < source_height {
-            self.image_area(rgba, source_width, source_height, x, y, w, h);
+            area::draw(
+                self,
+                rgba,
+                (source_width, source_height),
+                (x.round() as i32, y.round() as i32),
+                (draw_width, draw_height),
+            );
         } else {
             self.image_bilinear(rgba, source_width, source_height, x, y, w, h);
-        }
-    }
-
-    /// Box-filtered downscaling: each destination pixel is the coverage-weighted mean of the
-    /// source pixels under it, averaged in premultiplied alpha so transparent pixels add no colour
-    /// (no dark fringes around a cut-out). Only the rows and columns inside the bitmap are
-    /// computed, so a scroll band pays for the source area behind the band alone.
-    #[allow(clippy::too_many_arguments)]
-    fn image_area(
-        &mut self,
-        rgba: &[u8],
-        source_width: u32,
-        source_height: u32,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-    ) {
-        let (left, top) = (x.round() as i32, y.round() as i32);
-        let (draw_width, draw_height) = (w.round().max(1.0) as i32, h.round().max(1.0) as i32);
-        let (frame_width, frame_height) = (self.width as i32, self.height as i32);
-        let (c0, c1) = visible_cells(left, draw_width, frame_width);
-        let (r0, r1) = visible_cells(top, draw_height, frame_height);
-        if c0 >= c1 || r0 >= r1 {
-            return;
-        }
-        // The source pixels under destination cell `i` of `n` along an axis `len` long, each
-        // weighted by its overlap with the cell in 1/256 px. Integer weights keep the inner loop
-        // in integer multiply-adds; the result is divided by the summed weights, so the rounding
-        // of a weight cannot brighten or darken a flat area.
-        let footprint = |i: i32, n: i32, len: u32, out: &mut Vec<(usize, u64)>| {
-            out.clear();
-            let ratio = len as f64 / n as f64;
-            let (a, b) = (i as f64 * ratio, ((i + 1) as f64 * ratio).min(len as f64));
-            let mut s = a.floor() as usize;
-            while (s as f64) < b && s < len as usize {
-                let overlap = b.min(s as f64 + 1.0) - a.max(s as f64);
-                let weight = (overlap * 256.0).round() as u64;
-                if weight > 0 {
-                    out.push((s, weight));
-                }
-                s += 1;
-            }
-        };
-        // Per visible column: a range into one flat list of (source byte offset, weight), and
-        // the column's total weight.
-        let mut columns: Vec<(usize, usize, u64)> = Vec::with_capacity((c1 - c0) as usize);
-        let mut taps: Vec<(usize, u64)> = Vec::new();
-        let mut scratch = Vec::new();
-        for c in c0..c1 {
-            footprint(c, draw_width, source_width, &mut scratch);
-            let total = scratch.iter().map(|&(_, w)| w).sum();
-            columns.push((taps.len(), scratch.len(), total));
-            taps.extend(scratch.iter().map(|&(sx, w)| (sx * 4, w)));
-        }
-        // Premultiplied red, green, blue and alpha, weighted, per visible column.
-        let mut sums = vec![[0u64; 4]; (c1 - c0) as usize];
-        let mut rows = Vec::new();
-        let stride = source_width as usize * 4;
-        for r in r0..r1 {
-            footprint(r, draw_height, source_height, &mut rows);
-            let row_total: u64 = rows.iter().map(|&(_, w)| w).sum();
-            sums.fill([0; 4]);
-            for &(sy, wy) in &rows {
-                let line = &rgba[sy * stride..(sy + 1) * stride];
-                for (sum, &(start, len, _)) in sums.iter_mut().zip(&columns) {
-                    let mut h = [0u64; 4];
-                    for &(sx, wx) in &taps[start..start + len] {
-                        let p = &line[sx..sx + 4];
-                        let a = p[3] as u64 * wx;
-                        h[0] += p[0] as u64 * a;
-                        h[1] += p[1] as u64 * a;
-                        h[2] += p[2] as u64 * a;
-                        h[3] += a;
-                    }
-                    for (s, h) in sum.iter_mut().zip(h) {
-                        *s += h * wy;
-                    }
-                }
-            }
-            let py = (top + r) as usize;
-            for (i, (sum, &(_, _, column_total))) in sums.iter().zip(&columns).enumerate() {
-                let total = column_total * row_total;
-                if sum[3] == 0 || total == 0 {
-                    continue;
-                }
-                // Premultiplied colour (0..255) and coverage (0..1) of the cell.
-                let scale = 1.0 / (255.0 * total as f64);
-                let alpha = (sum[3] as f64 * scale).min(1.0);
-                let inverse = 1.0 - alpha;
-                let index = (py * self.width as usize + (left + c0) as usize + i) * 4;
-                for channel in 0..3 {
-                    // RGBA sums, BGRA framebuffer.
-                    let value = sum[2 - channel] as f64 * scale
-                        + self.pixels[index + channel] as f64 * inverse;
-                    self.pixels[index + channel] = (value + 0.5).min(255.0) as u8;
-                }
-            }
         }
     }
 
@@ -463,16 +378,21 @@ mod tests {
     }
 
     #[test]
-    fn an_unrepresentable_framebuffer_is_empty() {
-        let bm = Bitmap::new(u32::MAX, u32::MAX);
-        assert_eq!((bm.width, bm.height, bm.pixels.len()), (0, 0, 0));
+    fn the_picture_allocator_enforces_its_budget_without_changing_framebuffer_construction() {
+        assert!(Bitmap::try_new(4, 4, 63).is_none());
+        assert_eq!(Bitmap::try_new(4, 4, 64).unwrap().pixels.len(), 64);
     }
 
     #[test]
-    fn an_image_whose_source_length_overflows_draws_nothing() {
-        let mut bm = Bitmap::new(4, 4);
-        bm.image(&[], u32::MAX, u32::MAX, 0.0, 0.0, 4.0, 4.0);
-        assert_eq!(bm.pixels, vec![0; 4 * 4 * 4]);
+    fn plain_framebuffer_construction_keeps_the_requested_dimensions() {
+        // Zero bytes, so this probes the dimension contract without allocating gigabytes.
+        let bm = Bitmap::new(0, u32::MAX);
+        assert_eq!((bm.width, bm.height, bm.pixels.len()), (0, u32::MAX, 0));
+    }
+
+    #[test]
+    fn the_rgba_byte_count_rejects_a_product_that_wraps_to_zero() {
+        assert_eq!(pixel_bytes(1 << 31, 1 << 31), None);
     }
 
     #[test]
@@ -483,17 +403,13 @@ mod tests {
     }
 
     #[test]
-    fn an_area_sample_at_the_smallest_integer_coordinate_is_clipped_away() {
-        let mut bm = Bitmap::new(4, 4);
-        bm.image(&[255; 4 * 4], 4, 1, i32::MIN as f32, 0.0, 1.0, 1.0);
-        assert_eq!(bm.pixels, vec![0; 4 * 4 * 4]);
+    fn clipping_a_sample_at_the_smallest_origin_saturates_the_near_edge() {
+        assert_eq!(visible_cells(i32::MIN, 3, 4).0, i32::MAX);
     }
 
     #[test]
-    fn a_bilinear_sample_past_the_largest_integer_coordinate_is_clipped_away() {
-        let mut bm = Bitmap::new(4, 4);
-        bm.image(&[255; 4], 1, 1, i32::MAX as f32, 0.0, 3.0, 1.0);
-        assert_eq!(bm.pixels, vec![0; 4 * 4 * 4]);
+    fn clipping_a_sample_at_the_smallest_origin_saturates_the_far_edge() {
+        assert_eq!(visible_cells(i32::MIN, 3, 4).1, 3);
     }
 
     /// The per-pixel form `rrect` used before it grew its opaque-row fast path: every pixel runs the

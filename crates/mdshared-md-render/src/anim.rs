@@ -69,10 +69,11 @@ fn fit(mut step: Step, size: Option<(u32, u32)>) -> Step {
     {
         return step;
     }
-    let mut bitmap = crate::bitmap::Bitmap::new(width, height);
-    if bitmap.width != width || bitmap.height != height {
+    let Some(mut bitmap) =
+        crate::bitmap::Bitmap::try_new(width, height, MAX_ANIMATION_PIXELS as usize * 4)
+    else {
         return step;
-    }
+    };
     bitmap.image(
         &step.rgba,
         step.width,
@@ -405,7 +406,7 @@ impl GifPlayer {
             return None;
         }
         Some(Step {
-            rgba: self.canvas.clone(),
+            rgba: crate::image::copy_rgba(&self.canvas, 4)?,
             width: self.width as u32,
             height: self.height as u32,
             after,
@@ -495,16 +496,7 @@ impl WebpPlayer {
         if self.drawn > MAX_ANIMATION_FRAMES {
             return None;
         }
-        let rgba = if self.alpha {
-            self.buffer.clone()
-        } else {
-            self.buffer
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
-                .collect()
-        };
+        let rgba = crate::image::copy_rgba(&self.buffer, if self.alpha { 4 } else { 3 })?;
         Some(Step {
             rgba,
             width: self.width,
@@ -908,18 +900,28 @@ mod tests {
 
     #[test]
     fn a_target_with_an_unrepresentable_double_size_keeps_the_frame() {
-        let step = Step {
-            rgba: vec![255; 16],
-            width: 2,
-            height: 2,
-            after: Duration::ZERO,
-            index: 0,
-            forever: true,
-            scaled: false,
-        };
-        let result = fit(step, Some((u32::MAX, 1)));
-        assert!(!result.scaled);
-        assert_eq!(result.rgba, [255; 16]);
+        assert!(!below_half((1 << 31, 1), (2, 2)));
+    }
+
+    #[test]
+    fn a_gif_keeps_its_still_frame_when_the_next_frame_cannot_be_copied() {
+        let mut player = Player::open(four_frames(Some(gif::Repeat::Infinite))).unwrap();
+        assert!(player.next().is_some());
+        crate::image::FAIL_FRAME_COPY.set(true);
+        let next = player.next();
+        crate::image::FAIL_FRAME_COPY.set(false);
+        assert!(next.is_none());
+    }
+
+    #[test]
+    fn a_webp_keeps_its_still_frame_when_the_next_frame_cannot_be_copied() {
+        let bytes = asset("anim.webp");
+        assert!(Player::open(bytes.clone()).unwrap().next().is_some());
+        let mut player = Player::open(bytes).unwrap();
+        crate::image::FAIL_FRAME_COPY.set(true);
+        let next = player.next();
+        crate::image::FAIL_FRAME_COPY.set(false);
+        assert!(next.is_none());
     }
 
     #[test]

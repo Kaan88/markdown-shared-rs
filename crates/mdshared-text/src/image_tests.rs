@@ -220,16 +220,31 @@ fn damaged_and_unknown_bytes_give_an_error_and_never_a_panic() {
 }
 
 #[test]
-fn scaling_rejects_a_side_beyond_its_limit_before_building_weights() {
+fn raw_scaling_stretches_past_the_old_limit() {
     let im = numbered(2, 2);
-    assert!(im.scaled(65_537, 1).is_none());
+    assert_eq!(im.scaled(65_537, 1).unwrap().width, 65_537);
+}
+
+#[test]
+fn a_caller_can_bound_the_same_wide_resample() {
+    let im = numbered(2, 2);
+    assert!(
+        im.scaled_with_limits(65_537, 1, Limits::new(65_536, 40_000_000))
+            .is_none()
+    );
 }
 
 #[test]
 fn scaling_rejects_the_largest_requested_side_and_pixel_count() {
     let im = numbered(2, 2);
-    assert!(im.scaled(u32::MAX, 1).is_none());
-    assert!(im.scaled(65_536, 65_536).is_none());
+    assert!(
+        im.scaled_with_limits(u32::MAX, 1, Limits::DEFAULT)
+            .is_none()
+    );
+    assert!(
+        im.scaled_with_limits(65_536, 65_536, Limits::new(u32::MAX, 40_000_000))
+            .is_none()
+    );
 }
 
 #[test]

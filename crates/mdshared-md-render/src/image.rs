@@ -251,6 +251,41 @@ pub(crate) fn zeroed(len: usize) -> Option<Vec<u8>> {
     Some(pixels)
 }
 
+/// Copies a frame, adding opaque alpha to RGB and grey pixels. Reserve the complete output
+/// while the decoder still owns its input, so an allocation failure can end the decode.
+pub(crate) fn copy_rgba(input: &[u8], components: usize) -> Option<Vec<u8>> {
+    if !matches!(components, 1 | 3 | 4) || !input.len().is_multiple_of(components) {
+        return None;
+    }
+    let count = input.len() / components;
+    let mut out = Vec::new();
+    out.try_reserve_exact(count.checked_mul(4)?).ok()?;
+    #[cfg(test)]
+    if FAIL_FRAME_COPY.get() {
+        return None;
+    }
+    match components {
+        1 => {
+            for &grey in input {
+                out.extend_from_slice(&[grey, grey, grey, 255]);
+            }
+        }
+        3 => {
+            for &[r, g, b] in input.as_chunks::<3>().0 {
+                out.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        4 => out.extend_from_slice(input),
+        _ => return None,
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_FRAME_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn decode_jpeg(bytes: &[u8]) -> Option<DecodedImage> {
     let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
     decoder.decode_headers().ok()?;
@@ -266,22 +301,10 @@ fn decode_jpeg(bytes: &[u8]) -> Option<DecodedImage> {
     }
     let mut pixels = zeroed(len)?;
     decoder.decode_into(&mut pixels).ok()?;
-    let rgba = if pixels.len() == count * 4 {
+    let rgba = if len == count * 4 {
         pixels
-    } else if pixels.len() == count * 3 {
-        pixels
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
-            .collect()
-    } else if pixels.len() == count {
-        pixels
-            .iter()
-            .flat_map(|grey| [*grey, *grey, *grey, 255])
-            .collect()
     } else {
-        return None;
+        copy_rgba(&pixels, len / count)?
     };
     Some(DecodedImage {
         width,
@@ -369,12 +392,7 @@ fn decode_webp(bytes: &[u8]) -> Option<DecodedImage> {
     let rgba = if decoder.has_alpha() {
         buffer
     } else {
-        buffer
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
-            .collect()
+        copy_rgba(&buffer, 3)?
     };
     Some(DecodedImage {
         width,
@@ -387,6 +405,26 @@ fn decode_webp(bytes: &[u8]) -> Option<DecodedImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jpeg_expansion_can_fail_after_decoding_the_input() {
+        let bytes = include_bytes!("../../mdshared-text/testdata/halves.jpg");
+        assert!(decode_jpeg(bytes).is_some());
+        FAIL_FRAME_COPY.set(true);
+        let result = decode_jpeg(bytes);
+        FAIL_FRAME_COPY.set(false);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn opaque_webp_expansion_can_fail_after_decoding_the_input() {
+        let bytes = asset("lossy.webp");
+        assert!(decode_webp(&bytes).is_some());
+        FAIL_FRAME_COPY.set(true);
+        let result = decode_webp(&bytes);
+        FAIL_FRAME_COPY.set(false);
+        assert!(result.is_none());
+    }
 
     #[test]
     fn rejected_image_paths_never_probe_in_layout_or_export() {

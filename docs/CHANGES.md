@@ -125,7 +125,7 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
-- `mdshared-text`, `mdshared-md-render` and `mdshared-ui` check picture headers and buffer sizes before allocation, bound animation input and picture scaling, and skip invalid frame and glyph geometry. [behaviour change: oversized or malformed inputs use the existing failure, placeholder or no-draw path] [Picture decoding and drawing limits](features/r2-picture-panics.md)
+- `mdshared-text`, `mdshared-md-render`, `mdshared-ui` and `mdshared-app` check picture headers and buffer sizes before allocation, filter pictures in bounded strips, and refuse special files in thumbnail reads. [opt-in: `Bitmap::try_new`, `Image::scaled_with_limits`, `Image::scaled_to_fit_with_limits`, `paths::open_regular`] [behaviour change: malformed or over-budget inputs take the existing failure or placeholder path] [Picture decoding and drawing limits](features/r2-picture-panics.md)
 
 ### 2026-12-12
 

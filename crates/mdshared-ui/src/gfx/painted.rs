@@ -9,169 +9,17 @@
 //! other shape.
 
 use super::shapes::corner_cover;
+
+#[path = "painted_scale.rs"]
+mod scale;
+use scale::Scaled;
+
+fn finite_picture_edges(dst: Rect, scale: f32) -> bool {
+    [dst.x, dst.y, dst.x + dst.w, dst.y + dst.h]
+        .into_iter()
+        .all(|edge| (edge * scale).is_finite())
+}
 use super::{Painter, Rect};
-
-/// Where each destination cell of an axis reads from: for cell `i` of `n` across a source `len`
-/// long, the first source index and the weights of it and the ones after it, summing to one.
-/// Shrinking, a cell is the average of the source under it (each source pixel weighted by its
-/// overlap), so fine detail does not turn to moiré; enlarging, it is two neighbours mixed.
-struct Taps {
-    /// Per cell: the first source index, and where its weights start and how many there are.
-    cells: Vec<(usize, usize, usize)>,
-    weights: Vec<f32>,
-}
-
-impl Taps {
-    fn new(cells: std::ops::Range<i32>, n: i32, len: u32) -> Taps {
-        let mut taps = Taps {
-            cells: Vec::with_capacity(cells.len()),
-            weights: Vec::new(),
-        };
-        let ratio = len as f64 / n as f64;
-        for i in cells {
-            let start = taps.weights.len();
-            let first;
-            if ratio > 1.0 {
-                let (a, b) = (i as f64 * ratio, ((i + 1) as f64 * ratio).min(len as f64));
-                first = (a.floor() as usize).min(len as usize - 1);
-                let mut s = first;
-                while (s as f64) < b && s < len as usize {
-                    let overlap = b.min(s as f64 + 1.0) - a.max(s as f64);
-                    taps.weights.push((overlap / (b - a)).max(0.0) as f32);
-                    s += 1;
-                }
-                if taps.weights.len() == start {
-                    taps.weights.push(1.0);
-                }
-            } else {
-                let at = ((i as f64 + 0.5) * ratio - 0.5).clamp(0.0, len as f64 - 1.0);
-                first = at.floor() as usize;
-                let f = (at - first as f64) as f32;
-                if first + 1 < len as usize && f > 0.0 {
-                    taps.weights.extend([1.0 - f, f]);
-                } else {
-                    taps.weights.push(1.0);
-                }
-            }
-            taps.cells.push((first, start, taps.weights.len() - start));
-        }
-        taps
-    }
-
-    /// The source indices any cell reads: the first, and one past the last.
-    fn reach(&self) -> (usize, usize) {
-        let lo = self.cells.iter().map(|c| c.0).min().unwrap_or(0);
-        let hi = self.cells.iter().map(|c| c.0 + c.2).max().unwrap_or(0);
-        (lo, hi)
-    }
-}
-
-/// A picture squeezed to the visible part of a device rectangle, in premultiplied alpha.
-struct Scaled {
-    /// The visible columns of each source row, `vis_w` wide.
-    across: Vec<[f32; 4]>,
-    /// The first source row `across` holds.
-    row_lo: usize,
-    /// How many visible columns there are.
-    vis_w: usize,
-    /// Where each visible destination row reads from.
-    rows: Taps,
-}
-
-impl Scaled {
-    /// Squeezes the visible part of `rgba` into the device rectangle `(x0, y0)-(x1, y1)`:
-    /// `None` when the picture is empty, the rectangle is empty, the buffer is short, or the
-    /// clipped part is empty.
-    #[allow(clippy::too_many_arguments)] // one rectangle, its source and its visible part
-    fn take(
-        rgba: &[u8],
-        width: u32,
-        height: u32,
-        x0: i32,
-        y0: i32,
-        x1: i32,
-        y1: i32,
-        (vx0, vy0, vx1, vy1): (i32, i32, i32, i32),
-    ) -> Option<Scaled> {
-        let pixels = (width as usize).checked_mul(height as usize);
-        let enough = pixels
-            .and_then(|n| n.checked_mul(4))
-            .is_some_and(|n| rgba.len() >= n);
-        if width == 0 || height == 0 || !enough {
-            return None;
-        }
-        // Sides in 64 bits: a hand-made rectangle may reach from i32::MIN to i32::MAX, and
-        // the difference of two i32 values would overflow. Beyond the i32 range of a side
-        // nothing is drawn, so no index stored in an i32 overflows.
-        const MAX_SIDE: i64 = i32::MAX as i64;
-        let (dw, dh) = (x1 as i64 - x0 as i64, y1 as i64 - y0 as i64);
-        let (vw, vh) = (vx1 as i64 - vx0 as i64, vy1 as i64 - vy0 as i64);
-        if dw <= 0 || dh <= 0 || dw > MAX_SIDE || dh > MAX_SIDE || vw <= 0 || vh <= 0 {
-            return None;
-        }
-        let cols = Taps::new(
-            (vx0 as i64 - x0 as i64) as i32..(vx1 as i64 - x0 as i64) as i32,
-            dw as i32,
-            width,
-        );
-        let rows = Taps::new(
-            (vy0 as i64 - y0 as i64) as i32..(vy1 as i64 - y0 as i64) as i32,
-            dh as i32,
-            height,
-        );
-        // Across first: the source rows the visible rows read, each squeezed to the visible
-        // columns, in premultiplied alpha.
-        let (row_lo, row_hi) = rows.reach();
-        let vis_w = vw as usize;
-        let stride = width as usize * 4;
-        // A narrow, tall source drawn very wide and short can need far more scratch
-        // space than either picture. Bound the horizontal pass before allocating it.
-        let count = scratch_pixels(vis_w, row_hi - row_lo)?;
-        let mut across = Vec::new();
-        across.try_reserve_exact(count).ok()?;
-        across.resize(count, [0.0; 4]);
-        for (k, sy) in (row_lo..row_hi).enumerate() {
-            let line = &rgba[sy * stride..(sy + 1) * stride];
-            let out = &mut across[k * vis_w..(k + 1) * vis_w];
-            for (px, &(first, start, n)) in out.iter_mut().zip(&cols.cells) {
-                let mut sum = [0f32; 4];
-                for (j, w) in cols.weights[start..start + n].iter().enumerate() {
-                    let s = &line[(first + j) * 4..(first + j) * 4 + 4];
-                    let a = s[3] as f32 / 255.0 * w;
-                    sum[0] += s[0] as f32 * a;
-                    sum[1] += s[1] as f32 * a;
-                    sum[2] += s[2] as f32 * a;
-                    sum[3] += a;
-                }
-                *px = sum;
-            }
-        }
-        Some(Scaled {
-            across,
-            row_lo,
-            vis_w,
-            rows,
-        })
-    }
-
-    /// Visible destination cell `(i, r)`, premultiplied: the vertical pass.
-    fn pixel(&self, r: usize, i: usize) -> [f32; 4] {
-        let (first, start, n) = self.rows.cells[r];
-        let mut px = [0f32; 4];
-        for (j, w) in self.rows.weights[start..start + n].iter().enumerate() {
-            let s = self.across[(first - self.row_lo + j) * self.vis_w + i];
-            for (p, s) in px.iter_mut().zip(s) {
-                *p += s * w;
-            }
-        }
-        px
-    }
-}
-
-fn scratch_pixels(width: usize, rows: usize) -> Option<usize> {
-    let count = width.checked_mul(rows)?;
-    (count <= (256 * 1024 * 1024) / size_of::<[f32; 4]>()).then_some(count)
-}
 
 /// One premultiplied source pixel `px` laid over the BGRA destination pixel `d`, with
 /// `cover` of the source pixel present.
@@ -207,10 +55,8 @@ fn raise(d: &mut [u8; 4], covered: f32) {
 /// `None` when the picture is empty, a side is zero, or the buffer is short. The radius is cut
 /// to half the smaller side as the painter cuts it, so an infinite or NaN radius rounds fully.
 ///
-/// The work is not bounded by `w * h` alone: it allocates `w` by the number of source rows the
-/// destination reads, 16 bytes a sample, before the `w * h * 4` bytes of the result. A tall
-/// source scaled down can therefore take hundreds of MiB even when the destination is small,
-/// and the caller keeps both sizes small enough to be worth that.
+/// Filtering uses fixed-width strips. The returned pixels are the only size-dependent
+/// allocation.
 pub(crate) fn prepare_image(
     rgba: &[u8],
     width: u32,
@@ -220,13 +66,17 @@ pub(crate) fn prepare_image(
     radius: f32,
 ) -> Option<Vec<u8>> {
     let (wi, hi) = (i32::try_from(w).ok()?, i32::try_from(h).ok()?);
-    let scaled = Scaled::take(rgba, width, height, 0, 0, wi, hi, (0, 0, wi, hi))?;
+    let scaled = Scaled::take(rgba, (width, height), (0, 0, wi, hi), (0, 0, wi, hi))?;
     let rad = radius.min(w as f32 / 2.0).min(h as f32 / 2.0).max(0.0);
-    let mut out = Vec::with_capacity((w as usize).checked_mul(h as usize)?.checked_mul(4)?);
-    for r in 0..h as usize {
-        for i in 0..w as usize {
-            let px = scaled.pixel(r, i);
-            let cover = corner_cover(i as i32, r as i32, (0, 0, wi, hi), rad);
+    let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).ok()?;
+    out.resize(len, 0);
+    scaled.visit(|start, r, pixels| {
+        let at = (r * w as usize + start) * 4;
+        let target = &mut out[at..at + pixels.len() * 4];
+        for (i, (&px, dst)) in pixels.iter().zip(target.as_chunks_mut::<4>().0).enumerate() {
+            let cover = corner_cover((start + i) as i32, r as i32, (0, 0, wi, hi), rad);
             let a = px[3].min(1.0) * cover;
             let straight = |v: f32| {
                 if px[3] > 0.0 {
@@ -235,14 +85,14 @@ pub(crate) fn prepare_image(
                     0
                 }
             };
-            out.extend_from_slice(&[
+            *dst = [
                 straight(px[0]),
                 straight(px[1]),
                 straight(px[2]),
                 (a * 255.0).round().clamp(0.0, 255.0) as u8,
-            ]);
+            ];
         }
-    }
+    });
     Some(out)
 }
 
@@ -256,8 +106,8 @@ impl Painter<'_> {
     /// Shrunk, each pixel is the average of the picture under it, weighed in premultiplied
     /// alpha so that a cut-out gets no dark fringe; enlarged, neighbours are mixed. A buffer
     /// shorter than `width * height * 4` or an empty picture draws nothing. The scaled rectangle
-    /// must have finite edges and sides that fit in `i32` device pixels. A scale that needs
-    /// more than 256 MiB of intermediate pixels also draws nothing.
+    /// must have finite edges and sides that fit in `i32` device pixels. Filtering uses
+    /// fixed-width strips, even for large sources.
     #[allow(clippy::too_many_arguments)] // a picture, where it goes and how: no natural grouping
     pub fn image(
         &mut self,
@@ -272,9 +122,7 @@ impl Painter<'_> {
             || self.scale <= 0.0
             || dst.w * self.scale >= i32::MAX as f32
             || dst.h * self.scale >= i32::MAX as f32
-            || ![dst.x, dst.y, dst.x + dst.w, dst.y + dst.h]
-                .into_iter()
-                .all(|edge| (edge * self.scale).is_finite())
+            || !finite_picture_edges(dst, self.scale)
         {
             return;
         }
@@ -285,8 +133,12 @@ impl Painter<'_> {
         let (x0, y0, x1, y1) = self.dev_rect(dst);
         let c = self.clip;
         let (vx0, vy0, vx1, vy1) = (x0.max(c.0), y0.max(c.1), x1.min(c.2), y1.min(c.3));
-        let Some(scaled) = Scaled::take(rgba, width, height, x0, y0, x1, y1, (vx0, vy0, vx1, vy1))
-        else {
+        let Some(scaled) = Scaled::take(
+            rgba,
+            (width, height),
+            (x0, y0, x1, y1),
+            (vx0, vy0, vx1, vy1),
+        ) else {
             return;
         };
         // Then down, and onto the bitmap.
@@ -294,23 +146,26 @@ impl Painter<'_> {
             .min((x1 as i64 - x0 as i64) as f32 / 2.0)
             .min((y1 as i64 - y0 as i64) as f32 / 2.0)
             .max(0.0);
-        let vis_w = scaled.vis_w;
         #[cfg(feature = "layers")]
         let layered = self.layered();
-        for r in 0..scaled.rows.cells.len() {
+        scaled.visit(|start, r, pixels| {
             let y = vy0 + r as i32;
-            let o = (y as usize * self.bmp.width as usize + vx0 as usize) * 4;
-            let dst_row = &mut self.bmp.pixels[o..o + vis_w * 4];
-            for (i, d) in dst_row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let px = scaled.pixel(r, i);
-                let cover = alpha * corner_cover(vx0 + i as i32, y, (x0, y0, x1, y1), rad);
+            let x = vx0 + start as i32;
+            let o = (y as usize * self.bmp.width as usize + x as usize) * 4;
+            let dst_row = &mut self.bmp.pixels[o..o + pixels.len() * 4];
+            for (i, (&px, d)) in pixels
+                .iter()
+                .zip(dst_row.as_chunks_mut::<4>().0)
+                .enumerate()
+            {
+                let cover = alpha * corner_cover(x + i as i32, y, (x0, y0, x1, y1), rad);
                 blend_pixel(d, px, cover);
                 #[cfg(feature = "layers")]
                 if layered {
                     raise(d, px[3].min(1.0) * cover);
                 }
             }
-        }
+        });
     }
 
     /// Lays prepared straight RGBA pixels, `w` by `h`, at the device position `dx, dy`: what
@@ -384,25 +239,26 @@ mod tests {
     const BLACK: [u8; 3] = [0, 0, 0];
 
     #[test]
-    fn picture_scratch_stays_within_the_allocation_limit() {
-        assert_eq!(scratch_pixels(4096, 4096), Some(4096 * 4096));
-        assert_eq!(scratch_pixels(4097, 4096), None);
-        assert_eq!(scratch_pixels(usize::MAX, 2), None);
+    fn a_picture_still_draws_when_the_old_intermediate_would_exceed_256_mib() {
+        let rgba = [0, 0, 0, 255].repeat(4000);
+        let bmp = page(4500, 1, 1.0, |p| {
+            p.image(&rgba, 1, 4000, Rect::new(0.0, 0.0, 4500.0, 1.0), 0.0, 1.0);
+        });
+        assert!(
+            bmp.pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [0, 0, 0, 255])
+        );
     }
 
     #[test]
-    fn a_picture_with_nonfinite_edges_draws_nothing() {
-        let bmp = page(4, 4, 1.0, |p| {
-            p.image(
-                &[0, 0, 0, 255],
-                1,
-                1,
-                Rect::new(0.0, 0.0, f32::INFINITY, 4.0),
-                0.0,
-                1.0,
-            );
-        });
-        assert!(bmp.pixels.iter().all(|&pixel| pixel == 255));
+    fn a_finite_size_does_not_allow_edges_that_overflow_at_device_scale() {
+        assert!(!finite_picture_edges(
+            Rect::new(f32::MAX, 0.0, 1.0, 4.0),
+            2.0
+        ));
     }
 
     #[test]

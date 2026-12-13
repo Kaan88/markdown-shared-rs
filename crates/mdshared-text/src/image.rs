@@ -185,23 +185,40 @@ impl Image {
     /// never grows: a picture that already fits comes back as a copy. A box with a side of zero
     /// (or one that is not a number) gives `None`. Each side of the result is at least 1 px.
     pub fn scaled_to_fit(&self, max_w: u32, max_h: u32) -> Option<Image> {
+        self.scaled_to_fit_with_limits(max_w, max_h, Limits::new(u32::MAX, u64::MAX))
+    }
+
+    /// Shrinks as in [`Self::scaled_to_fit`], refusing a result outside the caller's limits
+    /// before allocating any output or filter weights. The limits also apply to a copy.
+    pub fn scaled_to_fit_with_limits(
+        &self,
+        max_w: u32,
+        max_h: u32,
+        limits: Limits,
+    ) -> Option<Image> {
         if max_w == 0 || max_h == 0 || !self.has_whole_pixels() {
             return None;
         }
         if self.width <= max_w && self.height <= max_h {
-            return Some(self.clone());
+            if !limits.allows(self.width, self.height) {
+                return None;
+            }
+            let mut rgba = Vec::new();
+            rgba.try_reserve_exact(self.rgba.len()).ok()?;
+            rgba.extend_from_slice(&self.rgba);
+            return Image::new(self.width, self.height, rgba);
         }
         let k = (f64::from(max_w) / f64::from(self.width))
             .min(f64::from(max_h) / f64::from(self.height));
         let w = ((f64::from(self.width) * k).round() as u32).clamp(1, max_w);
         let h = ((f64::from(self.height) * k).round() as u32).clamp(1, max_h);
-        self.scaled(w, h)
+        self.scaled_with_limits(w, h, limits)
     }
 
     /// The picture resampled to exactly `w` x `h` by area averaging. Meant for shrinking; a
     /// side that grows is stretched by the same rule (each new pixel covers part of one old
     /// one), which is blocky but correct. Returns `None` for a zero side, incomplete source
-    /// pixels or a result over 65,536 pixels on either side or 40 million pixels in all.
+    /// pixels or a failed allocation.
     ///
     /// Each new pixel is worked out on its own: for every old row it covers, the weighted sum
     /// across that row's covered pixels (premultiplied, in `f32`), then those row sums weighted
@@ -215,9 +232,13 @@ impl Image {
     /// an old row is summed again for each of the several new rows it covers, which makes
     /// enlarging about 1.3 to 3 times slower than a buffered pass would be.
     pub fn scaled(&self, w: u32, h: u32) -> Option<Image> {
-        if !Limits::new(65_536, Limits::DEFAULT.max_pixels()).allows(w, h)
-            || !self.has_whole_pixels()
-        {
+        self.scaled_with_limits(w, h, Limits::new(u32::MAX, u64::MAX))
+    }
+
+    /// Resamples as in [`Self::scaled`], with a caller-supplied limit on the output dimensions
+    /// and pixel count. The limits are checked before reserving memory.
+    pub fn scaled_with_limits(&self, w: u32, h: u32, limits: Limits) -> Option<Image> {
+        if !limits.allows(w, h) || !self.has_whole_pixels() {
             return None;
         }
         let mut out = Vec::new();
