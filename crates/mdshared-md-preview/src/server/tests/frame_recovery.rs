@@ -3,6 +3,71 @@
 use super::*;
 
 #[test]
+fn the_legacy_pipe_leaves_room_for_frame_metadata_until_the_reader_opts_in() {
+    let mut server = Server::new();
+    let request = Request::View {
+        width: 8192,
+        height: 8192,
+        scale: 1.0,
+        dark: false,
+    };
+    server.apply_with_frame_limit(request.clone(), wire::LEGACY_FRAME_BYTES);
+    assert_eq!(server.size, Some((8192, 8191)));
+    server.apply_with_frame_limit(request, wire::MAX_FRAME_BYTES);
+    assert_eq!(server.size, Some((8192, 8192)));
+}
+
+#[test]
+fn a_frame_and_its_deferred_selection_and_copy_answer_the_batch_once() {
+    let mut server = Server::new();
+    server.apply(Request::View {
+        width: 320,
+        height: 180,
+        scale: 1.0,
+        dark: false,
+    });
+    server.apply(Request::Text {
+        text: text(3),
+        base_dir: None,
+    });
+    server.apply(Request::SelectAll);
+    server.apply(Request::Copy);
+    let mut frame = server.frame().unwrap();
+    (frame.selection, frame.copied) = server.selection_answer(true);
+    frame.answers = 4;
+    assert!(
+        frame
+            .selection
+            .as_ref()
+            .is_some_and(|rects| rects.len() >= 3)
+    );
+    assert!(
+        frame
+            .copied
+            .as_ref()
+            .is_some_and(|copied| !copied.text.is_empty())
+    );
+
+    let limit = frame.pixels.len() + 48 + 24 + 4 + 2 * 16;
+    let mut packet = Vec::new();
+    wire::write_update_with_limit(&mut packet, &frame, limit).unwrap();
+    let mut input = packet.as_slice();
+    let first = wire::read_update(&mut input).unwrap().unwrap();
+    assert_eq!(first.answers, 4);
+    assert_eq!(first.pixels, frame.pixels);
+    assert_eq!((first.selection, first.copied), (None, None));
+    let after = wire::read_update(&mut input).unwrap().unwrap();
+    assert!(after.is_ack());
+    assert_eq!(after.answers, 0);
+    assert_eq!(
+        (after.selection, after.copied),
+        (frame.selection, frame.copied)
+    );
+    assert!(wire::read_update(&mut input).unwrap().is_none());
+    assert_eq!(server.selection_answer(true), (None, None));
+}
+
+#[test]
 fn a_failed_display_reservation_recovers_the_new_document_on_the_repeated_view() {
     let (requests, incoming) = mpsc::channel();
     let (outgoing, updates) = mpsc::channel();

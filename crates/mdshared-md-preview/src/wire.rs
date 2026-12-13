@@ -18,12 +18,17 @@ const FRAME_PREFIX_BYTES: usize = 12 * 4;
 const EMPTY_TRAILER_BYTES: usize = 6 * 4;
 // The selection count, clipboard lengths, task, gap and complete block reply.
 const EXTRA_TRAILER_BYTES: usize = 4 + 8 + 8 + 4 + 20;
-const MAX_FRAME_BYTES: usize = MAX_SIDE as usize * MAX_SIDE as usize * 4;
+pub(crate) const MAX_FRAME_BYTES: usize = MAX_SIDE as usize * MAX_SIDE as usize * 4;
+pub(crate) const LEGACY_MAX_MESSAGE: usize = MAX_FRAME_BYTES + 64;
 
 /// The largest message body either side accepts, including a full 8K frame and
 /// its fixed metadata. Variable-length answers use the space left in that body.
 pub const MAX_MESSAGE: usize =
     MAX_FRAME_BYTES + FRAME_PREFIX_BYTES + EMPTY_TRAILER_BYTES + EXTRA_TRAILER_BYTES;
+
+#[cfg(feature = "server")]
+pub(crate) const LEGACY_FRAME_BYTES: usize =
+    LEGACY_MAX_MESSAGE - FRAME_PREFIX_BYTES - EMPTY_TRAILER_BYTES - EXTRA_TRAILER_BYTES;
 
 /// What the editor asks for. A server applies everything that is waiting and then draws once.
 #[derive(Clone, Debug, PartialEq)]
@@ -211,6 +216,12 @@ impl Update {
         self.band == Some((0, 0)) && self.shift == 0 && self.pixels.is_empty()
     }
 
+    /// The source line to sync after successfully applying this frame. An acknowledgement
+    /// or an empty frame that clears the preview leaves the source position alone.
+    pub fn page_line(&self) -> Option<f32> {
+        (self.width != 0 && self.height != 0 && !self.is_ack()).then_some(self.line)
+    }
+
     /// Applies the update to the editor's copy of the frame, `width * height * 4` bytes; a copy
     /// of another size is replaced by a whole frame. False when the frame cannot be applied
     /// or its storage cannot be reserved. A failed frame update blanks the old pixels in
@@ -377,6 +388,7 @@ const BLOCK_AT: u32 = 15;
 const BLOCK_OF_LINE: u32 = 17;
 const UNFOLLOW: u32 = 18;
 const PICTURES: u32 = 19;
+const FULL_FRAMES: u32 = 20;
 const UPDATE: u32 = 16;
 
 fn put_u32(out: &mut Vec<u8>, v: u32) {
@@ -431,9 +443,19 @@ fn short() -> io::Error {
 }
 
 fn frame(kind: u32, body: &[u8], w: &mut impl Write) -> io::Result<()> {
+    if body.len() > LEGACY_MAX_MESSAGE {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     write_header(w, kind, body.len())?;
     w.write_all(body)?;
     w.flush()
+}
+
+/// Advertises that this pipe reader accepts the larger [`MAX_MESSAGE`] for updates.
+/// Send this once before ordinary requests. Earlier version 7 servers skip the message.
+/// It does not count as a request and the server sends no acknowledgement for it.
+pub fn advertise_full_frames(w: &mut impl Write) -> io::Result<()> {
+    frame(FULL_FRAMES, &[], w)
 }
 
 fn write_header(w: &mut impl Write, kind: u32, len: usize) -> io::Result<()> {
@@ -557,6 +579,13 @@ pub fn write_request(w: &mut impl Write, req: &Request) -> io::Result<()> {
 /// Reads one request; `None` at the end of the stream. An unknown kind is skipped as `None`
 /// would end the server, so it is read past instead.
 pub fn read_request(r: &mut impl Read) -> io::Result<Option<Request>> {
+    read_request_with_capability(r, || {})
+}
+
+pub(crate) fn read_request_with_capability(
+    r: &mut impl Read,
+    mut full_frames: impl FnMut(),
+) -> io::Result<Option<Request>> {
     loop {
         let Some((kind, body)) = read_message(r)? else {
             return Ok(None);
@@ -622,13 +651,109 @@ pub fn read_request(r: &mut impl Read) -> io::Result<Option<Request>> {
                 cap: f.u32()? != 0,
                 open: f.u32()? != 0,
             },
+            FULL_FRAMES if body.is_empty() => {
+                full_frames();
+                continue;
+            }
             _ => continue,
         };
         return Ok(Some(req));
     }
 }
 
+/// Writes an update for a reader that has not advertised a larger packet limit.
+/// Selection and clipboard fields that need their own packet follow with zero answers.
 pub fn write_update(w: &mut impl Write, u: &Update) -> io::Result<()> {
+    write_update_with_limit(w, u, LEGACY_MAX_MESSAGE)
+}
+
+pub(crate) fn write_update_with_limit(
+    w: &mut impl Write,
+    u: &Update,
+    limit: usize,
+) -> io::Result<()> {
+    let invalid = io::ErrorKind::InvalidInput;
+    let mut selection = if let Some(rects) = u.selection.as_deref() {
+        let bytes = rects
+            .len()
+            .checked_mul(16)
+            .and_then(|n| n.checked_add(4))
+            .ok_or(invalid)?;
+        Some((rects, bytes))
+    } else {
+        None
+    };
+    let mut copied = if let Some(copied) = u.copied.as_ref() {
+        let bytes = copied
+            .text
+            .len()
+            .checked_add(copied.html.len())
+            .and_then(|n| n.checked_add(8))
+            .ok_or(invalid)?;
+        Some((copied, bytes))
+    } else {
+        None
+    };
+    let metadata_room = limit
+        .checked_sub(FRAME_PREFIX_BYTES + EMPTY_TRAILER_BYTES)
+        .ok_or(invalid)?;
+    if selection
+        .as_ref()
+        .is_some_and(|(_, bytes)| *bytes > metadata_room)
+        || copied
+            .as_ref()
+            .is_some_and(|(_, bytes)| *bytes > metadata_room)
+    {
+        return Err(invalid.into());
+    }
+
+    let fixed_trailer = EMPTY_TRAILER_BYTES
+        + 8 * usize::from(u.task.is_some())
+        + 4 * usize::from(u.gap_y.is_some())
+        + u.block
+            .flatten()
+            .map_or(0, |block| 12 + 8 * usize::from(block.at.is_some()));
+    let fixed = FRAME_PREFIX_BYTES
+        .checked_add(u.pixels.len())
+        .and_then(|size| size.checked_add(fixed_trailer))
+        .ok_or(invalid)?;
+    let mut room = limit.checked_sub(fixed).ok_or(invalid)?;
+    write_update_packet(
+        w,
+        u,
+        fixed_trailer,
+        take_fitting(&mut selection, &mut room),
+        take_fitting(&mut copied, &mut room),
+        limit,
+    )?;
+    let follow_up = Update::ack(0);
+    while selection.is_some() || copied.is_some() {
+        let mut room = metadata_room;
+        write_update_packet(
+            w,
+            &follow_up,
+            EMPTY_TRAILER_BYTES,
+            take_fitting(&mut selection, &mut room),
+            take_fitting(&mut copied, &mut room),
+            limit,
+        )?;
+    }
+    Ok(())
+}
+
+fn take_fitting<T>(field: &mut Option<(T, usize)>, room: &mut usize) -> Option<(T, usize)> {
+    *room = room.checked_sub(field.as_ref()?.1)?;
+    field.take()
+}
+
+fn write_update_packet(
+    w: &mut impl Write,
+    u: &Update,
+    fixed_trailer: usize,
+    selection: Option<(&[[f32; 4]], usize)>,
+    copied: Option<(&Copied, usize)>,
+    limit: usize,
+) -> io::Result<()> {
     let (has, first, count) = u.band.map_or((0, 0, 0), |(a, n)| (1, a, n));
     let pixels = u32::try_from(u.pixels.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
     let prefix = [
@@ -647,36 +772,7 @@ pub fn write_update(w: &mut impl Write, u: &Update) -> io::Result<()> {
     ]
     .map(u32::to_le_bytes);
     let prefix = prefix.as_flattened();
-    let fixed_trailer = EMPTY_TRAILER_BYTES
-        + 4 * usize::from(u.selection.is_some())
-        + 8 * usize::from(u.copied.is_some())
-        + 8 * usize::from(u.task.is_some())
-        + 4 * usize::from(u.gap_y.is_some())
-        + u.block
-            .flatten()
-            .map_or(0, |block| 12 + 8 * usize::from(block.at.is_some()));
-    let fixed = prefix
-        .len()
-        .checked_add(u.pixels.len())
-        .and_then(|size| size.checked_add(fixed_trailer))
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    let remaining = MAX_MESSAGE
-        .checked_sub(fixed)
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    // A large selection clears its display overlay if the rectangles do not fit.
-    // A clipboard reply is either sent intact or left out.
-    let selection = u.selection.as_deref().map(|rects| {
-        rects
-            .len()
-            .checked_mul(16)
-            .filter(|&bytes| bytes <= remaining)
-            .map_or((&rects[..0], 0), |bytes| (rects, bytes))
-    });
     let selection_bytes = selection.map_or(0, |(_, bytes)| bytes);
-    let copied = u.copied.as_ref().and_then(|c| {
-        let bytes = c.text.len().checked_add(c.html.len())?;
-        (bytes <= remaining - selection_bytes).then_some((c, bytes))
-    });
     let mut b = Vec::new();
     b.try_reserve_exact(fixed_trailer + selection_bytes + copied.map_or(0, |(_, bytes)| bytes))
         .map_err(|_| io::ErrorKind::OutOfMemory)?;
@@ -752,7 +848,7 @@ pub fn write_update(w: &mut impl Write, u: &Update) -> io::Result<()> {
         .ok_or(io::ErrorKind::InvalidInput)?;
     let picture = u.picture.as_ref().filter(|p| p.is_whole()).and_then(|p| {
         let total = size.checked_add(20)?.checked_add(p.rgba.len())?;
-        (total <= MAX_MESSAGE).then_some((p, total))
+        (total <= limit).then_some((p, total))
     });
     write_header(w, UPDATE, picture.map_or(size, |(_, total)| total))?;
     w.write_all(prefix)?;

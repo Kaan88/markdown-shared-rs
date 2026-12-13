@@ -35,13 +35,16 @@ An exact repeated `Request::View` gets at most one replay of the cached viewport
 without relayout or repaint. A different request that clamps to the same geometry
 gets the ordinary acknowledgement when the renderer has no update.
 
-The preview packet limit includes a maximum 8192 × 8192 frame and 116 bytes of
-framing and fixed metadata, measured after the eight-byte message header. The
-writer and reader check the same limit. Variable-length selection, clipboard and
-picture payloads use the remaining space. An oversized selection sends an empty
-overlay and an oversized clipboard or picture reply is omitted. The largest
-packets require the updated reader and server. The version 7 wire fields and
-previously fitting payloads keep their encoding.
+The pipe starts with the same version 7 greeting and a 268,435,520-byte send
+limit. With a legacy reader, the server clips the last row of a maximum square
+viewport so its frame fits. A reader that accepts the larger 268,435,572-byte
+body calls `wire::advertise_full_frames` before its first request. An older
+version 7 server skips that message. With the capability, the limit includes an
+8192 × 8192 frame and 116 bytes of framing and fixed metadata. Selection and
+clipboard fields that do not fit alongside the pixels arrive in separate
+replies with zero answers. An individual field larger than an entire metadata
+reply is rejected. Clicked pictures that do not fit the primary reply are left
+out. Previously fitting packets keep their encoding.
 The Markdown renderer
 allocates a scroll band before shifting the retained rows. If that allocation fails,
 it repaints the retained viewport and publishes the whole frame at the new position.
@@ -168,31 +171,61 @@ mutations and passed in the unmodified release workspace suite.
 ## mdedit pin move
 
 Apply the changes below in `bins/mdedit/src/preview_pane.rs` at the pin move.
-The pipe server needs the updated toolkit pin too.
+The same version 7 greeting works in both directions with older installations.
 
 1. Add `display_retry_used: bool` to `Pane` and initialize it to `false`. Reset it
    in `set_view` only after detecting a genuinely different `v` and in `set_text`
    only when sending a new document or version. Leave `Sent::view` as the last
    original key, including the scale bits.
-2. In `poll`, keep the acknowledgement check and read `u.top`, `u.total` and
-   `u.line` into locals before consuming `u`. Replace `u.apply` with
-   `u.apply_owned(&mut self.frame.pixels, &mut size)`. On success, assign the
-   dimensions and use the saved metadata. Reset `display_retry_used` for an
-   installed nonempty frame. Record `first_page` only on that success and set
-   `frame_source` only for a nonempty frame whose `text_due` is zero.
-3. On failure, clear `self.frame.pixels` and set `self.frame.width` and
-   `self.frame.height` to zero. This branch also works with borrowed `apply`.
-   Set `frame_source`, `painted_page`, `presented_page` and `page_line` to
-   `None`, call `cancel_picture()`, and set `top` and `total` to zero. Increment
-   `frame_serial` and `generation` and set `changed = true`. The existing
-   `has_frame_for` draw check then shows the blank pane.
+2. In `poll`, keep the acknowledgement check after applying the optional answers.
+   Save `u.top`, `u.total` and `u.page_line()` before calling
+   `u.apply_owned(&mut self.frame.pixels, &mut size)`. Only on a successful
+   **nonempty** frame, assign the dimensions, top, total and saved optional line.
+   Reset `display_retry_used`, record `first_page` and set `frame_source` when
+   `text_due` is zero. Keep the existing serial and generation increments.
+3. A failed apply or a successful 0 × 0 clear blanks the pane. Clear the pixels
+   and dimensions and set `frame_source`, `painted_page`, `presented_page`,
+   `page_line`, `hover_due` and `scroll_due` to `None`. Clear `task_presses`,
+   call `cancel_picture()`, and set `top` and `total` to zero. Increment
+   `frame_serial` and `generation` and set `changed = true`. A 0 × 0 clear
+   queues no source scroll and uses no retry. The same blanking branch works
+   with borrowed `apply`.
 4. Remove the failure branch's unconditional `self.sent.view = None`. When
    `display_retry_used` is false and `self.sent.view` is
    `Some((width, height, scale_bits, dark))`, set the flag to true and call
    `self.send(Request::View { width, height, scale: f32::from_bits(scale_bits), dark })`
-   directly. Keep the sent key intact. A second failure or an acknowledgement
-   stays blank without scheduling another retry. A pipe read failure still
-   follows the existing `Event::Ended` notice path.
+   directly after a failed apply. Keep the sent key intact. A second failure or
+   an acknowledgement stays blank without scheduling another retry. A pipe read
+   failure still follows the existing `Event::Ended` notice path.
+5. In `preview-in`, call `wire::advertise_full_frames(&mut out)` immediately
+   after constructing the pipe writer and before reading or sending requests.
+   Handle a write error as for any request write. The reader keeps the same
+   `read_magic` and `read_update` calls. An older server ignores the advertisement
+   and still handles the first actual request. A new server stays within the
+   legacy limit for an older editor that sends no advertisement.
+
+## Seventh review
+
+The Windows release workspace passed 5,922 tests with 155 ignored. The combined
+UI features, host-only and preview-server suites passed 667, 396 and 62 tests.
+Formatting, six Windows Clippy checks and the repository documentation checks
+passed. The Linux release cross-check ran from Windows. The mixed-version wire
+fixtures used the legacy and extended limits. Installed application binaries and
+Linux and macOS runtimes were outside this run.
+
+The 8192 × 5400 frame and 8192 × 2792 picture encode to 268,435,548 bytes together.
+The legacy fixture gets the frame alone. The advertised fixture gets the picture
+too. The full-frame fixture and a smaller server integration test check that a
+selection and clipboard reply sent after the pixels carry zero extra answers.
+All four regressions below passed in the Windows release profile and failed in
+that profile with their individual fixes undone.
+
+| Windows release regression | Single mutation |
+|---|---|
+| `a_picture_at_the_v7_limit_requires_the_readers_capability` | Use the extended limit without the advertisement |
+| `the_legacy_pipe_leaves_room_for_frame_metadata_until_the_reader_opts_in` | Render the full 8192 rows against the smaller legacy limit |
+| `a_frame_and_its_deferred_selection_and_copy_answer_the_batch_once` | End the send after the frame and discard the deferred answers |
+| `an_empty_frame_does_not_supply_a_source_scroll_position` | Supply the zero line from the clear frame |
 
 ## Sixth review
 

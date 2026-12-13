@@ -14,6 +14,8 @@ use mdshared_md_render::{
 };
 use std::io::{self, BufReader, BufWriter, Write};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
@@ -130,6 +132,10 @@ impl Server {
     /// Takes a request in. Nothing is drawn until [`frame`](Self::frame). False for
     /// [`Request::Quit`].
     pub fn apply(&mut self, req: Request) -> bool {
+        self.apply_with_frame_limit(req, wire::MAX_FRAME_BYTES)
+    }
+
+    fn apply_with_frame_limit(&mut self, req: Request, frame_limit: usize) -> bool {
         match req {
             Request::Text { text, base_dir } => {
                 let doc = mdshared_md_core::parse(&text);
@@ -173,7 +179,9 @@ impl Server {
                 self.repeat_view = self.view_request.replace(request) == Some(request);
                 // No larger than a frame can carry: a few hundred thousand px a side asked for
                 // tens of gigabytes (audit 4, E10).
-                let (width, height) = (width.min(wire::MAX_SIDE), height.min(wire::MAX_SIDE));
+                let width = width.min(wire::MAX_SIDE);
+                let rows = frame_limit / (width.max(1) as usize * 4);
+                let height = height.min(wire::MAX_SIDE).min(rows as u32);
                 let scale = if scale.is_finite() && scale > 0.1 {
                     scale.min(8.0)
                 } else {
@@ -796,15 +804,23 @@ fn same(a: &Options, b: &Options) -> bool {
 
 /// Runs a preview until `requests` ends or asks to quit: each turn takes every request that is
 /// waiting, then draws once and hands the update to `send` (false from `send` ends it too).
-pub fn serve(requests: Receiver<Request>, mut send: impl FnMut(Update) -> bool) {
+pub fn serve(requests: Receiver<Request>, send: impl FnMut(Update) -> bool) {
+    serve_with_frame_limit(requests, || wire::MAX_FRAME_BYTES, send);
+}
+
+fn serve_with_frame_limit(
+    requests: Receiver<Request>,
+    frame_limit: impl Fn() -> usize,
+    mut send: impl FnMut(Update) -> bool,
+) {
     let mut server = Server::new();
     while let Ok(first) = requests.recv() {
-        if !server.apply(first) {
+        if !server.apply_with_frame_limit(first, frame_limit()) {
             return;
         }
         let mut answers = 1;
         while let Ok(more) = requests.try_recv() {
-            if !server.apply(more) {
+            if !server.apply_with_frame_limit(more, frame_limit()) {
                 return;
             }
             answers += 1;
@@ -855,14 +871,36 @@ pub fn serve_stdio() -> i32 {
         return 1;
     }
     let (tx, rx) = mpsc::channel();
+    let capability = Arc::new(AtomicBool::new(false));
+    let reader_capability = Arc::clone(&capability);
     std::thread::spawn(move || {
         let mut input = BufReader::new(io::stdin().lock());
-        while let Ok(Some(req)) = wire::read_request(&mut input) {
+        while let Ok(Some(req)) = wire::read_request_with_capability(&mut input, || {
+            reader_capability.store(true, Ordering::Relaxed);
+        }) {
             if tx.send(req).is_err() {
                 break;
             }
         }
     });
-    serve(rx, |update| wire::write_update(&mut out, &update).is_ok());
+    let full_frames = || capability.load(Ordering::Relaxed);
+    serve_with_frame_limit(
+        rx,
+        || {
+            if full_frames() {
+                wire::MAX_FRAME_BYTES
+            } else {
+                wire::LEGACY_FRAME_BYTES
+            }
+        },
+        |update| {
+            let limit = if full_frames() {
+                wire::MAX_MESSAGE
+            } else {
+                wire::LEGACY_MAX_MESSAGE
+            };
+            wire::write_update_with_limit(&mut out, &update, limit).is_ok()
+        },
+    );
     0
 }
