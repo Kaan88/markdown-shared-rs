@@ -72,25 +72,27 @@ pub(crate) fn prepare_image(
     let mut out = Vec::new();
     out.try_reserve_exact(len).ok()?;
     out.resize(len, 0);
-    scaled.visit(|start, r, pixels| {
+    scaled.visit(|start, r, pixels, transposed| {
         let at = (r * w as usize + start) * 4;
         let target = &mut out[at..at + pixels.len() * 4];
         for (i, (&px, dst)) in pixels.iter().zip(target.as_chunks_mut::<4>().0).enumerate() {
             let cover = corner_cover((start + i) as i32, r as i32, (0, 0, wi, hi), rad);
-            let a = px[3].min(1.0) * cover;
-            let straight = |v: f32| {
-                if px[3] > 0.0 {
-                    (v / px[3]).round().clamp(0.0, 255.0) as u8
-                } else {
-                    0
-                }
-            };
-            *dst = [
-                straight(px[0]),
-                straight(px[1]),
-                straight(px[2]),
-                (a * 255.0).round().clamp(0.0, 255.0) as u8,
-            ];
+            *dst = scaled.rounded(start + i, r, px, transposed, |px| {
+                let a = px[3].min(1.0) * cover;
+                let straight = |v: f32| {
+                    if px[3] > 0.0 {
+                        (v / px[3]).round().clamp(0.0, 255.0) as u8
+                    } else {
+                        0
+                    }
+                };
+                [
+                    straight(px[0]),
+                    straight(px[1]),
+                    straight(px[2]),
+                    (a * 255.0).round().clamp(0.0, 255.0) as u8,
+                ]
+            });
         }
     });
     Some(out)
@@ -141,14 +143,13 @@ impl Painter<'_> {
         ) else {
             return;
         };
-        // Then down, and onto the bitmap.
         let rad = (radius * self.scale)
             .min((x1 as i64 - x0 as i64) as f32 / 2.0)
             .min((y1 as i64 - y0 as i64) as f32 / 2.0)
             .max(0.0);
         #[cfg(feature = "layers")]
         let layered = self.layered();
-        scaled.visit(|start, r, pixels| {
+        scaled.visit(|start, r, pixels, transposed| {
             let y = vy0 + r as i32;
             let x = vx0 + start as i32;
             let o = (y as usize * self.bmp.width as usize + x as usize) * 4;
@@ -159,11 +160,15 @@ impl Painter<'_> {
                 .enumerate()
             {
                 let cover = alpha * corner_cover(x + i as i32, y, (x0, y0, x1, y1), rad);
-                blend_pixel(d, px, cover);
-                #[cfg(feature = "layers")]
-                if layered {
-                    raise(d, px[3].min(1.0) * cover);
-                }
+                *d = scaled.rounded(start + i, r, px, transposed, |px| {
+                    let mut colour = *d;
+                    blend_pixel(&mut colour, px, cover);
+                    #[cfg(feature = "layers")]
+                    if layered {
+                        raise(&mut colour, px[3].min(1.0) * cover);
+                    }
+                    colour
+                });
             }
         });
     }

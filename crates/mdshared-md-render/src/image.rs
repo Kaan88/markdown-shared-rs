@@ -259,11 +259,14 @@ pub(crate) fn copy_rgba(input: &[u8], components: usize) -> Option<Vec<u8>> {
     }
     let count = input.len() / components;
     let mut out = Vec::new();
-    out.try_reserve_exact(count.checked_mul(4)?).ok()?;
+    let bytes = count.checked_mul(4)?;
     #[cfg(test)]
-    if FAIL_FRAME_COPY.get() {
-        return None;
-    }
+    let bytes = if FAIL_FRAME_COPY.get() {
+        usize::MAX
+    } else {
+        bytes
+    };
+    out.try_reserve_exact(bytes).ok()?;
     match components {
         1 => {
             for &grey in input {

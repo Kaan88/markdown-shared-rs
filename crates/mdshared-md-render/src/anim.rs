@@ -21,7 +21,14 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-type Bytes = Arc<[u8]>;
+#[derive(Clone)]
+struct Bytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Bytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
 
 /// One composited frame, straight-alpha RGBA the size of the canvas.
 pub(crate) struct Step {
@@ -135,8 +142,8 @@ impl Player {
         if bytes.len() as u64 > crate::image::MAX_BYTES {
             return None;
         }
-        let bytes: Bytes = Arc::from(bytes);
-        if bytes.starts_with(b"GIF") {
+        let bytes = Bytes(Arc::new(bytes));
+        if bytes.as_ref().starts_with(b"GIF") {
             GifPlayer::open(bytes).map(|p| Player::Gif(Box::new(p)))
         } else {
             WebpPlayer::open(bytes).map(|p| Player::Webp(Box::new(p)))
@@ -792,6 +799,20 @@ mod tests {
         assert!(!candidate(&asset("lossy.webp")));
         assert!(!candidate(&asset("alpha.webp")));
         assert!(!candidate(&asset("badge.png")));
+    }
+
+    #[test]
+    fn playback_keeps_the_encoded_buffer_in_place() {
+        for name in ["anim.gif", "anim.webp"] {
+            let bytes = asset(name);
+            let allocation = bytes.as_ptr();
+            let player = Player::open(bytes).unwrap();
+            let stored = match &player {
+                Player::Gif(p) => &p.bytes,
+                Player::Webp(p) => &p.bytes,
+            };
+            assert_eq!(stored.as_ref().as_ptr(), allocation, "{name}");
+        }
     }
 
     #[test]

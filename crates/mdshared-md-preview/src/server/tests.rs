@@ -11,6 +11,73 @@ fn text(n: usize) -> String {
 }
 
 #[test]
+fn uniquely_owned_preview_picture_moves_its_pixels_even_when_copy_allocation_fails() {
+    let mut server = Server::new();
+    let rgba = vec![1, 2, 3, 255];
+    let allocation = rgba.as_ptr();
+    server.picture = Some((
+        Rc::new(DecodedImage {
+            width: 1,
+            height: 1,
+            baseline: 1,
+            rgba,
+        }),
+        true,
+    ));
+    FAIL_PIXEL_COPY.set(true);
+    let picture = server.take_picture();
+    FAIL_PIXEL_COPY.set(false);
+    let picture = picture.unwrap();
+    assert!(picture.capped);
+    assert_eq!(picture.rgba.as_ptr(), allocation);
+}
+
+#[test]
+fn a_shared_preview_picture_is_omitted_when_its_pixels_cannot_be_copied() {
+    let mut server = Server::new();
+    let image = Rc::new(DecodedImage {
+        width: 1,
+        height: 1,
+        baseline: 1,
+        rgba: vec![1, 2, 3, 255],
+    });
+    server.picture = Some((image.clone(), false));
+    FAIL_PIXEL_COPY.set(true);
+    let picture = server.take_picture();
+    FAIL_PIXEL_COPY.set(false);
+    assert!(picture.is_none());
+    assert_eq!(image.rgba, [1, 2, 3, 255]);
+}
+
+#[test]
+fn a_preview_retries_with_a_whole_current_frame_after_a_copy_fails() {
+    let mut server = Server::new();
+    server.apply(Request::Text {
+        text: text(50),
+        base_dir: None,
+    });
+    server.apply(Request::View {
+        width: 400,
+        height: 300,
+        scale: 1.0,
+        dark: false,
+    });
+    FAIL_PIXEL_COPY.set(true);
+    let first = server.frame();
+    FAIL_PIXEL_COPY.set(false);
+    assert!(first.is_none());
+    assert_eq!(server.frame().unwrap().pixels.len(), 400 * 300 * 4);
+    server.apply(Request::Scroll { by: 40.0 });
+    FAIL_PIXEL_COPY.set(true);
+    let band = server.frame();
+    FAIL_PIXEL_COPY.set(false);
+    assert!(band.is_none());
+    let full = server.frame().unwrap();
+    assert_eq!((full.top, full.band, full.shift), (40.0, None, 0));
+    assert_eq!(full.pixels.len(), 400 * 300 * 4);
+}
+
+#[test]
 fn a_frame_comes_once_the_size_and_text_are_known_and_only_when_something_changed() {
     let mut s = Server::new();
     s.apply(Request::Text {

@@ -147,6 +147,7 @@ impl DocumentRenderer {
         let mut band = (0, rows);
         let mut shift = 0i32;
         let mut whole = true;
+        let mut band_bitmap = None;
         if same_size {
             let frame = self.frame.as_mut().expect("frame");
             let dy = frame.top as i64 - top as i64;
@@ -163,7 +164,10 @@ impl DocumentRenderer {
                 shift = -(dy as i32);
                 whole = false;
             }
-            if whole || band_origin(top, band.0).is_none() {
+            if !whole && band_origin(top, band.0).is_some() && band != (0, rows) {
+                band_bitmap = allocate_band(width, band.1);
+            }
+            if band_bitmap.is_none() {
                 frame.bitmap.clear(background);
                 band = (0, rows);
                 shift = 0;
@@ -195,16 +199,15 @@ impl DocumentRenderer {
             band_top,
             count as f32,
         );
-        let stats = if band == (0, rows) {
-            let frame = self.frame.as_mut().expect("frame");
-            pager.draw(&mut frame.bitmap, top, &mut self.engine)
-        } else {
-            let mut band_bitmap = raster_bitmap(width, count);
+        let stats = if let Some(mut band_bitmap) = band_bitmap {
             band_bitmap.clear(background);
             let stats = pager.draw(&mut band_bitmap, band_top, &mut self.engine);
             let frame = self.frame.as_mut().expect("frame");
             copy_rows(&mut frame.bitmap, &band_bitmap, first as usize);
             stats
+        } else {
+            let frame = self.frame.as_mut().expect("frame");
+            pager.draw(&mut frame.bitmap, top, &mut self.engine)
         };
         self.view.span = Some(frame_span(page, top, rows as f32));
         let frame = self.frame.as_mut().expect("frame");
@@ -240,6 +243,22 @@ impl DocumentRenderer {
         collect(page, &self.cache, &self.floats, &mut pager, top, height);
         pager.finish_slice(top, height, total_height, &mut self.engine)
     }
+}
+
+fn allocate_band(width: u32, rows: u32) -> Option<Bitmap> {
+    let budget = MAX_RASTER_BYTES as usize;
+    #[cfg(test)]
+    let budget = if FAIL_BAND_ALLOCATION.get() {
+        0
+    } else {
+        budget
+    };
+    Bitmap::try_new(width, rows, budget)
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_BAND_ALLOCATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -346,6 +365,30 @@ fn shift_rows(bitmap: &mut Bitmap, dy: i32) {
 }
 
 #[cfg(test)]
+#[test]
+fn a_failed_scroll_band_allocation_repaints_the_retained_frame() {
+    let doc = mdshared_md_core::parse(&"A line with visible ink.\n\n".repeat(30));
+    let options = Options::light();
+    let size = (240, 150);
+    let mut renderer = DocumentRenderer::new();
+    let mut reference = DocumentRenderer::new();
+    let expected = reference.view_frame_sized(&doc, &options, 22.0, size);
+    let allocation = renderer
+        .view_frame_sized(&doc, &options, 0.0, size)
+        .bitmap
+        .pixels
+        .as_ptr();
+    FAIL_BAND_ALLOCATION.set(true);
+    let moved = renderer.view_frame_sized(&doc, &options, 22.0, size);
+    FAIL_BAND_ALLOCATION.set(false);
+    assert_eq!(
+        (moved.top, moved.band, moved.shift),
+        (expected.top, None, 0)
+    );
+    assert_eq!(moved.bitmap.pixels.as_ptr(), allocation);
+    assert_eq!(moved.bitmap.pixels, expected.bitmap.pixels);
+}
+
 #[test]
 fn a_rounded_tall_band_repaints_the_pattern_exactly_like_a_fresh_frame() {
     use super::super::Gap;

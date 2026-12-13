@@ -19,18 +19,31 @@ Playback uses the same overflow-safe size comparison when requesting and prepari
 small frame. The renderer checks source bytes and clips the fitted frame before copying.
 JPEG and WebP channel expansion and GIF and WebP frame copies reserve their output
 fallibly. An allocation failure leaves a still image on screen or ends the animation.
+Starting a player shares the original encoded allocation with its decoder and later
+loops. A preview picture reply moves the pixels if it owns them and reserves before
+copying a shared picture. Both whole updates and bands reserve their copies fallibly.
+The writer streams frame and picture bytes from those buffers into the preview pipe.
+The next preview request can get a whole update if a copy fails. The Markdown renderer
+allocates a scroll band before shifting the retained rows. If that allocation fails,
+it repaints the retained viewport and publishes the whole frame at the new position.
 
 `Bitmap::new` keeps the requested framebuffer dimensions. The renderer uses
 `Bitmap::try_new(width, height, max_bytes)` for page and animation bitmaps.
 `Image::scaled_with_limits` and `Image::scaled_to_fit_with_limits` let callers bound a
-resampled image. The ordinary scaling methods accept representable sizes.
+resampled image. The ordinary scaling methods accept representable sizes. Thumbnail
+scaling derives weights from the footprint endpoints as it reads each row, so the
+result buffer is its only allocation.
 
 The Markdown area filter keeps the existing integer weights and final rounding. It
 reduces the stronger shrink first, caches the shared first-pass row, and streams the
 weights in 128-cell strips. A narrow source stretched on one axis and shrunk on the
 other is sampled before it is stretched. The UI painter also streams 128-cell strips.
-It keeps its horizontal-then-vertical floating-point order and two reusable rows,
-so the old scratch cap no longer blanks large valid pictures.
+It broadcasts a shared footprint, reuses adjoining source rows or columns, and can
+shrink the rows before stretching a picture horizontally. It checks whether the
+original horizontal-first float sum could produce different bytes before emitting a
+reordered result. An ambiguous footprint is evaluated in the original order and the
+sum is reused across identical columns. The number of distinct ambiguous footprints
+determines the remaining repeated work.
 
 Thumbnails open sources and cache entries as regular files, with a nonblocking open
 on Unix, and enforce the byte limit on the opened handle. Cached reads update that
@@ -40,6 +53,9 @@ The glyph cache validates each mask's size and stores its stride when the mask i
 created, including DirectWrite masks. Drawing intersects coordinates in 64 bits and
 advances by the cached stride. Colour rasterization checks the outline or bitmap
 geometry before asking Swash to allocate. A large em can still contain a small glyph.
+The bitmap check follows Swash's strike order, including a one-hop `sbix` duplicate,
+and checks the selected PNG header plus its scaled output and resize scratch dimensions.
+Other strikes do not affect a glyph at the requested size.
 
 ## Application paths
 
@@ -123,6 +139,51 @@ mutations and passed in the unmodified release workspace suite.
 | `a_thumbnail_source_replaced_with_a_fifo_is_refused_without_waiting` (Unix) | A blocking open misses the receive deadline. An open without the regular-file check returns the wrong result |
 
 ## Verification
+
+All 20 follow-up cases passed in the Windows release suite and failed with their
+individual fixes undone in the release profile. Each row identifies the one
+production change undone for its test.
+
+The final Windows release workspace suite passed 5,905 tests with 155 ignored.
+The golden tests used the engine executable in Cargo's configured shared build
+folder. The combined UI features, host-only and preview-server suites passed 667,
+396 and 47 tests. Formatting, the six Windows Clippy checks and the catalogue,
+unsafe-code and app-documentation checks passed. The four changed crates also
+passed the Linux release cross-check from Windows using a `pkg-config` stub.
+Linux and macOS binaries were not run. No application windows were opened for
+visual verification.
+
+| Follow-up test | Single mutation |
+|---|---|
+| `a_stretched_column_reads_the_source_once_across_all_strips` | Replace the shared-footprint broadcast with horizontal-first strip sampling |
+| `shrinking_rows_first_reuses_columns_and_matches_the_horizontal_first_bytes` | Force horizontal-first filtering with several visible source columns |
+| `pixels_near_a_rounding_boundary_use_the_original_float_sum` | Convert the transposed result without the rounding-boundary check |
+| `playback_keeps_the_encoded_buffer_in_place` | Copy the encoded buffer before giving it to the player |
+| `uniquely_owned_preview_picture_moves_its_pixels_even_when_copy_allocation_fails` | Copy a uniquely owned picture |
+| `a_shared_preview_picture_is_omitted_when_its_pixels_cannot_be_copied` | Clone the decoded RGBA when it is shared |
+| `a_preview_retries_with_a_whole_current_frame_after_a_copy_fails` | Copy a whole frame infallibly |
+| `preview_packets_stream_the_original_frame_and_picture_buffers` | Copy the frame before writing it to the pipe |
+| `thumbnail_coverage_can_read_the_end_of_a_long_axis_without_building_a_table` | Collect each footprint into an owned vector before iterating |
+| `swash_can_draw_a_duplicate_only_sbix_glyph_at_the_checked_strike` | Skip the duplicate-glyph lookup |
+| `an_unused_oversized_strike_does_not_veto_the_selected_sbix_glyph` | Continue strike selection after the first covering strike at the requested size |
+| `cbdt_geometry_comes_from_the_png_even_when_the_metrics_disagree` | Use the fixture's smaller CBDT metric width instead of reading the PNG width |
+| `a_truncated_sbix_directory_entry_cannot_select_an_unchecked_strike` | Let CBDT preflight approve a glyph when Swash's directory still selects a truncated sbix table |
+| `a_failed_scroll_band_allocation_repaints_the_retained_frame` | Shift the rows and draw through an empty band after allocation fails |
+| `a_horizontal_first_draw_paints_the_partial_strip_after_clipping` | Stop after the first strip |
+| `a_vertical_first_draw_paints_the_partial_strip_after_clipping` | Stop after the first strip |
+| `jpeg_expansion_can_fail_after_decoding_the_input`, `opaque_webp_expansion_can_fail_after_decoding_the_input`, `a_gif_keeps_its_still_frame_when_the_next_frame_cannot_be_copied`, `a_webp_keeps_its_still_frame_when_the_next_frame_cannot_be_copied` | Replace the shared `try_reserve_exact` with `reserve_exact`. The injected capacity overflow reaches the reservation itself |
+
+The Windows headless filter benchmark ran ten alternating optimized draws against
+`dd0281f4` and compared the resulting RGBA bytes. The median for a 1 × 4,000 source
+drawn at 4,500 × 1 went from 74 ms to 62 µs. A 3 × 4,000 source at that output size
+went from 78 ms to 8.3 ms. A 512 × 384 source drawn at 381 × 256 took 1.75 ms before
+and 1.81 ms after. All three comparisons gave identical bytes. A picture with many
+distinct footprints near rounding boundaries can still need substantial exact
+recomputation. These are filter timings, without a window or a page layout.
+An optimized `panic = "abort"` executable also checked 143,710 prepared and
+composited pixels across 160 generated geometries against `dd0281f4`.
+
+### Previous verification
 
 The Windows release workspace passed 5,892 tests with 155 ignored. The golden tests
 used `MDV_ENGINE` to find the engine executable in Cargo's shared build folder.

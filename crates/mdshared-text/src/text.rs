@@ -473,12 +473,11 @@ impl TextEngine {
             None
         };
         let color = color.or_else(|| {
-            if !unhinted.has_color_bitmaps()
-                || !raster_budget::bitmap(font_ref, font.index, key.glyph, size, cap)
-            {
+            if !unhinted.has_color_bitmaps() {
                 return None;
             }
-            unhinted.scale_color_bitmap(key.glyph, StrikeWith::BestFit)
+            let strike = raster_budget::bitmap(font_ref, key.glyph, size, cap)?;
+            unhinted.scale_color_bitmap(key.glyph, StrikeWith::Index(strike))
         });
         if color.is_none()
             && self.directwrite

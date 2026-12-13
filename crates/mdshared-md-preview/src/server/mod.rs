@@ -518,12 +518,11 @@ impl Server {
         if !Picture::has_whole_pixels(image.width, image.height, image.rgba.len()) {
             return None;
         }
-        let DecodedImage {
-            width,
-            height,
-            rgba,
-            ..
-        } = Rc::unwrap_or_clone(image);
+        let (width, height) = (image.width, image.height);
+        let rgba = match Rc::try_unwrap(image) {
+            Ok(image) => image.rgba,
+            Err(image) => copy_pixels(&image.rgba)?,
+        };
         Some(Picture {
             width,
             height,
@@ -689,17 +688,24 @@ impl Server {
             (first, count.min(rows - first))
         });
         let pixels = match band {
-            None => frame.bitmap.pixels.clone(),
+            None => &frame.bitmap.pixels[..],
             Some((_, 0)) if frame.shift == 0 => {
                 self.top = frame.top;
                 return None;
             }
             Some((first, count)) => {
-                frame.bitmap.pixels[first as usize * row..(first + count) as usize * row].to_vec()
+                &frame.bitmap.pixels[first as usize * row..(first + count) as usize * row]
             }
         };
-        let (top, shift) = (frame.top, frame.shift);
+        let top = frame.top;
+        let shift = band.map_or(0, |_| frame.shift);
         self.top = top;
+        let Some(pixels) = copy_pixels(pixels) else {
+            // The renderer has advanced, but the receiver still has its previous frame.
+            self.whole = true;
+            self.dirty = true;
+            return None;
+        };
         self.whole = false;
         let total = self
             .renderer
@@ -726,6 +732,25 @@ impl Server {
             picture: None,
         })
     }
+}
+
+fn copy_pixels(pixels: &[u8]) -> Option<Vec<u8>> {
+    let mut copy = Vec::new();
+    let bytes = pixels.len();
+    #[cfg(test)]
+    let bytes = if FAIL_PIXEL_COPY.get() {
+        usize::MAX
+    } else {
+        bytes
+    };
+    copy.try_reserve_exact(bytes).ok()?;
+    copy.extend_from_slice(pixels);
+    Some(copy)
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_PIXEL_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn same(a: &Options, b: &Options) -> bool {

@@ -184,46 +184,76 @@ mod tests {
 
     #[test]
     fn either_pass_order_matches_the_integer_box_filter_pixel_for_pixel() {
-        let source = (37, 31);
+        for size in [(7, 37), (45, 8), (7, 9)] {
+            matches_reference((37, 31), size, size, (0, 0));
+        }
+    }
+
+    #[test]
+    fn a_horizontal_first_draw_paints_the_partial_strip_after_clipping() {
+        assert!(!vertical_first((291, 13), (135, 19)));
+        matches_reference((291, 13), (135, 19), (131, 14), (-2, -1));
+    }
+
+    #[test]
+    fn a_vertical_first_draw_paints_the_partial_strip_after_clipping() {
+        assert!(vertical_first((13, 291), (19, 135)));
+        matches_reference((13, 291), (19, 135), (14, 131), (-1, -2));
+    }
+
+    fn matches_reference(
+        source: (u32, u32),
+        (w, h): (u32, u32),
+        (width, height): (u32, u32),
+        (left, top): (i32, i32),
+    ) {
         let rgba: Vec<u8> = (0..source.0 * source.1)
             .flat_map(|i| [i as u8, (i * 3) as u8, (i * 11) as u8, (i * 7) as u8])
             .collect();
         let colour = [223, 181, 131];
-        for (w, h) in [(7, 37), (45, 8), (7, 9), (169, 9)] {
-            let mut frame = Bitmap::new(w, h);
-            frame.clear(colour);
-            let mut expected = frame.clone();
-            let weight = |cell: u32, size: u32, source: u32, i: u32| {
-                let ratio = f64::from(source) / f64::from(size);
-                let lo = f64::from(cell) * ratio;
-                let hi = (f64::from(cell + 1) * ratio).min(f64::from(source));
-                ((hi.min(f64::from(i) + 1.0) - lo.max(f64::from(i))) * 256.0).round() as u64
-            };
-            for y in 0..h {
-                for x in 0..w {
-                    let (mut total, mut sum) = (0, [0; 4]);
-                    for sy in 0..source.1 {
-                        for sx in 0..source.0 {
-                            let weight = weight(x, w, source.0, sx) * weight(y, h, source.1, sy);
-                            total += weight;
-                            let [r, g, b, a] = rgba.as_chunks::<4>().0
-                                [(sy * source.0 + sx) as usize]
-                                .map(u64::from);
-                            for (sum, value) in sum.iter_mut().zip([b * a, g * a, r * a, a]) {
-                                *sum += value * weight;
-                            }
+        let mut frame = Bitmap::new(width, height);
+        frame.clear(colour);
+        let mut expected = frame.clone();
+        let weight = |cell: u32, size: u32, source: u32, i: u32| {
+            let ratio = f64::from(source) / f64::from(size);
+            let lo = f64::from(cell) * ratio;
+            let hi = (f64::from(cell + 1) * ratio).min(f64::from(source));
+            ((hi.min(f64::from(i) + 1.0) - lo.max(f64::from(i))) * 256.0).round() as u64
+        };
+        for y in 0..height {
+            for x in 0..width {
+                let cell_x = (x as i32 - left) as u32;
+                let cell_y = (y as i32 - top) as u32;
+                let (mut total, mut sum) = (0, [0; 4]);
+                for sy in 0..source.1 {
+                    for sx in 0..source.0 {
+                        let weight =
+                            weight(cell_x, w, source.0, sx) * weight(cell_y, h, source.1, sy);
+                        total += weight;
+                        let [r, g, b, a] =
+                            rgba.as_chunks::<4>().0[(sy * source.0 + sx) as usize].map(u64::from);
+                        for (sum, value) in sum.iter_mut().zip([b * a, g * a, r * a, a]) {
+                            *sum += value * weight;
                         }
                     }
-                    let scale = 1.0 / (255.0 * total as f64);
-                    let keep = 1.0 - (sum[3] as f64 * scale).min(1.0);
-                    let px = &mut expected.pixels.as_chunks_mut::<4>().0[(y * w + x) as usize];
-                    for (c, d) in px[..3].iter_mut().enumerate() {
-                        *d = (sum[c] as f64 * scale + f64::from(*d) * keep + 0.5).min(255.0) as u8;
-                    }
+                }
+                let scale = 1.0 / (255.0 * total as f64);
+                let keep = 1.0 - (sum[3] as f64 * scale).min(1.0);
+                let px = &mut expected.pixels.as_chunks_mut::<4>().0[(y * width + x) as usize];
+                for (c, d) in px[..3].iter_mut().enumerate() {
+                    *d = (sum[c] as f64 * scale + f64::from(*d) * keep + 0.5).min(255.0) as u8;
                 }
             }
-            frame.image(&rgba, source.0, source.1, 0.0, 0.0, w as f32, h as f32);
-            assert_eq!(frame.pixels, expected.pixels, "{w} by {h}");
         }
+        frame.image(
+            &rgba,
+            source.0,
+            source.1,
+            left as f32,
+            top as f32,
+            w as f32,
+            h as f32,
+        );
+        assert_eq!(frame.pixels, expected.pixels, "{w} by {h}");
     }
 }

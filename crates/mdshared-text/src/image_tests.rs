@@ -580,6 +580,22 @@ fn scaled_with_buffer(im: &Image, w: u32, h: u32) -> Option<Image> {
             ]
         })
         .collect();
+    let coverage = |from: usize, to: usize| {
+        let step = from as f64 / to as f64;
+        (0..to)
+            .map(move |j| {
+                let (lo, hi) = (j as f64 * step, (j + 1) as f64 * step);
+                let first = lo.floor() as usize;
+                let last = (hi.ceil() as usize).min(from).max(first + 1);
+                (first..last)
+                    .filter_map(|i| {
+                        let part = (hi.min(i as f64 + 1.0) - lo.max(i as f64)) / step;
+                        (part > 0.0).then_some((i, part as f32))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
     let across = coverage(sw, w);
     let down = coverage(sh, h);
     let mut mid = vec![[0.0f32; 4]; sh * w];
@@ -621,6 +637,22 @@ fn scaled_with_buffer(im: &Image, w: u32, h: u32) -> Option<Image> {
         }
     }
     Image::new(w as u32, h as u32, out)
+}
+
+#[test]
+fn thumbnail_coverage_can_read_the_end_of_a_long_axis_without_building_a_table() {
+    fn assert_no_owned_buffer<I: Iterator>(_: I) {
+        assert!(!std::mem::needs_drop::<I>());
+    }
+    assert_no_owned_buffer(Coverage::new(12, 5).samples(2));
+    let long = u32::MAX as usize;
+    assert_eq!(
+        Coverage::new(long, long).samples(long - 1).next(),
+        Some((long - 1, 1.0))
+    );
+    let mut taps = Coverage::new(long, 1).samples(0);
+    assert_eq!(taps.next(), Some((0, 1.0 / u32::MAX as f32)));
+    assert!(std::mem::size_of_val(&taps) <= 6 * std::mem::size_of::<u64>());
 }
 
 #[test]

@@ -339,12 +339,14 @@ fn short() -> io::Error {
 }
 
 fn frame(kind: u32, body: &[u8], w: &mut impl Write) -> io::Result<()> {
-    let mut head = Vec::with_capacity(8);
-    put_u32(&mut head, kind);
-    put_u32(&mut head, body.len() as u32);
-    w.write_all(&head)?;
+    write_header(w, kind, body.len())?;
     w.write_all(body)?;
     w.flush()
+}
+
+fn write_header(w: &mut impl Write, kind: u32, len: usize) -> io::Result<()> {
+    let len = u32::try_from(len).map_err(|_| io::ErrorKind::InvalidInput)?;
+    w.write_all([kind, len].map(u32::to_le_bytes).as_flattened())
 }
 
 /// Reads one message: its kind and body. `None` at the end of the stream.
@@ -530,20 +532,25 @@ pub fn read_request(r: &mut impl Read) -> io::Result<Option<Request>> {
 }
 
 pub fn write_update(w: &mut impl Write, u: &Update) -> io::Result<()> {
-    let mut b = Vec::with_capacity(u.pixels.len() + 48);
-    put_u32(&mut b, u.width);
-    put_u32(&mut b, u.height);
-    put_u32(&mut b, u.top.to_bits());
-    put_u32(&mut b, u.total.to_bits());
-    put_u32(&mut b, u.shift as u32);
     let (has, first, count) = u.band.map_or((0, 0, 0), |(a, n)| (1, a, n));
-    put_u32(&mut b, has);
-    put_u32(&mut b, first);
-    put_u32(&mut b, count);
-    put_u32(&mut b, u.micros);
-    put_u32(&mut b, u.answers);
-    put_u32(&mut b, u.line.to_bits());
-    put_bytes(&mut b, &u.pixels);
+    let pixels = u32::try_from(u.pixels.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let prefix = [
+        u.width,
+        u.height,
+        u.top.to_bits(),
+        u.total.to_bits(),
+        u.shift as u32,
+        has,
+        first,
+        count,
+        u.micros,
+        u.answers,
+        u.line.to_bits(),
+        pixels,
+    ]
+    .map(u32::to_le_bytes);
+    let prefix = prefix.as_flattened();
+    let mut b = Vec::new();
     match &u.selection {
         None => put_u32(&mut b, 0),
         Some(rects) => {
@@ -609,16 +616,25 @@ pub fn write_update(w: &mut impl Write, u: &Update) -> io::Result<()> {
     }
     // Written only when there is one, so every other update keeps its bytes; a reader too old
     // to know it reads past the end. A picture the message cannot carry is left out.
-    if let Some(p) = u.picture.as_ref().filter(|p| p.is_whole())
-        && b.len() + p.rgba.len() + 20 <= MAX_MESSAGE
-    {
-        put_u32(&mut b, 1);
-        put_u32(&mut b, p.width);
-        put_u32(&mut b, p.height);
-        put_u32(&mut b, p.capped as u32);
-        put_bytes(&mut b, &p.rgba);
+    let size = prefix
+        .len()
+        .checked_add(u.pixels.len())
+        .and_then(|size| size.checked_add(b.len()))
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let picture = u.picture.as_ref().filter(|p| p.is_whole()).and_then(|p| {
+        let total = size.checked_add(20)?.checked_add(p.rgba.len())?;
+        (total <= MAX_MESSAGE).then_some((p, total))
+    });
+    write_header(w, UPDATE, picture.map_or(size, |(_, total)| total))?;
+    w.write_all(prefix)?;
+    w.write_all(&u.pixels)?;
+    w.write_all(&b)?;
+    if let Some((p, _)) = picture {
+        let header = [1, p.width, p.height, p.capped as u32, p.rgba.len() as u32];
+        w.write_all(header.map(u32::to_le_bytes).as_flattened())?;
+        w.write_all(&p.rgba)?;
     }
-    frame(UPDATE, &b, w)
+    w.flush()
 }
 
 /// Reads one update; `None` at the end of the stream (the server ended).
@@ -900,6 +916,47 @@ mod tests {
 
     /// A picture goes over the pipe only when there is one: an update with none keeps the bytes
     /// it had before pictures were answered, and one from such a server reads as none.
+    #[test]
+    fn preview_packets_stream_the_original_frame_and_picture_buffers() {
+        struct PixelWrites<'a> {
+            frame: &'a [u8],
+            picture: &'a [u8],
+            seen: (bool, bool),
+        }
+
+        impl Write for PixelWrites<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.seen.0 |= std::ptr::eq(bytes, self.frame);
+                self.seen.1 |= std::ptr::eq(bytes, self.picture);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let update = Update {
+            width: 1,
+            height: 2,
+            pixels: vec![70; 8],
+            picture: Some(Picture {
+                width: 1,
+                height: 1,
+                rgba: vec![50; 4],
+                capped: false,
+            }),
+            ..Update::ack(1)
+        };
+        let mut writer = PixelWrites {
+            frame: &update.pixels,
+            picture: &update.picture.as_ref().unwrap().rgba,
+            seen: (false, false),
+        };
+        write_update(&mut writer, &update).unwrap();
+        assert_eq!(writer.seen, (true, true));
+    }
+
     #[test]
     fn a_picture_is_written_only_when_there_is_one_and_a_broken_one_is_refused() {
         let plain = Update {

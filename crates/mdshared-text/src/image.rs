@@ -256,15 +256,16 @@ impl Image {
                 a,
             ]
         };
-        let across = coverage(sw, w);
-        let down = coverage(self.height as usize, h);
-        for rows in &down {
-            for cols in &across {
+        let across = Coverage::new(sw, w);
+        let down = Coverage::new(self.height as usize, h);
+        for y in 0..h {
+            for x in 0..w {
+                let cols = across.samples(x);
                 let mut acc = [0.0f32; 4];
-                for &(y, wy) in rows {
+                for (y, wy) in down.samples(y) {
                     let row = &pixels[y * sw..(y + 1) * sw];
                     let mut line = [0.0f32; 4];
-                    for &(x, wx) in cols {
+                    for (x, wx) in cols.clone() {
                         for (a, v) in line.iter_mut().zip(pre(row[x])) {
                             *a += v * wx;
                         }
@@ -306,24 +307,31 @@ fn rgba_len(width: u32, height: u32) -> Option<usize> {
         .checked_mul(4)
 }
 
-/// For each of `to` new pixels along one side, the old pixels it covers and how much of each,
-/// the weights summing to 1: new pixel `j` covers old coordinates `[j * s, (j + 1) * s)` with
-/// `s = from / to`.
-fn coverage(from: usize, to: usize) -> Vec<Vec<(usize, f32)>> {
-    let s = from as f64 / to as f64;
-    (0..to)
-        .map(|j| {
-            let (lo, hi) = (j as f64 * s, (j + 1) as f64 * s);
-            let first = lo.floor() as usize;
-            let last = (hi.ceil() as usize).min(from).max(first + 1);
-            (first..last)
-                .filter_map(|i| {
-                    let part = (hi.min(i as f64 + 1.0) - lo.max(i as f64)) / s;
-                    (part > 0.0).then_some((i, part as f32))
-                })
-                .collect()
+struct Coverage {
+    from: usize,
+    step: f64,
+}
+
+impl Coverage {
+    fn new(from: usize, to: usize) -> Self {
+        Self {
+            from,
+            step: from as f64 / to as f64,
+        }
+    }
+
+    /// Pixel `j` covers `[j * step, (j + 1) * step)` in source coordinates. The
+    /// covered pixels and their weights are generated as needed, even for a long axis.
+    fn samples(&self, j: usize) -> impl Iterator<Item = (usize, f32)> + Clone + use<> {
+        let step = self.step;
+        let (lo, hi) = (j as f64 * step, (j + 1) as f64 * step);
+        let first = lo.floor() as usize;
+        let last = (hi.ceil() as usize).min(self.from).max(first + 1);
+        (first..last).filter_map(move |i| {
+            let part = (hi.min(i as f64 + 1.0) - lo.max(i as f64)) / step;
+            (part > 0.0).then_some((i, part as f32))
         })
-        .collect()
+    }
 }
 
 /// Reads a whole picture: PNG or JPEG into RGBA, a JPEG turned upright by its EXIF
