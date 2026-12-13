@@ -5275,7 +5275,11 @@ pub(crate) fn named_in<'a>(listed: &'a Listed, path: &Path) -> Vec<&'a Listing> 
                 .entry(entry.path.clone())
                 .or_insert_with(|| file_identity(&entry.path))
             {
-                identities.entries.entry(id.clone()).or_default().push(i);
+                #[cfg(unix)]
+                let id = *id;
+                #[cfg(not(unix))]
+                let id = id.clone();
+                identities.entries.entry(id).or_default().push(i);
             } else {
                 identities
                     .unknown
