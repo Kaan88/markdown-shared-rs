@@ -1,5 +1,5 @@
 //! Checks the dimensions of each WebP bitstream before handing it to the decoder. In
-//! image-webp 0.2.4 the VP8 planes are allocated before the inner and outer sizes are compared.
+//! image-webp the VP8 planes can be allocated before the inner and outer sizes are compared.
 //! Only RIFF framing and fixed-size headers are read here; the decoder still owns all pixels.
 
 use std::io::Cursor;
@@ -10,7 +10,7 @@ pub(crate) fn decoder<B: AsRef<[u8]>>(
 ) -> Option<image_webp::WebPDecoder<Cursor<B>>> {
     validate(bytes.as_ref(), max_pixels)?;
     let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
-    decoder.set_memory_limit(max_pixels as usize * 8);
+    decoder.set_memory_limit(usize::try_from(max_pixels).ok()?.checked_mul(8)?);
     Some(decoder)
 }
 

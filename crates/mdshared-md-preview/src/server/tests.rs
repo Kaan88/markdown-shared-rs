@@ -1,3 +1,4 @@
+mod frame_recovery;
 mod picture_batches;
 
 use super::scroll_sync::{line_of_row, row_of_line};
@@ -11,6 +12,73 @@ fn text(n: usize) -> String {
 }
 
 #[test]
+fn uniquely_owned_preview_picture_moves_its_pixels_even_when_copy_allocation_fails() {
+    let mut server = Server::new();
+    let rgba = vec![1, 2, 3, 255];
+    let allocation = rgba.as_ptr();
+    server.picture = Some((
+        Rc::new(DecodedImage {
+            width: 1,
+            height: 1,
+            baseline: 1,
+            rgba,
+        }),
+        true,
+    ));
+    FAIL_PIXEL_COPY.set(true);
+    let picture = server.take_picture();
+    FAIL_PIXEL_COPY.set(false);
+    let picture = picture.unwrap();
+    assert!(picture.capped);
+    assert_eq!(picture.rgba.as_ptr(), allocation);
+}
+
+#[test]
+fn a_shared_preview_picture_is_omitted_when_its_pixels_cannot_be_copied() {
+    let mut server = Server::new();
+    let image = Rc::new(DecodedImage {
+        width: 1,
+        height: 1,
+        baseline: 1,
+        rgba: vec![1, 2, 3, 255],
+    });
+    server.picture = Some((image.clone(), false));
+    FAIL_PIXEL_COPY.set(true);
+    let picture = server.take_picture();
+    FAIL_PIXEL_COPY.set(false);
+    assert!(picture.is_none());
+    assert_eq!(image.rgba, [1, 2, 3, 255]);
+}
+
+#[test]
+fn a_preview_retries_with_a_whole_current_frame_after_a_copy_fails() {
+    let mut server = Server::new();
+    server.apply(Request::Text {
+        text: text(50),
+        base_dir: None,
+    });
+    server.apply(Request::View {
+        width: 400,
+        height: 300,
+        scale: 1.0,
+        dark: false,
+    });
+    FAIL_PIXEL_COPY.set(true);
+    let first = server.frame();
+    FAIL_PIXEL_COPY.set(false);
+    assert!(first.is_none());
+    assert_eq!(server.frame().unwrap().pixels.len(), 400 * 300 * 4);
+    server.apply(Request::Scroll { by: 40.0 });
+    FAIL_PIXEL_COPY.set(true);
+    let band = server.frame();
+    FAIL_PIXEL_COPY.set(false);
+    assert!(band.is_none());
+    let full = server.frame().unwrap();
+    assert_eq!((full.top, full.band, full.shift), (40.0, None, 0));
+    assert_eq!(full.pixels.len(), 400 * 300 * 4);
+}
+
+#[test]
 fn a_frame_comes_once_the_size_and_text_are_known_and_only_when_something_changed() {
     let mut s = Server::new();
     s.apply(Request::Text {
@@ -18,18 +86,29 @@ fn a_frame_comes_once_the_size_and_text_are_known_and_only_when_something_change
         base_dir: None,
     });
     assert!(s.frame().is_none(), "no size yet");
-    s.apply(Request::View {
+    let view = Request::View {
         width: 400,
         height: 300,
         scale: 1.0,
         dark: false,
-    });
+    };
+    s.apply(view.clone());
     let first = s.frame().expect("a frame");
     assert_eq!((first.width, first.height), (400, 300));
     assert_eq!(first.band, None, "the first frame is whole");
     assert_eq!(first.pixels.len(), 400 * 300 * 4);
     assert!(first.total > 300.0);
     assert!(s.frame().is_none(), "nothing changed");
+
+    s.apply(view);
+    let repeated = s.frame().expect("a repeated View requests a whole frame");
+    assert_eq!(repeated.band, None);
+    assert_eq!(repeated.pixels, first.pixels);
+    assert_eq!(
+        s.renderer.frame().unwrap().band,
+        Some((0, 0)),
+        "the renderer reused its pixels"
+    );
 
     // A scroll sends only the rows that came into view.
     s.apply(Request::Scroll { by: 40.0 });
@@ -656,6 +735,53 @@ fn a_new_text_clears_the_selection_and_the_rectangles_follow_the_page() {
     );
     assert_eq!(rects, Some(vec![]));
     assert_eq!(copy(&mut s), "");
+}
+
+#[test]
+fn the_serve_loop_clears_the_previous_document_when_the_new_frame_cannot_be_published() {
+    let (requests, incoming) = mpsc::channel();
+    let (outgoing, updates) = mpsc::channel();
+    requests
+        .send(Request::View {
+            width: 200,
+            height: 100,
+            scale: 1.0,
+            dark: false,
+        })
+        .unwrap();
+    requests
+        .send(Request::Text {
+            text: "# Document A".into(),
+            base_dir: None,
+        })
+        .unwrap();
+    let worker = std::thread::spawn(move || {
+        serve(incoming, |update| {
+            FAIL_PIXEL_COPY.set(true);
+            outgoing.send(update).is_ok()
+        })
+    });
+    let deadline = std::time::Duration::from_secs(5);
+    let first = updates.recv_timeout(deadline).unwrap();
+    requests
+        .send(Request::Text {
+            text: "# Document B".into(),
+            base_dir: None,
+        })
+        .unwrap();
+    // Keep the request pipe open and send nothing more while the editor waits.
+    let second = updates.recv_timeout(deadline);
+    drop(requests);
+    worker.join().unwrap();
+    let second = second.unwrap();
+    let (mut pixels, mut size) = (Vec::new(), (0, 0));
+    assert!(first.apply(&mut pixels, &mut size));
+    assert!(!pixels.is_empty());
+    assert_eq!(second.answers, 1);
+    assert!(!second.is_ack());
+    assert!(second.apply(&mut pixels, &mut size));
+    assert_eq!(size, (0, 0));
+    assert!(pixels.is_empty());
 }
 
 #[test]

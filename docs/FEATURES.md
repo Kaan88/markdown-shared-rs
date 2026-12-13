@@ -184,6 +184,7 @@ requests adding different features do not touch the same lines.
 - [purge-tk8-cell-meter.md](features/purge-tk8-cell-meter.md): TK-8, a thin proportional bar for a table cell (`slider::draw_progress_with`, `ProgressLook`)
 - [q1-time-cell-width.md](features/q1-time-cell-width.md): A width of the caller's for the date picker's time cell (`datepicker`)
 - [q8-field-undo-rows.md](features/q8-field-undo-rows.md): Undo and Redo rows in a field's edit menu, opt in (`TextField::edit_menu`, `FieldInput::undo_rows`)
+- [r2-picture-panics.md](features/r2-picture-panics.md): Bounds checks for decoding pictures, playing animations and drawing pixels
 - [r3-document-and-release-reach.md](features/r3-document-and-release-reach.md): What a document or a release build may reach: developer hooks, hand-over paths, settings saves, private addresses
 - [r3-private-url-behind-proxy.md](features/r3-private-url-behind-proxy.md): A local URL is refused before a proxy is chosen, on every hop (review A4)
 - [r3-review-minors-36-38-45-51-52.md](features/r3-review-minors-36-38-45-51-52.md): Review minors the owner decided: close order, REP, local links, export images, engine limits

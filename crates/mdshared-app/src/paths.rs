@@ -2,6 +2,29 @@
 
 use std::path::{Component, Path, PathBuf};
 
+/// Opens a regular file for reading, optionally with write access for timestamp updates.
+/// Checks the opened handle, so replacing a path between a lookup and the open cannot bypass
+/// the check. On Unix the open also refuses to wait for a partner at a named pipe.
+#[cfg(any(not(unix), feature = "full"))]
+pub fn open_regular(
+    path: &Path,
+    write: bool,
+) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    let mut options = std::fs::File::options();
+    options.read(true).write(write);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok((file, metadata))
+}
+
 /// File names differ only in case on the same file: NTFS on Windows, and APFS as macOS formats
 /// it by default (a case-sensitive volume is rare, and then two names that differ only in case
 /// are taken for one file).

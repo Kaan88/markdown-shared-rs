@@ -39,7 +39,7 @@ const MAX_PREPARED_PIXELS: u64 = 1_000_000;
 /// header and check it against `limits` *before* decoding, the way the built-in decoders do:
 /// a picture over the limits is refused afterwards as [`Error::TooLarge`], but by then the
 /// slot has already allocated it. What it returns is also checked for a length that matches
-/// its size, and a panic inside it is [`Error::Damaged`], as a damaged file is.
+/// its size. A build that unwinds also reports a panic inside the slot as [`Error::Damaged`].
 ///
 /// A closure `Fn(&[u8], Limits) -> Option<Image>` is a decoder, so a small one needs no
 /// struct.
@@ -128,7 +128,8 @@ impl Picture {
     /// returns: a slot picture over them is [`Error::TooLarge`]. A damaged PNG stays
     /// [`Error::Damaged`]; the slot is not asked to reinterpret it. A slot that panics, or
     /// returns pixels whose length is not `width * height * 4` (or a zero side), is
-    /// [`Error::Damaged`] too: a decoder is not allowed to take the application down.
+    /// [`Error::Damaged`] in a build that unwinds. The application owns the slot's decoder and
+    /// its handling of untrusted bytes.
     pub fn load(
         bytes: &[u8],
         limits: Limits,
