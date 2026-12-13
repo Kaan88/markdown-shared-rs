@@ -1,3 +1,4 @@
+mod frame_recovery;
 mod picture_batches;
 
 use super::scroll_sync::{line_of_row, row_of_line};
@@ -85,18 +86,29 @@ fn a_frame_comes_once_the_size_and_text_are_known_and_only_when_something_change
         base_dir: None,
     });
     assert!(s.frame().is_none(), "no size yet");
-    s.apply(Request::View {
+    let view = Request::View {
         width: 400,
         height: 300,
         scale: 1.0,
         dark: false,
-    });
+    };
+    s.apply(view.clone());
     let first = s.frame().expect("a frame");
     assert_eq!((first.width, first.height), (400, 300));
     assert_eq!(first.band, None, "the first frame is whole");
     assert_eq!(first.pixels.len(), 400 * 300 * 4);
     assert!(first.total > 300.0);
     assert!(s.frame().is_none(), "nothing changed");
+
+    s.apply(view);
+    let repeated = s.frame().expect("a repeated View requests a whole frame");
+    assert_eq!(repeated.band, None);
+    assert_eq!(repeated.pixels, first.pixels);
+    assert_eq!(
+        s.renderer.frame().unwrap().band,
+        Some((0, 0)),
+        "the renderer reused its pixels"
+    );
 
     // A scroll sends only the rows that came into view.
     s.apply(Request::Scroll { by: 40.0 });

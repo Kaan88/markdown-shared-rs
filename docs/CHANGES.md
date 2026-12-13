@@ -125,6 +125,8 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `mdshared-md-preview` answers a repeated `Request::View` with the whole cached frame when the viewport is unchanged. An editor whose display buffer could not accept a frame can recover with its existing retry. [behaviour change: repeating the pane request asks for all pixels] [Picture decoding and drawing limits](features/r2-picture-panics.md)
+
 - `mdshared-md-preview` reserves receiver pixel buffers and clears the displayed preview if a new frame cannot be published. `mdshared-md-render` keeps the decoded still if borrowed animation bytes cannot be copied. `mdshared-text` checks sparse CBDT lookups and retains byte-aligned colour strikes. `mdshared-ui` reuses source rows and counts exact rounding work when choosing the filter order. [behaviour change: allocation failures and incompatible sparse strikes use the empty preview, still frame or glyph fallback] [Picture decoding and drawing limits](features/r2-picture-panics.md)
 
 - `mdshared-ui`, `mdshared-text`, `mdshared-md-render` and `mdshared-md-preview` reduce repeated picture sampling, check the selected colour glyph strike, reuse encoded animation buffers, and stream pixels over the preview pipe. [behaviour change: a failed preview pixel copy is retried as a whole frame, and a failed scroll band allocation repaints the retained viewport] [Picture decoding and drawing limits](features/r2-picture-panics.md)

@@ -25,7 +25,8 @@ pub enum Request {
         text: String,
         base_dir: Option<PathBuf>,
     },
-    /// The pane: its size in device pixels, the device scale and the theme.
+    /// The pane: its size in device pixels, the device scale and the theme. Repeat the
+    /// request to get a whole frame when the previous update could not be applied.
     View {
         width: u32,
         height: u32,
@@ -250,7 +251,7 @@ impl Update {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ReceiveBuffer {
+pub(crate) enum ReceiveBuffer {
     Message,
     Frame,
     Picture,
@@ -274,6 +275,14 @@ fn reserve<T>(buffer: &mut Vec<T>, count: usize, _kind: ReceiveBuffer) -> io::Re
 #[cfg(test)]
 thread_local! {
     static FAIL_RESERVE: std::cell::Cell<Option<ReceiveBuffer>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn without_reservation<T>(kind: ReceiveBuffer, operation: impl FnOnce() -> T) -> T {
+    FAIL_RESERVE.set(Some(kind));
+    let result = operation();
+    FAIL_RESERVE.set(None);
+    result
 }
 
 fn copy_received(bytes: &[u8], kind: ReceiveBuffer) -> io::Result<Vec<u8>> {
@@ -1028,13 +1037,6 @@ mod tests {
         let mut packet = Vec::new();
         write_update(&mut packet, &update).unwrap();
         packet
-    }
-
-    fn without_reservation<T>(kind: ReceiveBuffer, operation: impl FnOnce() -> T) -> T {
-        FAIL_RESERVE.set(Some(kind));
-        let result = operation();
-        FAIL_RESERVE.set(None);
-        result
     }
 
     #[test]

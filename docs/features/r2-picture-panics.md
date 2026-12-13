@@ -29,6 +29,9 @@ On a failed frame copy the server sends an empty whole frame so an idle editor c
 the previous page. The next request can get a fresh whole frame. The receiver reserves
 the message and pixel buffers fallibly, checks picture dimensions before copying RGBA,
 and preserves its existing framebuffer if replacement storage cannot be reserved.
+Repeating `Request::View` requests a whole frame. When geometry and content are
+unchanged, the renderer reuses the cached viewport without relayout or repaint.
+mdedit already repeats this request after a failed display update.
 The Markdown renderer
 allocates a scroll band before shifting the retained rows. If that allocation fails,
 it repaints the retained viewport and publishes the whole frame at the new position.
@@ -151,6 +154,27 @@ mutations and passed in the unmodified release workspace suite.
 | `a_file_that_grows_after_the_handle_check_is_read_at_most` | Read without the extra-byte cap |
 | `excess_bytes_read_after_the_handle_check_are_refused` | Omit the final size check |
 | `a_thumbnail_source_replaced_with_a_fifo_is_refused_without_waiting` (Unix) | A blocking open misses the receive deadline. An open without the regular-file check returns the wrong result |
+
+## Fifth review
+
+The Windows release workspace passed 5,918 tests with 155 ignored. The combined
+UI features, host-only and preview-server suites passed 667, 396 and 54 tests.
+Formatting, six Windows Clippy checks and the repository documentation checks
+passed. The four picture crates passed the Linux release cross-check from
+Windows with a `pkg-config` stub. Linux and macOS runtimes and application
+windows were outside this run.
+
+The server integration test sends document A, then batches document B with a
+larger pane request. It decodes the replies from the wire and fails the display
+reservation for B's first frame only. The failed update preserves A. Repeating
+the same pane request sends all of B's pixels and the client applies them.
+Both retry regressions passed in the Windows release profile and failed in the
+same profile when the previous whole-frame decision was restored.
+
+| Windows release regression | Single mutation |
+|---|---|
+| `a_failed_display_reservation_recovers_the_new_document_on_the_repeated_view` | Request a whole frame only when the pane geometry changes, so the retry receives an acknowledgement |
+| `a_frame_comes_once_the_size_and_text_are_known_and_only_when_something_changed` | Request a whole frame only when the pane geometry changes, so the unchanged renderer never republishes the cached frame |
 
 ## Fourth review
 

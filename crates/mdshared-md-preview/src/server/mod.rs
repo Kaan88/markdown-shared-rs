@@ -177,13 +177,15 @@ impl Server {
                     base_dir: self.options.base_dir.clone(),
                 };
                 let new_size = Some((width.max(1), height.max(1)));
+                // The editor repeats its View when it could not apply an update.
+                // Resend the whole viewport even when its geometry is unchanged.
+                self.whole = true;
                 if new_size != self.size || !same(&options, &self.options) {
                     self.size = new_size;
                     self.options = options;
                     if let Some(doc) = &self.doc {
                         self.renderer.layout(doc, &self.options);
                     }
-                    self.whole = true;
                     self.selection_dirty = true;
                     if let Some((line, column)) = self.follow {
                         self.go_to(line, column);
