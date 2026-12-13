@@ -126,6 +126,8 @@ pub(crate) fn read_bounded_with(
     if len > max_bytes as u64 {
         return Err(too_large());
     }
+    #[cfg(test)]
+    note_content_read(path);
     let mut bytes = Vec::with_capacity(len as usize);
     file.take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut bytes)?;
@@ -133,6 +135,23 @@ pub(crate) fn read_bounded_with(
         return Err(too_large());
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+type ContentReadHook = Box<dyn Fn(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CONTENT_READ: std::cell::RefCell<Option<ContentReadHook>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn note_content_read(path: &Path) {
+    CONTENT_READ.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook(path);
+        }
+    });
 }
 
 /// Opens outside text through a regular-file descriptor. On Unix a FIFO that appears

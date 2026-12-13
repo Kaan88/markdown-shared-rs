@@ -204,45 +204,40 @@ pub(super) fn undo_links(text: &str, base: &Path) -> Vec<Link> {
 fn local_links(text: &str, base: &Path, absolute: bool) -> Vec<Link> {
     let mut out = Vec::new();
     wikilink::scan(text, |f| {
-        if !matches!(f.syntax, LinkSyntax::Inline | LinkSyntax::Definition) {
-            return true;
-        }
-        let start = f.offset;
-        let Some(end) = start.checked_add(f.target.len()) else {
-            return true;
-        };
-        if text.get(start..end) != Some(f.target) {
-            return true;
-        }
-        let written = f.target;
-        let path_len = written.find(['#', '?']).unwrap_or(written.len());
-        let Some(path_w) = written.get(..path_len) else {
-            return true;
-        };
-        let target = wikilink::relative_destination(path_w)
-            .and_then(|(decoded, _)| resolve(base, &decoded))
-            .or_else(|| {
-                if !absolute {
-                    return None;
-                }
-                let path = PathBuf::from(wikilink::percent_decode(path_w));
-                path.is_absolute().then_some(path)
-            });
-        if let Some(target) = target {
-            let angle = start
-                .checked_sub(1)
-                .and_then(|b| text.as_bytes().get(b))
-                .is_some_and(|&c| c == b'<');
-            out.push(Link {
-                start,
-                end: start + path_len,
-                angle,
-                target,
-            });
+        if let Some(link) = local_link(text, base, absolute, f) {
+            out.push(link);
         }
         true
     });
     out
+}
+
+fn local_link(text: &str, base: &Path, absolute: bool, found: wikilink::Found<'_>) -> Option<Link> {
+    if !matches!(found.syntax, LinkSyntax::Inline | LinkSyntax::Definition) {
+        return None;
+    }
+    let start = found.offset;
+    let written = found.target;
+    if text.get(start..start.checked_add(written.len())?) != Some(written) {
+        return None;
+    }
+    let path_len = written.find(['#', '?']).unwrap_or(written.len());
+    let path = written.get(..path_len)?;
+    let target = wikilink::relative_destination(path)
+        .and_then(|(decoded, _)| resolve(base, &decoded))
+        .or_else(|| {
+            if !absolute {
+                return None;
+            }
+            let path = PathBuf::from(wikilink::percent_decode(path));
+            path.is_absolute().then_some(path)
+        })?;
+    Some(Link {
+        start,
+        end: start + path_len,
+        angle: start > 0 && text.as_bytes()[start - 1] == b'<',
+        target,
+    })
 }
 
 fn exists(path: &Path) -> bool {
@@ -417,20 +412,30 @@ pub(super) fn derive_legacy_return(
     text: &str,
     before: &Path,
     after: &Path,
+    work_left: &mut usize,
+    result_limit: usize,
     place: &dyn Fn(&Path) -> (PathBuf, bool),
 ) -> Option<String> {
-    let mut found = undo_links(text, before);
-    found.sort_by_key(|link| link.start);
-    let mut end = text.len();
-    let mut restored = text.to_string();
-    for link in found.iter().rev() {
-        if link.end > end {
-            return None;
+    fn charge(left: &mut usize, bytes: usize) -> Option<()> {
+        *left = left.checked_sub(bytes)?;
+        Some(())
+    }
+    let base_bytes = before.as_os_str().len() + after.as_os_str().len();
+    let mut replacements = Vec::new();
+    let mut size = text.len();
+    let mut add = |found: wikilink::Found<'_>| -> Option<()> {
+        if !matches!(found.syntax, LinkSyntax::Inline | LinkSyntax::Definition) {
+            return Some(());
         }
-        end = link.start;
+        // Charge the decoded destination and path buffers before resolving it. Long path segments
+        // and large numbers of tiny links both consume the same budget across the review.
+        charge(work_left, 4 * (found.target.len() + base_bytes) + 128)?;
+        let Some(link) = local_link(text, before, true, found) else {
+            return Some(());
+        };
         let (target, mapped) = place(&link.target);
         if !mapped && !link.target.is_file() {
-            continue;
+            return Some(());
         }
         let written = text.get(link.start..link.end)?;
         let resolved = if let Some((relative, _)) = wikilink::relative_destination(written) {
@@ -439,14 +444,40 @@ pub(super) fn derive_legacy_return(
             PathBuf::from(wikilink::percent_decode(written))
         };
         if crate::paths::comparable(&resolved) == crate::paths::comparable(&target) {
-            continue;
+            return Some(());
         }
+        // A relative spelling uses at most two dots and a slash per base component, followed
+        // by the target's tail. Reserve the component buffers and worst-case percent escaping.
+        let path_bytes = 3 * after.as_os_str().len() + target.as_os_str().len();
+        charge(work_left, 24 * path_bytes)?;
         let destination = relative_path(after, &target, true)?;
-        restored.replace_range(
-            link.start..link.end,
-            &spelled(&destination, written, link.angle),
-        );
+        let replacement = spelled(&destination, written, link.angle);
+        size = size
+            .checked_sub(written.len())?
+            .checked_add(replacement.len())?;
+        if size > result_limit || size as u64 > RECOVERY_TEXT_MAX {
+            return None;
+        }
+        replacements.push((link.start, link.end, replacement));
+        Some(())
+    };
+    let mut complete = true;
+    wikilink::scan(text, |found| {
+        complete = add(found).is_some();
+        complete
+    });
+    if !complete || size > result_limit || size as u64 > RECOVERY_TEXT_MAX {
+        return None;
     }
+    replacements.sort_unstable_by_key(|(start, ..)| *start);
+    let mut restored = String::with_capacity(size);
+    let mut end = 0;
+    for (start, next_end, replacement) in replacements {
+        restored.push_str(text.get(end..start)?);
+        restored.push_str(&replacement);
+        end = next_end;
+    }
+    restored.push_str(text.get(end..)?);
     Some(restored)
 }
 

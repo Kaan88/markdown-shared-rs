@@ -2154,22 +2154,30 @@ fn an_unsigned_released_v1_move_can_be_reviewed_and_resumed_after_signing() {
     let unsigned = text(&path);
     let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
     assert_eq!(runs::standing(&record), runs::Standing::Unsigned);
+    assert_eq!(record.instruction, "the notes of Work into their folder");
+    let moved = record.moved.as_ref().unwrap();
+    assert_eq!(moved.files[0].sections, ["Tokyo"]);
+    assert_eq!(moved.files[1].sections, ["Food"]);
+    assert_eq!(moved.changes[0].edit.sections, ["Tokyo"]);
+    assert_eq!(moved.changes[1].edit.sections, ["Food"]);
     let mut disk = flaky();
     let direct = undo(&path, &record, &w.library, &mut gate(), &mut disk);
     assert!(direct.start_error.is_some());
     assert_eq!(disk.renames, 0);
     let reads = Rc::new(RefCell::new(Vec::new()));
     let observed = Rc::clone(&reads);
-    MOVE_PROOF_READ.with(|slot| {
+    crate::files::CONTENT_READ.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move |path| {
-            observed.borrow_mut().push(path.to_path_buf())
+            if has_extension(path, &["md"]) {
+                observed.borrow_mut().push(path.to_path_buf());
+            }
         }))
     });
     let plan = prepare(&record, &w.library);
     let after_prepare = reads.borrow().len();
     let (review, approval) =
         review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
-    MOVE_PROOF_READ.with(|slot| *slot.borrow_mut() = None);
+    crate::files::CONTENT_READ.with(|slot| *slot.borrow_mut() = None);
     assert!(!plan.acts());
     assert_eq!(after_prepare, 0);
     let expected = BTreeSet::from([
@@ -2183,6 +2191,15 @@ fn an_unsigned_released_v1_move_can_be_reviewed_and_resumed_after_signing() {
         expected
     );
     let approval = approval.unwrap();
+    assert_eq!(
+        approval.edits(),
+        &[LegacyMoveEdit {
+            current_path: w.file.clone(),
+            return_path: w.file.clone(),
+            before: text(&w.file),
+            after: w.original.clone(),
+        }],
+    );
     assert_eq!(review.files.len(), 2);
     assert!(review.conflicts.is_empty());
     assert!(!prepare(&record, &w.library).acts());
@@ -2247,8 +2264,7 @@ fn released_v1_group(tag: &str) -> (World, PathBuf) {
     let library = dir.join("library");
     let work = library.join("NewHome");
     let file = library.join("Work.md");
-    let original =
-        "# Work\n\nhome: NewHome\n\n- [A](Work/Tokyo/a.md)\n- [B](Work/b.md)\n".to_string();
+    let original = "# Work\n\nhome: NewHome\n\n## Tokyo\n\n- [A](Work/Tokyo/a.md)\n\n## Food\n\n- [B](Work/b.md)\n".to_string();
     put(
         &file,
         &original
@@ -2261,40 +2277,35 @@ fn released_v1_group(tag: &str) -> (World, PathBuf) {
         &library.join("Work/Tokyo/keep.txt"),
         "The original folder is still there.\n",
     );
-    let a = crate::update::sha256_hex(b"# A\n");
-    let b = crate::update::sha256_hex(b"# B\n");
     let path = library
         .join(runs::RUNS_DIR)
-        .join("2026-12-01T00-00-00Z-move.json");
-    // The standalone v1 record_json layout from toolkit 7613c966. The disk and
-    // journal are already in the released writer's completed state.
+        .join("2027-01-15T08-00-00Z-move.json");
+    // Captured from plan_group and write_at in the released toolkit at 7613c966.
     put(
         &path,
-        &format!(
-            r#"{{
+        r#"{
   "version": 1,
   "kind": "move",
-  "started": "2026-12-01T00:00:00Z",
+  "started": "2027-01-15T08:00:00Z",
   "state": "done",
-  "instruction": "the notes of Work",
-  "group": {{"name": "Work", "file": "Work.md", "home": "NewHome"}},
-  "folders": [],
-  "move": {{
+  "instruction": "the notes of Work into their folder",
+  "group": {"name": "Work", "file": "Work.md", "home": "NewHome"},
+  "folders": ["NewHome", "NewHome/Tokyo", "NewHome/Food"],
+  "move": {
     "start": "group",
     "library_from": null,
     "files": [
-      {{"kind": "note", "from": "Work/Tokyo/a.md", "to": "NewHome/Tokyo/a.md", "done": true, "len": 4, "sha256": "{a}", "outside": false, "sections": []}},
-      {{"kind": "note", "from": "Work/b.md", "to": "NewHome/Food/b.md", "done": true, "len": 4, "sha256": "{b}", "outside": false, "sections": []}}
+      {"kind": "note", "from": "Work/Tokyo/a.md", "to": "NewHome/Tokyo/a.md", "done": true, "len": 4, "sha256": "aa1237b773c38dbddef583c4868aaea7a44c5237ea7923aecca5513764b42d80", "outside": false, "sections": ["Tokyo"]},
+      {"kind": "note", "from": "Work/b.md", "to": "NewHome/Food/b.md", "done": true, "len": 4, "sha256": "a81d3fbddd441e2d690b9c03c18251323a295c8eb8ebbfb81ca45b63bf8d5a06", "outside": false, "sections": ["Food"]}
     ],
     "changes": [
-      {{"file": "Work.md", "kind": "note", "sections": [], "before": "- [A](Work/Tokyo/a.md)", "after": "- [A](NewHome/Tokyo/a.md)", "row": 0}},
-      {{"file": "Work.md", "kind": "note", "sections": [], "before": "- [B](Work/b.md)", "after": "- [B](NewHome/Food/b.md)", "row": 1}}
+      {"file": "Work.md", "kind": "note", "sections": ["Tokyo"], "before": "- [A](Work/Tokyo/a.md)", "after": "- [A](NewHome/Tokyo/a.md)", "row": 0},
+      {"file": "Work.md", "kind": "note", "sections": ["Food"], "before": "- [B](Work/b.md)", "after": "- [B](NewHome/Food/b.md)", "row": 1}
     ],
     "emptied": []
-  }}
-}}
-"#
-        ),
+  }
+}
+"#,
     );
     (
         World {
@@ -2306,6 +2317,224 @@ fn released_v1_group(tag: &str) -> (World, PathBuf) {
         },
         path,
     )
+}
+
+#[test]
+fn unsigned_legacy_undo_returns_a_loose_root_note_and_counts_its_entry() {
+    let (w, path) = released_v1_group("unsigned-loose-note");
+    let mut record = runs::load(&path, &w.library).unwrap();
+    let moved = record.moved.as_mut().unwrap();
+    moved.files[0].from = w.library.join("a.md");
+    moved.changes[0].edit.before = "- [A](a.md)".into();
+    put(&path, &record.to_json(&w.library));
+    let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    let (_, approval) = review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
+    let back = undo_legacy_with_approval(
+        &path,
+        &record,
+        &approval.unwrap(),
+        &w.library,
+        &mut gate(),
+        &mut flaky(),
+        GateLocking::Toolkit,
+    );
+    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert_eq!(text(&w.library.join("a.md")), "# A\n");
+    assert_eq!(text(&w.file), w.original.replace("Work/Tokyo/a.md", "a.md"));
+}
+
+#[test]
+fn unsigned_legacy_undo_preserves_the_bytes_of_a_note_moved_without_link_carry() {
+    let (w, path) = released_v1_group("unsigned-no-link-carry");
+    let note = w.work.join("Tokyo/a.md");
+    let body = "A [reference](../reference.md) the released writer left as is.\n";
+    put(&note, body);
+    put(&w.work.join("reference.md"), "Reference\n");
+    let mut record = runs::load(&path, &w.library).unwrap();
+    record.moved.as_mut().unwrap().files[0].sha256 = runs::digest_of(&note).unwrap();
+    put(&path, &record.to_json(&w.library));
+    let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    let (_, approval) = review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
+    let approval = approval.unwrap();
+    assert_eq!(approval.edits().len(), 1);
+    assert_eq!(approval.edits()[0].current_path, w.file);
+    let back = undo_legacy_with_approval(
+        &path,
+        &record,
+        &approval,
+        &w.library,
+        &mut gate(),
+        &mut flaky(),
+        GateLocking::Toolkit,
+    );
+    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert_eq!(text(&w.library.join("Work/Tokyo/a.md")), body);
+}
+
+#[test]
+fn signed_resume_checks_the_exact_group_bytes_shown_in_unsigned_review() {
+    let (w, path) = released_v1_group("unsigned-group-exact-resume");
+    let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    let (_, approval) = review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = Some(Box::new(|_| false)));
+    let stopped = undo_legacy_with_approval(
+        &path,
+        &record,
+        &approval.unwrap(),
+        &w.library,
+        &mut gate(),
+        &mut flaky(),
+        GateLocking::Toolkit,
+    );
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(stopped.close_error.is_some());
+    // This line leads to the same file. Only the exact preview digest catches the different bytes.
+    let (mut pending, current) = runs::load_with_revision(&path, &w.library).unwrap();
+    pending.moved.as_mut().unwrap().changes[0].edit.before = "- [A](<Work/Tokyo/a.md>)".into();
+    pending
+        .close_if_revision(&path, &w.library, &current)
+        .unwrap();
+    let (pending, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    let snapshot = text(&path);
+    let mut disk = flaky();
+    let back = undo_with_revision(
+        &path,
+        &pending,
+        &revision,
+        &w.library,
+        &mut gate(),
+        &mut disk,
+        GateLocking::Toolkit,
+    );
+    assert!(
+        back.kept
+            .iter()
+            .any(|(file, why)| { file == &w.file && why.contains("bytes approved") }),
+        "{back:?}"
+    );
+    assert_eq!(disk.renames, 0);
+    assert_eq!(text(&path), snapshot);
+    assert!(w.work.join("Tokyo/a.md").is_file());
+}
+
+#[test]
+fn unsigned_link_review_stops_before_resolving_links_or_growing_past_the_budget() {
+    use std::cell::Cell;
+    let dir = scratch("unsigned-link-budget");
+    let before = dir.join("before");
+    let after = dir.join("after");
+    let visits = Cell::new(0);
+    let place = |_: &Path| {
+        visits.set(visits.get() + 1);
+        (after.join("a-much-longer-name.md"), true)
+    };
+    let original = "[A](x.md) [B](y.md)\n";
+    assert!(links::derive_legacy_return(original, &before, &after, &mut 1, 4096, &place).is_none());
+    assert_eq!(visits.get(), 0);
+    let expected = "[A](a-much-longer-name.md) [B](a-much-longer-name.md)\n";
+    assert!(
+        links::derive_legacy_return(
+            original,
+            &before,
+            &after,
+            &mut 1_000_000,
+            expected.len() - 1,
+            &place,
+        )
+        .is_none()
+    );
+    assert_eq!(
+        links::derive_legacy_return(
+            original,
+            &before,
+            &after,
+            &mut 1_000_000,
+            expected.len(),
+            &place,
+        )
+        .as_deref(),
+        Some(expected)
+    );
+}
+
+fn add_unsigned_note(moved: &mut Moved, from: PathBuf, to: PathBuf) {
+    let body = "# Extra note\n";
+    put(&to, body);
+    moved.files.push(MovedFile {
+        kind: FileKind::Note,
+        from,
+        to,
+        done: true,
+        len: body.len() as u64,
+        sha256: crate::update::sha256_hex(body.as_bytes()),
+        outside: false,
+        sections: Vec::new(),
+        links: false,
+        with: None,
+    });
+}
+
+#[test]
+fn unsigned_review_refuses_a_return_filename_needed_as_a_directory() {
+    let (w, path) = released_v1_group("unsigned-file-directory-collision");
+    let mut record = runs::load(&path, &w.library).unwrap();
+    let moved = record.moved.as_mut().unwrap();
+    let name = w.library.join("Work/Clash.md");
+    add_unsigned_note(moved, name.clone(), w.work.join("Clash.md"));
+    add_unsigned_note(moved, name.join("rescue.md"), w.work.join("rescue.md"));
+    put(&path, &record.to_json(&w.library));
+    let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    let (review, approval) =
+        review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
+    assert!(approval.is_none());
+    assert_eq!(review.conflicts[0].0, name);
+    assert!(review.conflicts[0].1.contains("required as a directory"));
+    assert_eq!(review.files.len(), 4);
+    assert!(w.work.join("Clash.md").exists());
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn unsigned_approval_cannot_swap_two_resolved_return_names() {
+    let (w, path) = released_v1_group("unsigned-pair-order");
+    let x = w.library.join("X");
+    let y = w.library.join("Y");
+    let a = w.library.join("AliasA");
+    let b = w.library.join("AliasB");
+    for dir in [&x, &y, &a, &b] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    redirect_test_directory(&a, &w.dir.join("saved-a"), &x);
+    redirect_test_directory(&b, &w.dir.join("saved-b"), &y);
+    let mut record = runs::load(&path, &w.library).unwrap();
+    let moved = record.moved.as_mut().unwrap();
+    let one = w.work.join("first/same.md");
+    let two = w.work.join("second/same.md");
+    add_unsigned_note(moved, a.join("same.md"), one.clone());
+    add_unsigned_note(moved, b.join("same.md"), two.clone());
+    let unsigned = record.to_json(&w.library);
+    put(&path, &unsigned);
+    let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    let (review, approval) =
+        review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
+    assert_eq!(review.files[2].from, x.join("same.md"));
+    assert_eq!(review.files[3].from, y.join("same.md"));
+    redirect_test_directory(&a, &w.dir.join("previous-a"), &y);
+    redirect_test_directory(&b, &w.dir.join("previous-b"), &x);
+    let mut disk = flaky();
+    let refused = undo_legacy_with_approval(
+        &path,
+        &record,
+        &approval.unwrap(),
+        &w.library,
+        &mut gate(),
+        &mut disk,
+        GateLocking::Toolkit,
+    );
+    assert!(refused.start_error.is_some(), "{refused:?}");
+    assert_eq!(disk.renames, 0);
+    assert_eq!(text(&path), unsigned);
+    assert!(one.exists() && two.exists());
 }
 
 #[test]
@@ -2413,6 +2642,32 @@ fn unsigned_review_checks_the_journal_location_before_reading_mapped_files() {
     let review = review_legacy_move_with_approval(&record, &revision, &w.library);
     MOVE_PROOF_READ.with(|slot| *slot.borrow_mut() = None);
     assert!(matches!(review, Err(why) if why.contains("run folder")));
+}
+
+#[test]
+fn unsigned_group_review_checks_the_declared_reach_before_reading_note_contents() {
+    let (w, path) = released_v1_group("unsigned-review-note-reach");
+    let outside = w.dir.join("unrelated/a.md");
+    put(&outside, "# A\n");
+    let mut record = runs::load(&path, &w.library).unwrap();
+    record.moved.as_mut().unwrap().files[0].to = outside.clone();
+    put(&path, &record.to_json(&w.library));
+    let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    let watched = outside.clone();
+    crate::files::CONTENT_READ.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |file| {
+            assert_ne!(
+                file, watched,
+                "untrusted mapped note was read outside the group's reach"
+            );
+        }))
+    });
+    let (review, approval) =
+        review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
+    crate::files::CONTENT_READ.with(|slot| *slot.borrow_mut() = None);
+    assert!(approval.is_none());
+    assert_eq!(review.conflicts[0].0, outside);
+    assert!(review.conflicts[0].1.contains("outside the library"));
 }
 
 #[cfg(any(unix, windows))]
@@ -2560,6 +2815,50 @@ fn an_unchanged_unsigned_v1_library_move_returns_to_its_reviewed_root() {
     assert_eq!(back.state(), Some(State::Undone), "{back:?}");
     assert_eq!(text(&old.join("Work/a.md")), "# A\n");
     assert_eq!(text(&old.join("Work.md")), group_before);
+}
+
+#[test]
+fn unsigned_library_review_keeps_a_stationary_group_even_when_its_edit_matches() {
+    let (_, old, new) = old_library("unsigned-stationary-group");
+    let group = old.join("Work.md");
+    put(
+        &group,
+        &text(&group).replace(
+            &format!("<{}>", slashes(&old.join("Work/Tokyo/t.md"))),
+            "Work/Tokyo/t.md",
+        ),
+    );
+    let mut request = plan_library(&old, &new).request();
+    request.rows.retain(|row| row.kind != FileKind::Record);
+    let moved = do_write(&request, &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    let path = moved.record_path.unwrap();
+    let mut record = moved.record.unwrap();
+    record.version = runs::RECORD_VERSION;
+    record.originals.clear();
+    let stationary = new.join("Stationary.md");
+    put(&stationary, "# Stationary\n\nhome: Stationary\n");
+    record.moved.as_mut().unwrap().changes.push(Change {
+        file: stationary.clone(),
+        edit: Edit {
+            kind: ChangeKind::Home,
+            sections: Vec::new(),
+            before: format!("home: {}", slashes(&old.join("Stationary"))),
+            after: "home: Stationary".into(),
+        },
+        row: None,
+    });
+    let unsigned = record.to_json(&new);
+    put(&path, &unsigned);
+    let (record, revision) = runs::load_with_revision(&path, &new).unwrap();
+    let (review, approval) =
+        review_legacy_move_with_return_root(&record, &revision, &new, &old).unwrap();
+    assert!(approval.is_none());
+    assert_eq!(review.conflicts[0].0, stationary);
+    assert!(review.conflicts[0].1.contains("a group that did not move"));
+    assert_eq!(text(&path), unsigned);
+    assert_eq!(text(&stationary), "# Stationary\n\nhome: Stationary\n");
+    assert!(!group.exists());
 }
 
 #[test]
@@ -3083,6 +3382,29 @@ fn a_missing_case_variant_with_no_governing_directory_is_ambiguous() {
             .iter()
             .any(|(path, why)| path == &w.work.join("Tokyo/a.md")
                 && why.contains("own directory's case behavior")),
+        "{back:?}"
+    );
+    assert_eq!(disk.renames, 0);
+    assert_eq!(text(&path), snapshot);
+}
+
+#[test]
+fn a_missing_unicode_variant_of_an_import_blocks_a_returning_referrer() {
+    let (w, original) = world_with_imported_target("missing-unicode-import", "caf\u{e9}.md");
+    let note = w.library.join("Work/Tokyo/a.md");
+    put(&note, "[B](../../../Imported/cafe%CC%81.md)\n");
+    let moved = do_write(&move_with_imports(&w), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    assert!(!original.exists());
+    let path = moved.record_path.unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    let snapshot = text(&path);
+    let mut disk = flaky();
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut disk);
+    assert!(
+        back.kept.iter().any(|(file, why)| {
+            file == &w.work.join("Tokyo/a.md") && why.contains("ambiguous Unicode spelling")
+        }),
         "{back:?}"
     );
     assert_eq!(disk.renames, 0);

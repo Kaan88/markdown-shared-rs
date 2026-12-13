@@ -125,6 +125,11 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `<merge>` **mdshared-app** binds unsigned v1 Undo to the ordered file pairs and exact rewrites
+  shown in review. Display `LegacyMoveApproval::edits` with the resolved paths before confirming.
+  Loose root-level notes and byte-preserving moves remain eligible. Whole-library Undo that would
+  rewrite a stationary group leaves the files for manual recovery. [Library and run writes](features/release-library-run-writes.md).
+
 - `<merge>` **mdshared-app** derives unsigned v1 link edits from the reviewed move mapping.
   Unsigned library moves require a user-chosen return folder, and signed recovery pins the
   resolved locations across restarts. Ordinary Undo preparation leaves unsigned file review

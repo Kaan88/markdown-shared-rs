@@ -124,18 +124,28 @@ Version 3 journals from unpublished pins of this branch are unsupported.
 Released mdedit 1.7.0 used toolkit `e7342ff`. Released mdedit 1.7.1 and mdview 1.3.0 used
 `7613c96`. Both toolkit revisions wrote plain, unsigned v1 move journals. The journal must still
 be in the library's run folder. Ordinary `prepare` reports the need for a separate review without
-reading the proposed files. Treat recovery as a new move and show the resolved current and
-return paths. For a whole-library move, ask the user to choose the return folder and pass it to
+reading the proposed files. Treat recovery as a new move. Show the resolved current and return
+paths and the exact before-and-after file contents from `LegacyMoveApproval::edits`. Use the
+same token after the user confirms both. For a whole-library move, ask the user to choose the
+return folder and pass it to
 `review_legacy_move_with_return_root`. For an unsigned group move, the existing approval review
 uses the current library as the return root. The root variant also accepts the group's declared
 folder when independently chosen by the user.
 
-Unsigned review reads each distinct file once within a bounded budget and derives link
-destinations from the approved mapping. The historical text is a consistency check. A duplicate
-path or identity, a recorded edit that disagrees with the derived edit, a carried attachment or
-run history, or an unavailable signing key keeps the files. The signed checkpoint persists the
-resolved locations. A restart refuses to use a path that resolves elsewhere. An invalid
-signature remains a refusal.
+Unsigned review reads each distinct file once within its evidence budget. It takes the group's
+declared folder from the listing snapshot and checks the note paths before reading their contents.
+It derives claimed link edits from the approved mapping.
+The historical text is a consistency check. Loose notes at the library root can return when their
+contents distinguish them from group listings. Notes moved without link carry return byte for byte.
+The approval binds each source identity and digest to its resolved return path in order, as well
+as the exact edits. The signed checkpoint persists the locations and rewrite digests for restart.
+
+Automatic recovery keeps all files and reports full paths for manual recovery when a whole-library
+move would also rewrite a stationary group, when a filename is required as a directory, or when
+the review would exceed its bounded read, link or rewrite budget. It also keeps files with ambiguous
+identities or duplicate paths, unsupported carried attachments or run history, conflicting journal
+text, occupied names, or an unavailable signing key. A redirected endpoint requires another review
+before signing. A restart after signing refuses to follow the redirected path.
 
 ## Decision: Undo returns the complete selection
 
@@ -168,7 +178,8 @@ to an import that is still at its proved original name. Undo reserves imported r
 the import paths that supply target proofs, then rechecks them under the reservations. On
 case-insensitive directories, a missing mixed-case name still triggers the import check. The
 link's immediate directory must establish how its names are compared. A missing directory or
-unknown case behavior makes the link ambiguous and blocks Undo. An existing link uses its exact
+unknown case behavior makes the link ambiguous and blocks Undo. Undo also refuses a missing name
+if it could be an alternate Unicode spelling of a kept import. An existing link uses its exact
 resolved target and file identity.
 
 **2026-12-13.** Move and Undo refuse endpoints that differ only in case, including case-only
@@ -214,12 +225,12 @@ Paths below are relative to each app's source directory.
 | mdedit `app/library.rs` and `app/library_opens.rs` | Use `put_note_coordinated`. Match `CoordinatedPutError::Put(PutError::Changed)` for the changed-group message and `Lock(error)` with `WouldBlock` for the busy message. Use `record_open_coordinated` in both worker job branches and retain the original timestamp for a busy open. |
 | mdedit `library_pane.rs` and `app/moving.rs` | Keep each path and its exact bounded scan bytes, including the BOM. Build `CheckedGroup` values for `preflight_with_groups` and `write_with_locking`. Send owned paths, bytes, reviewed record and revision to the move worker. Construct the borrowed snapshots and a worker gate there. Snapshot unsaved-buffer decisions before dispatch, refuse changed buffers in the gate, delegate publication, and refresh buffers from the report on the window thread. Use `undo_with_revision` with the token from the record the user reviewed. Display conflicts from the report and keep a pending journal available. Reload and review again if a checkpoint fails. |
 | mdedit `app/moving.rs` disk adapter | Opt `CheckedDisk` into `provides_move_proofs`. In `create_move_dir_with_receipt`, keep the check before mutation, delegate to the disk, refresh the directory and parent, and return the receipt. In `create_move_copy`, keep the copying-picture check, pass the staged-file proof callback through, and refresh the destination and parent after publication. In `remove_move_copy`, pass the descriptor check through and refresh the removed path and parent after success. Give decoded gate edits `expect.for_body(bom)` and keep the BOM for writing. |
-| mdedit `app/moving.rs` recovery | Run legacy review on a worker. Show the resolved paths and keep the token until explicit confirmation with `undo_legacy_with_approval`. For an unsigned library move, let the user choose the return folder and call `review_legacy_move_with_return_root`. Reload and re-review on mismatch. Show unproved and manual-recovery paths alongside the proved folder and file rows. |
+| mdedit `app/moving.rs` recovery | Run legacy review on a worker. Show the resolved paths and `LegacyMoveApproval::edits` before explicit confirmation with `undo_legacy_with_approval`. For an unsigned library move, let the user choose the return folder and call `review_legacy_move_with_return_root`. Reload and re-review on mismatch. Show unproved and manual-recovery paths alongside the proved folder and file rows. |
 | mdedit `app/library_write.rs` and `app/parts_write.rs`, and mdview `notes.rs` | For standalone existing-file writes that share a target with a run, use `files::replace_coordinated` and surface `WouldBlock` for retry. Keep each command's existing buffer and group revision checks. |
 | mdedit `crates/mdedit-core/src/save.rs` | Take `TargetLock::try_acquire` around `save_path` for existing files. Keep streaming the encoded rope to the staging file. Check `check_current` alongside the existing save-stamp comparison immediately before renaming over `target()`. |
 | mdview `notes.rs` | Hold `LibraryLock` across same-group edits and use `move_listing` across groups. Keep row/drop checks and both BOM flags. Reload both groups after a partial write. Replace both order calls with `write_merged_coordinated`. Switch to `put_note_coordinated`, pass its `Put(error)` to `not_added` and handle busy `Lock(error)` separately. |
 | mdview `app/library.rs` | Use `record_open_coordinated` on the worker and keep the timestamp on a busy open for retry. |
-| mdview file move and run recovery | Use `write_with_locking`, the receipt-aware `Disk` or the same three hooks on a custom adapter, and `undo_with_revision` for current journals. Run v1 review on a worker, let the user choose the return root for unsigned library moves, and show full resolved paths before `undo_legacy_with_approval`. Show kept copies, folders and staging paths in recovery. |
+| mdview file move and run recovery | Use `write_with_locking`, the receipt-aware `Disk` or the same three hooks on a custom adapter, and `undo_with_revision` for current journals. Run v1 review on a worker, let the user choose the return root for unsigned library moves, and show full resolved paths and `LegacyMoveApproval::edits` before `undo_legacy_with_approval`. Show kept copies, folders and staging paths in recovery. |
 
 These changes run during library reads, writes and run operations. They add no drawing, layout,
 or work per keystroke or scroll frame.
@@ -227,8 +238,8 @@ or work per keystroke or scroll frame.
 ## Verification
 
 On Windows with Rust 1.99.1, formatting and all five release Clippy configurations
-passed. The workspace passed 6,077 release tests with 155 ignored. The standalone
-`mdshared-app` suite passed 1,384 with 4 ignored. The combined UI feature filters passed
+passed. The workspace passed 6,086 release tests with 155 ignored. The standalone
+`mdshared-app` suite passed 1,393 with 4 ignored. The combined UI feature filters passed
 667 with 11 ignored. The host-only and preview-server suites passed 396 and 65 respectively.
 The renderer golden used Cargo's intermediate engine executable through `MDV_ENGINE`.
 The catalogue, unsafe-use and application-docs checks passed.
@@ -303,6 +314,11 @@ Round 13's eight reversion checks covered forged link-line prose, a journal-chos
 root, duplicate resolved names, resumed path redirection, preparation without file reads,
 checking the journal location before collecting proofs, ambiguous case behavior when a link's
 own directory is missing, and recovery from a standalone `7613c966`-format fixture.
+
+Round 14 replaced that fixture with the journal captured from the released `7613c966` planner
+and writer. The thirteen reversion checks cover stationary groups, exact displayed and published bytes,
+swapped aliases, file-and-directory collisions, root-level notes, byte-preserving moves, Unicode
+ambiguity, link allocation and growth, and the review's actual content reads and reach checks.
 
 Linux x86-64 and Intel macOS were type-checked on Windows, including Linux without default
 features. Native Unix behavior, actual power-loss recovery, and both applications at the

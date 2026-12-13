@@ -5,6 +5,13 @@ use super::*;
 
 const PIN: &str = "legacy-resolved-path";
 const REVIEW_BYTES: u64 = 64 * 1024 * 1024;
+const REVIEW_EDITS: usize = 16 * 1024 * 1024;
+
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct Confirmation {
+    pairs: Vec<(PathBuf, Proof, PathBuf)>,
+    pub(super) edits: Vec<LegacyMoveEdit>,
+}
 
 pub(super) fn pins_paths(record: &Record) -> bool {
     record.originals.iter().any(|entry| entry.text == PIN)
@@ -13,6 +20,18 @@ pub(super) fn pins_paths(record: &Record) -> bool {
 fn resolution(path: &Path) -> String {
     let resolved = crate::paths::comparable(path);
     crate::update::sha256_hex(resolved.as_os_str().as_encoded_bytes())
+}
+
+pub(super) fn check_rewrite(record: &Record, forward: &Path, text: &str) -> Result<(), String> {
+    if pins_paths(record)
+        && !move_progress(record, forward, "forward-edit")
+            .is_some_and(|edit| crate::update::sha256_hex(text.as_bytes()) == edit.sha256)
+    {
+        return Err(
+            "The proposed rewrite does not match the bytes approved for legacy Undo.".into(),
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn changed_path(record: &Record) -> Option<Failure> {
@@ -37,9 +56,9 @@ pub(super) fn review(
     record: &Record,
     library: &Path,
     chosen_root: Option<&Path>,
-) -> (LegacyMoveReview, Option<Record>) {
+) -> (LegacyMoveReview, Option<(Record, Confirmation)>) {
     match derive(record, library, chosen_root) {
-        Ok(ready) => (ready.review, Some(ready.record)),
+        Ok(ready) => (ready.review, Some((ready.record, ready.confirmation))),
         Err(failure) => (
             LegacyMoveReview {
                 files: record
@@ -59,6 +78,7 @@ pub(super) fn review(
 struct Derived {
     review: LegacyMoveReview,
     record: Record,
+    confirmation: Confirmation,
 }
 
 fn refuse(path: &Path, message: &str) -> Failure {
@@ -105,10 +125,9 @@ fn derive(record: &Record, library: &Path, chosen_root: Option<&Path>) -> Result
     let mut upgraded = record.clone();
     upgraded.version = runs::RECORD_VERSION_MOVE_OWNERS;
     upgraded.folders.clear();
-    let home = if old_library.is_some() {
+    if old_library.is_some() {
         upgraded.group.file.clear();
         upgraded.group.home.clear();
-        None
     } else {
         let group = &record.group.file;
         if !group.is_absolute()
@@ -123,16 +142,7 @@ fn derive(record: &Record, library: &Path, chosen_root: Option<&Path>) -> Result
             ));
         }
         upgraded.group.file = canon(group);
-        let home = runs::declared_home(group, &live).map(|home| canon(&home));
-        if root != live && (home.as_ref() != Some(&root) || !root.is_dir()) {
-            return Err(refuse(
-                &root,
-                "The chosen folder is outside the current library and its declared group folder.",
-            ));
-        }
-        upgraded.group.home = home.clone().unwrap_or_default();
-        home
-    };
+    }
 
     let mut moved = Moved {
         start: proposed.start,
@@ -164,14 +174,10 @@ fn derive(record: &Record, library: &Path, chosen_root: Option<&Path>) -> Result
         }
         let (from, to) = (canon(&file.from), canon(&file.to));
         if !from.starts_with(&root)
-            || !move_parent_inside(&to, &live, home.as_deref())
             || (file.kind == FileKind::Library
                 && (old_library.is_none()
                     || from.parent() != Some(&root)
                     || to.parent() != Some(&live)))
-            || (file.kind == FileKind::Note
-                && (from.parent() == Some(&root) && (root == live || old_library.is_some())
-                    || to.parent() == Some(&live)))
         {
             return Err(refuse(
                 &file.from,
@@ -211,6 +217,20 @@ fn derive(record: &Record, library: &Path, chosen_root: Option<&Path>) -> Result
             "The journal has no completed file mapping.",
         ));
     }
+    for file in &moved.files {
+        for path in [&file.from, &file.to] {
+            if let Some(dir) = path
+                .ancestors()
+                .skip(1)
+                .find(|dir| all_names.contains(&folded_link_name(dir)))
+            {
+                return Err(refuse(
+                    dir,
+                    "A move endpoint is also required as a directory.",
+                ));
+            }
+        }
+    }
     moved.emptied.extend(folders);
 
     let map = Mapping {
@@ -220,7 +240,7 @@ fn derive(record: &Record, library: &Path, chosen_root: Option<&Path>) -> Result
             .enumerate()
             .map(|(i, file)| (i, file.to.clone(), file.from.clone()))
             .collect(),
-        dirs: old_library.map(|old| (live.clone(), old)),
+        dirs: old_library.as_ref().map(|old| (live.clone(), old.clone())),
         exact: true,
     };
     let groups =
@@ -235,37 +255,79 @@ fn derive(record: &Record, library: &Path, chosen_root: Option<&Path>) -> Result
         }
         to_read.insert(canon(&path), true);
     }
-    for file in &moved.files {
-        to_read.entry(file.to.clone()).or_insert(false);
-    }
     let mut left = REVIEW_BYTES;
     let mut owners = BTreeSet::new();
-    let mut snapshots = BTreeMap::new();
-    for (path, group) in to_read {
+    let mut capture = |path: &Path, group| {
         let limit = if group {
             library::MAX_FILE_BYTES as u64
         } else {
             links::RECOVERY_TEXT_MAX
         };
-        let (proof, bytes) = Proof::read_bytes(&path, limit.min(left)).ok_or_else(|| {
+        let (proof, bytes) = Proof::read_bytes(path, limit.min(left)).ok_or_else(|| {
             refuse(
-                &path,
+                path,
                 "The file exceeds the review limit or its identity cannot be verified.",
             )
         })?;
         left -= bytes.len() as u64;
         if !owners.insert(proof.owner.clone()) {
             return Err(refuse(
-                &path,
+                path,
                 "Two reviewed paths have the same file identity.",
             ));
         }
         let text = String::from_utf8(bytes)
-            .map_err(|_| refuse(&path, "The note or group is not UTF-8."))?;
-        snapshots.insert(path, (proof, text, group));
+            .map_err(|_| refuse(path, "The note or group is not UTF-8."))?;
+        Ok((proof, text, group))
+    };
+
+    let mut snapshots = BTreeMap::new();
+    let home = if old_library.is_none() {
+        let group = &upgraded.group.file;
+        if to_read.remove(group) != Some(true) {
+            return Err(refuse(
+                group,
+                "The proposed group is missing from the library scan.",
+            ));
+        }
+        let snapshot = capture(group, true)?;
+        let parsed = library::parse_checked(library_body(&snapshot.1), &live)
+            .map_err(|e| refuse(group, e))?;
+        let home = parsed
+            .home
+            .filter(|home| !has_parent_dir(home))
+            .map(|home| canon(&home))
+            .filter(|home| !live.starts_with(home));
+        if root != live && (home.as_ref() != Some(&root) || !root.is_dir()) {
+            return Err(refuse(
+                &root,
+                "The chosen folder is outside the current library and its declared group folder.",
+            ));
+        }
+        upgraded.group.home = home.clone().unwrap_or_default();
+        snapshots.insert(group.clone(), snapshot);
+        home
+    } else {
+        None
+    };
+    for file in &moved.files {
+        if !move_parent_inside(&file.to, &live, home.as_deref()) {
+            return Err(refuse(
+                &file.to,
+                "The current file is outside the library and the group's declared folder.",
+            ));
+        }
+        if file.to != upgraded.group.file {
+            to_read.entry(file.to.clone()).or_insert(false);
+        }
+    }
+    for (path, group) in to_read {
+        let snapshot = capture(&path, group)?;
+        snapshots.insert(path, snapshot);
     }
 
     let mut seen = LegacyMoveReview::default();
+    let mut confirmation = Confirmation::default();
     let mut evidence = Vec::new();
     for file in &mut moved.files {
         let (proof, text, _) = &snapshots[&file.to];
@@ -275,7 +337,26 @@ fn derive(record: &Record, library: &Path, chosen_root: Option<&Path>) -> Result
                 "The file no longer matches the reviewed move digest.",
             ));
         }
+        if file.kind == FileKind::Note
+            && [file.from.parent(), file.to.parent()]
+                .into_iter()
+                .flatten()
+                .any(|dir| dir == live || old_library.as_deref() == Some(dir))
+        {
+            let plain = text.len() <= library::MAX_FILE_BYTES
+                && library::parse_checked(library_body(text), &live)
+                    .is_ok_and(|parsed| parsed.home.is_none() && parsed.entries.is_empty());
+            if !plain {
+                return Err(refuse(
+                    &file.to,
+                    "A root-level note cannot be distinguished from a group listing.",
+                ));
+            }
+        }
         seen.files.push(file_pair(file, Some(proof)));
+        confirmation
+            .pairs
+            .push((file.to.clone(), proof.clone(), file.from.clone()));
         file.sha256.clone_from(&proof.digest);
         file.len = text.len() as u64;
         evidence.push(receipt(
@@ -293,18 +374,33 @@ fn derive(record: &Record, library: &Path, chosen_root: Option<&Path>) -> Result
             .iter()
             .flat_map(|file| [file.from.clone(), file.to.clone()]),
     );
+    let claimed_note_edits: BTreeSet<_> = proposed
+        .changes
+        .iter()
+        .filter(|change| change.edit.kind == ChangeKind::Link)
+        .map(|change| change.file.as_path())
+        .collect();
+    let mut link_work = REVIEW_EDITS;
+    let mut preview_space = REVIEW_EDITS;
     for (path, (proof, text, group)) in &snapshots {
         let (back, own) = map.path(path);
         let (before, after) = (
             path.parent().unwrap_or(Path::new("")),
             back.parent().unwrap_or(Path::new("")),
         );
-        let restored = if *group {
+        let group = *group && own.is_none_or(|i| moved.files[i].kind == FileKind::Library);
+        let restored = if group {
             let Some(planned) =
                 plan_edits(text, before, after, &map, &[], own).map_err(|e| refuse(path, &e))?
             else {
                 continue;
             };
+            if old_library.is_some() && own.is_none() {
+                return Err(refuse(
+                    path,
+                    "A whole-library Undo would rewrite a group that did not move.",
+                ));
+            }
             for edit in &planned.edits {
                 let home = edit.kind == ChangeKind::Home;
                 let context = library::move_destination_context(&edit.before, home);
@@ -332,11 +428,26 @@ fn derive(record: &Record, library: &Path, chosen_root: Option<&Path>) -> Result
             let Some(i) = own else {
                 continue;
             };
-            let restored = links::derive_legacy_return(text, before, after, &|target| {
-                let (path, row) = map.path(target);
-                (path, row.is_some())
-            })
-            .ok_or_else(|| refuse(path, "A note link cannot be derived from the mapping."))?;
+            if !claimed_note_edits.contains(path.as_path()) {
+                continue;
+            }
+            let restored = links::derive_legacy_return(
+                text,
+                before,
+                after,
+                &mut link_work,
+                preview_space.saturating_sub(text.len()),
+                &|target| {
+                    let (path, row) = map.path(target);
+                    (path, row.is_some())
+                },
+            )
+            .ok_or_else(|| {
+                refuse(
+                    path,
+                    "A note link cannot be derived from the mapping within the review limit.",
+                )
+            })?;
             if restored == *text {
                 continue;
             }
@@ -352,6 +463,14 @@ fn derive(record: &Record, library: &Path, chosen_root: Option<&Path>) -> Result
             );
             restored
         };
+        preview_space = preview_space
+            .checked_sub(text.len() + restored.len())
+            .ok_or_else(|| {
+                refuse(
+                    path,
+                    "The full text of the rewrites exceeds the review limit.",
+                )
+            })?;
         let digest = crate::update::sha256_hex(restored.as_bytes());
         evidence.push(receipt(
             path,
@@ -368,24 +487,30 @@ fn derive(record: &Record, library: &Path, chosen_root: Option<&Path>) -> Result
             0,
         ));
         pinned.insert(path.clone());
+        confirmation.edits.push(LegacyMoveEdit {
+            current_path: path.clone(),
+            return_path: back,
+            before: text.clone(),
+            after: restored,
+        });
     }
 
     // Old line text is solely a consistency check. The signed edits above came from disk.
-    let signatures = |changes: &[Change]| {
+    fn signatures(changes: &[Change]) -> Vec<(&Path, &str, &str, &str)> {
         let mut keys: Vec<_> = changes
             .iter()
             .map(|change| {
                 (
-                    change.file.clone(),
+                    change.file.as_path(),
                     change.edit.kind.as_str(),
-                    change.edit.before.clone(),
-                    change.edit.after.clone(),
+                    change.edit.before.as_str(),
+                    change.edit.after.as_str(),
                 )
             })
             .collect();
         keys.sort();
         keys
-    };
+    }
     if signatures(&proposed.changes) != signatures(&moved.changes) {
         return Err(refuse(
             library,
@@ -401,6 +526,7 @@ fn derive(record: &Record, library: &Path, chosen_root: Option<&Path>) -> Result
     Ok(Derived {
         review: seen,
         record: upgraded,
+        confirmation,
     })
 }
 
