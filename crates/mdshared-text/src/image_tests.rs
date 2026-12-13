@@ -153,6 +153,22 @@ fn a_picture_over_the_limits_is_refused_with_the_size_its_header_claims() {
 }
 
 #[test]
+fn the_png_size_limit_is_checked_when_only_the_header_is_present() {
+    let mut png = Vec::new();
+    png::Encoder::new(&mut png, 8192, 8192)
+        .write_header()
+        .unwrap();
+    assert_eq!(dimensions(&png), Some((8192, 8192)));
+    assert_eq!(
+        decode_png(&png, Limits::DEFAULT),
+        Err(Error::TooLarge {
+            width: 8192,
+            height: 8192
+        })
+    );
+}
+
+#[test]
 fn damaged_and_unknown_bytes_give_an_error_and_never_a_panic() {
     assert_eq!(
         decode(b"", Limits::DEFAULT),
@@ -189,12 +205,56 @@ fn damaged_and_unknown_bytes_give_an_error_and_never_a_panic() {
             }
         }
         // Either a picture within the limits or an error: never a panic.
-        if let Ok(image) = decode(&bytes, Limits::new(64, 4096)) {
+        let limits = Limits::new(64, 4096);
+        let result = match sniff(&bytes) {
+            Format::Jpeg => decode_jpeg(&bytes, limits),
+            Format::Png => decode_png(&bytes, limits),
+            _ => decode(&bytes, limits),
+        };
+        if let Ok(image) = result {
             assert!(image.width <= 64 && image.height <= 64);
             assert_eq!(image.rgba.len(), (image.width * image.height * 4) as usize);
         }
         let _ = dimensions(&bytes);
     }
+}
+
+#[test]
+fn raw_scaling_stretches_past_the_old_limit() {
+    let im = numbered(2, 2);
+    assert_eq!(im.scaled(65_537, 1).unwrap().width, 65_537);
+}
+
+#[test]
+fn a_caller_can_bound_the_same_wide_resample() {
+    let im = numbered(2, 2);
+    assert!(
+        im.scaled_with_limits(65_537, 1, Limits::new(65_536, 40_000_000))
+            .is_none()
+    );
+}
+
+#[test]
+fn scaling_rejects_the_largest_requested_side_and_pixel_count() {
+    let im = numbered(2, 2);
+    assert!(
+        im.scaled_with_limits(u32::MAX, 1, Limits::DEFAULT)
+            .is_none()
+    );
+    assert!(
+        im.scaled_with_limits(65_536, 65_536, Limits::new(u32::MAX, 40_000_000))
+            .is_none()
+    );
+}
+
+#[test]
+fn image_operations_check_pixels_after_a_caller_changes_the_dimensions() {
+    let mut im = numbered(2, 2);
+    im.width = u32::MAX;
+    assert_eq!(im.pixel(0, 1), None);
+    assert_eq!(im.scaled(1, 1), None);
+    assert_eq!(im.scaled_to_fit(u32::MAX, 2), None);
+    assert_eq!(orient(im.clone(), 6), im);
 }
 
 #[test]
@@ -520,6 +580,22 @@ fn scaled_with_buffer(im: &Image, w: u32, h: u32) -> Option<Image> {
             ]
         })
         .collect();
+    let coverage = |from: usize, to: usize| {
+        let step = from as f64 / to as f64;
+        (0..to)
+            .map(move |j| {
+                let (lo, hi) = (j as f64 * step, (j + 1) as f64 * step);
+                let first = lo.floor() as usize;
+                let last = (hi.ceil() as usize).min(from).max(first + 1);
+                (first..last)
+                    .filter_map(|i| {
+                        let part = (hi.min(i as f64 + 1.0) - lo.max(i as f64)) / step;
+                        (part > 0.0).then_some((i, part as f32))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
     let across = coverage(sw, w);
     let down = coverage(sh, h);
     let mut mid = vec![[0.0f32; 4]; sh * w];
@@ -561,6 +637,22 @@ fn scaled_with_buffer(im: &Image, w: u32, h: u32) -> Option<Image> {
         }
     }
     Image::new(w as u32, h as u32, out)
+}
+
+#[test]
+fn thumbnail_coverage_can_read_the_end_of_a_long_axis_without_building_a_table() {
+    fn assert_no_owned_buffer<I: Iterator>(_: I) {
+        assert!(!std::mem::needs_drop::<I>());
+    }
+    assert_no_owned_buffer(Coverage::new(12, 5).samples(2));
+    let long = u32::MAX as usize;
+    assert_eq!(
+        Coverage::new(long, long).samples(long - 1).next(),
+        Some((long - 1, 1.0))
+    );
+    let mut taps = Coverage::new(long, 1).samples(0);
+    assert_eq!(taps.next(), Some((0, 1.0 / u32::MAX as f32)));
+    assert!(std::mem::size_of_val(&taps) <= 6 * std::mem::size_of::<u64>());
 }
 
 #[test]

@@ -14,6 +14,8 @@ use mdshared_md_render::{
 };
 use std::io::{self, BufReader, BufWriter, Write};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
@@ -36,6 +38,11 @@ pub struct Server {
     options: Options,
     /// The pane in device pixels; nothing is drawn until it is known.
     size: Option<(u32, u32)>,
+    /// The last requested geometry before clamping, including the exact scale bits.
+    view_request: Option<(u32, u32, u32, bool)>,
+    repeat_view: bool,
+    /// The unchanged renderer frame has already been replayed for a retry.
+    replayed_view: bool,
     /// The page row at the pane's top, device pixels.
     top: f32,
     /// The caret's place, to show again after the text changes.
@@ -95,6 +102,9 @@ impl Server {
             doc: None,
             options: Options::default(),
             size: None,
+            view_request: None,
+            repeat_view: false,
+            replayed_view: false,
             top: 0.0,
             follow: None,
             lines: 1,
@@ -122,6 +132,10 @@ impl Server {
     /// Takes a request in. Nothing is drawn until [`frame`](Self::frame). False for
     /// [`Request::Quit`].
     pub fn apply(&mut self, req: Request) -> bool {
+        self.apply_with_frame_limit(req, wire::MAX_FRAME_BYTES)
+    }
+
+    fn apply_with_frame_limit(&mut self, req: Request, frame_limit: usize) -> bool {
         match req {
             Request::Text { text, base_dir } => {
                 let doc = mdshared_md_core::parse(&text);
@@ -161,9 +175,13 @@ impl Server {
                 scale,
                 dark,
             } => {
+                let request = (width, height, scale.to_bits(), dark);
+                self.repeat_view = self.view_request.replace(request) == Some(request);
                 // No larger than a frame can carry: a few hundred thousand px a side asked for
                 // tens of gigabytes (audit 4, E10).
-                let (width, height) = (width.min(wire::MAX_SIDE), height.min(wire::MAX_SIDE));
+                let width = width.min(wire::MAX_SIDE);
+                let rows = frame_limit / (width.max(1) as usize * 4);
+                let height = height.min(wire::MAX_SIDE).min(rows as u32);
                 let scale = if scale.is_finite() && scale > 0.1 {
                     scale.min(8.0)
                 } else {
@@ -178,12 +196,12 @@ impl Server {
                 };
                 let new_size = Some((width.max(1), height.max(1)));
                 if new_size != self.size || !same(&options, &self.options) {
+                    self.whole = true;
                     self.size = new_size;
                     self.options = options;
                     if let Some(doc) = &self.doc {
                         self.renderer.layout(doc, &self.options);
                     }
-                    self.whole = true;
                     self.selection_dirty = true;
                     if let Some((line, column)) = self.follow {
                         self.go_to(line, column);
@@ -518,12 +536,11 @@ impl Server {
         if !Picture::has_whole_pixels(image.width, image.height, image.rgba.len()) {
             return None;
         }
-        let DecodedImage {
-            width,
-            height,
-            rgba,
-            ..
-        } = Rc::unwrap_or_clone(image);
+        let (width, height) = (image.width, image.height);
+        let rgba = match Rc::try_unwrap(image) {
+            Ok(image) => image.rgba,
+            Err(image) => copy_pixels(&image.rgba)?,
+        };
         Some(Picture {
             width,
             height,
@@ -617,12 +634,8 @@ impl Server {
         self.selection_update(drew, drew && self.picture_geometry)
     }
 
-    fn selection_update(
-        &mut self,
-        drew: bool,
-        cached: bool,
-    ) -> (Option<Vec<[f32; 4]>>, Option<Copied>) {
-        let copied = std::mem::take(&mut self.copy).then(|| match (self.selected(), &self.doc) {
+    fn take_copy(&mut self) -> Option<Copied> {
+        std::mem::take(&mut self.copy).then(|| match (self.selected(), &self.doc) {
             (Some((from, to)), Some(doc)) => Copied {
                 text: doc
                     .text
@@ -632,7 +645,15 @@ impl Server {
                 html: mdshared_md_core::rich::selection_html(doc, from, to).unwrap_or_default(),
             },
             _ => Copied::default(),
-        });
+        })
+    }
+
+    fn selection_update(
+        &mut self,
+        drew: bool,
+        cached: bool,
+    ) -> (Option<Vec<[f32; 4]>>, Option<Copied>) {
+        let copied = self.take_copy();
         let look = self.selection_dirty || (drew && self.selected().is_some());
         self.selection_dirty = false;
         if !look {
@@ -657,11 +678,16 @@ impl Server {
     }
 
     /// Draws what changed since the last frame. `None` when nothing did, or before the pane's
-    /// size and a text are known.
+    /// size and a text are known. If a pixel copy fails, the next call tries a whole frame.
     pub fn frame(&mut self) -> Option<Update> {
+        self.draw_frame().ok().flatten()
+    }
+
+    fn draw_frame(&mut self) -> Result<Option<Update>, FrameUnavailable> {
         if !self.dirty {
-            return None;
+            return Ok(None);
         }
+        let repeat_view = std::mem::take(&mut self.repeat_view);
         let started = Instant::now();
         if self.picture_geometry
             && self.selection_dirty
@@ -676,7 +702,7 @@ impl Server {
             }
         }
         let (Some(doc), Some(size)) = (&self.doc, self.size) else {
-            return None;
+            return Ok(None);
         };
         self.dirty = false;
         let frame = self
@@ -684,29 +710,49 @@ impl Server {
             .view_frame_sized(doc, &self.options, self.top, size);
         let (width, rows) = (frame.bitmap.width, frame.bitmap.height);
         let row = width as usize * 4;
-        let band = if self.whole { None } else { frame.band }.map(|(first, count)| {
+        let frame_changed = frame.band != Some((0, 0)) || frame.shift != 0;
+        if frame_changed {
+            self.replayed_view = false;
+        }
+        // A repeated View can recover a failed display update. Offer one replay
+        // of unchanged pixels even if an older editor keeps asking at idle.
+        let replay = repeat_view && !self.replayed_view;
+        let band = if self.whole || replay {
+            None
+        } else {
+            frame.band
+        }
+        .map(|(first, count)| {
             let first = first.min(rows);
             (first, count.min(rows - first))
         });
         let pixels = match band {
-            None => frame.bitmap.pixels.clone(),
+            None => &frame.bitmap.pixels[..],
             Some((_, 0)) if frame.shift == 0 => {
                 self.top = frame.top;
-                return None;
+                return Ok(None);
             }
             Some((first, count)) => {
-                frame.bitmap.pixels[first as usize * row..(first + count) as usize * row].to_vec()
+                &frame.bitmap.pixels[first as usize * row..(first + count) as usize * row]
             }
         };
-        let (top, shift) = (frame.top, frame.shift);
+        let top = frame.top;
+        let shift = band.map_or(0, |_| frame.shift);
         self.top = top;
+        let Some(pixels) = copy_pixels(pixels) else {
+            // The renderer has advanced, but the receiver still has its previous frame.
+            self.whole = true;
+            self.dirty = true;
+            return Err(FrameUnavailable);
+        };
         self.whole = false;
+        self.replayed_view |= replay && !frame_changed;
         let total = self
             .renderer
             .page_layout()
             .map_or(0.0, |page| page.total_height());
         let line = self.line_at(top);
-        Some(Update {
+        Ok(Some(Update {
             width,
             height: rows,
             top,
@@ -724,8 +770,29 @@ impl Server {
             gap_y: None,
             block: None,
             picture: None,
-        })
+        }))
     }
+}
+
+struct FrameUnavailable;
+
+fn copy_pixels(pixels: &[u8]) -> Option<Vec<u8>> {
+    let mut copy = Vec::new();
+    let bytes = pixels.len();
+    #[cfg(test)]
+    let bytes = if FAIL_PIXEL_COPY.get() {
+        usize::MAX
+    } else {
+        bytes
+    };
+    copy.try_reserve_exact(bytes).ok()?;
+    copy.extend_from_slice(pixels);
+    Some(copy)
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_PIXEL_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn same(a: &Options, b: &Options) -> bool {
@@ -737,22 +804,38 @@ fn same(a: &Options, b: &Options) -> bool {
 
 /// Runs a preview until `requests` ends or asks to quit: each turn takes every request that is
 /// waiting, then draws once and hands the update to `send` (false from `send` ends it too).
-pub fn serve(requests: Receiver<Request>, mut send: impl FnMut(Update) -> bool) {
+pub fn serve(requests: Receiver<Request>, send: impl FnMut(Update) -> bool) {
+    serve_with_frame_limit(requests, || wire::MAX_FRAME_BYTES, send);
+}
+
+fn serve_with_frame_limit(
+    requests: Receiver<Request>,
+    frame_limit: impl Fn() -> usize,
+    mut send: impl FnMut(Update) -> bool,
+) {
     let mut server = Server::new();
     while let Ok(first) = requests.recv() {
-        if !server.apply(first) {
+        if !server.apply_with_frame_limit(first, frame_limit()) {
             return;
         }
         let mut answers = 1;
         while let Ok(more) = requests.try_recv() {
-            if !server.apply(more) {
+            if !server.apply_with_frame_limit(more, frame_limit()) {
                 return;
             }
             answers += 1;
         }
-        // Every batch is answered, a frame or an ack, so the editor knows nothing is pending.
-        let drawn = server.frame();
-        let (selection, copied) = server.selection_update(drawn.is_some(), server.picture_geometry);
+        // A failed publication replaces the display with an empty whole frame. An
+        // acknowledgement would leave the previous document on screen while idle.
+        let drawn = server.draw_frame();
+        let (selection, copied) = match drawn {
+            Err(FrameUnavailable) => {
+                server.shown.clear();
+                server.selection_dirty = true;
+                (Some(Vec::new()), server.take_copy())
+            }
+            _ => server.selection_update(matches!(drawn, Ok(Some(_))), server.picture_geometry),
+        };
         let update = Update {
             selection,
             copied,
@@ -762,14 +845,41 @@ pub fn serve(requests: Receiver<Request>, mut send: impl FnMut(Update) -> bool) 
             gap_y: server.gap_y(),
             picture: server.take_picture(),
             ..match drawn {
-                Some(update) => Update { answers, ..update },
-                None => Update::ack(answers),
+                Ok(Some(update)) => Update { answers, ..update },
+                Ok(None) => Update::ack(answers),
+                Err(FrameUnavailable) => Update {
+                    answers,
+                    ..Update::default()
+                },
             }
         };
         if !send(update) {
             return;
         }
     }
+}
+
+fn write_pipe_update(
+    out: &mut impl Write,
+    mut update: Update,
+    full_frames: bool,
+    last_line: &mut f32,
+) -> io::Result<()> {
+    let line = update.page_line();
+    let limit = if full_frames {
+        wire::MAX_MESSAGE
+    } else {
+        // Older editors sync from the line even after installing an empty frame.
+        if line.is_none() && !update.is_ack() {
+            update.line = *last_line;
+        }
+        wire::LEGACY_MAX_MESSAGE
+    };
+    wire::write_update_with_limit(out, &update, limit)?;
+    if let Some(line) = line {
+        *last_line = line;
+    }
+    Ok(())
 }
 
 /// `mdview --preview-server`: [`serve`] over standard input and output, after
@@ -784,14 +894,30 @@ pub fn serve_stdio() -> i32 {
         return 1;
     }
     let (tx, rx) = mpsc::channel();
+    let capability = Arc::new(AtomicBool::new(false));
+    let reader_capability = Arc::clone(&capability);
     std::thread::spawn(move || {
         let mut input = BufReader::new(io::stdin().lock());
-        while let Ok(Some(req)) = wire::read_request(&mut input) {
+        while let Ok(Some(req)) = wire::read_request_with_capability(&mut input, || {
+            reader_capability.store(true, Ordering::Relaxed);
+        }) {
             if tx.send(req).is_err() {
                 break;
             }
         }
     });
-    serve(rx, |update| wire::write_update(&mut out, &update).is_ok());
+    let full_frames = || capability.load(Ordering::Relaxed);
+    let mut last_line = 1.0;
+    serve_with_frame_limit(
+        rx,
+        || {
+            if full_frames() {
+                wire::MAX_FRAME_BYTES
+            } else {
+                wire::LEGACY_FRAME_BYTES
+            }
+        },
+        |update| write_pipe_update(&mut out, update, full_frames(), &mut last_line).is_ok(),
+    );
     0
 }

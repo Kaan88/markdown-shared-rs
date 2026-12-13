@@ -21,7 +21,14 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-type Bytes = Arc<[u8]>;
+#[derive(Clone)]
+struct Bytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Bytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
 
 /// One composited frame, straight-alpha RGBA the size of the canvas.
 pub(crate) struct Step {
@@ -38,6 +45,11 @@ pub(crate) struct Step {
     pub scaled: bool,
 }
 
+/// Whether an animation's drawing box shrinks it to below half size on either axis.
+pub(crate) fn below_half((width, height): (u32, u32), (native_w, native_h): (u32, u32)) -> bool {
+    width.saturating_mul(2) < native_w || height.saturating_mul(2) < native_h
+}
+
 /// Scales a frame down to the box it is shown in, `size`, when that is below half the canvas on
 /// an axis: the case where drawing takes the area filter, which is too slow to run on the
 /// window's thread for every frame of a large animation. The scaling is the bitmap's own, so the
@@ -48,7 +60,7 @@ fn fit(mut step: Step, size: Option<(u32, u32)>) -> Step {
     let Some((width, height)) = size else {
         return step;
     };
-    let smaller = width * 2 < step.width || height * 2 < step.height;
+    let smaller = below_half((width, height), (step.width, step.height));
     if !step.forever
         || !smaller
         || width == 0
@@ -64,7 +76,11 @@ fn fit(mut step: Step, size: Option<(u32, u32)>) -> Step {
     {
         return step;
     }
-    let mut bitmap = crate::bitmap::Bitmap::new(width, height);
+    let Some(mut bitmap) =
+        crate::bitmap::Bitmap::try_new(width, height, MAX_ANIMATION_PIXELS as usize * 4)
+    else {
+        return step;
+    };
     bitmap.image(
         &step.rgba,
         step.width,
@@ -100,7 +116,8 @@ pub(crate) fn candidate(bytes: &[u8]) -> bool {
         && bytes[20] & 0x02 != 0
 }
 
-/// A file's frame delay as browsers play it: 10 ms or less means 100 ms.
+/// A file's frame delay as browsers play it: 10 ms or less means 100 ms. GIF supplies a
+/// 16-bit count of hundredths of a second and WebP a 24-bit count of milliseconds.
 fn delay(ms: u32) -> Duration {
     Duration::from_millis(u64::from(if ms <= ANIMATION_FAST_DELAY_MS {
         ANIMATION_DEFAULT_DELAY_MS
@@ -122,8 +139,11 @@ impl Player {
     /// A player standing on the file's first frame (which the caller already shows), or `None`
     /// when the file does not animate: one frame, over a limit, or not decodable.
     pub(crate) fn open(bytes: Vec<u8>) -> Option<Player> {
-        let bytes: Bytes = Arc::from(bytes);
-        if bytes.starts_with(b"GIF") {
+        if bytes.len() as u64 > crate::image::MAX_BYTES {
+            return None;
+        }
+        let bytes = Bytes(Arc::new(bytes));
+        if bytes.as_ref().starts_with(b"GIF") {
             GifPlayer::open(bytes).map(|p| Player::Gif(Box::new(p)))
         } else {
             WebpPlayer::open(bytes).map(|p| Player::Webp(Box::new(p)))
@@ -249,7 +269,7 @@ impl GifPlayer {
             bytes,
             width,
             height,
-            canvas: vec![0; width * height * 4],
+            canvas: crate::image::zeroed(width * height * 4)?,
             indices: Vec::new(),
             palette: Vec::new(),
             dispose: Dispose::Keep,
@@ -308,6 +328,13 @@ impl GifPlayer {
         if self.decoder.buffer_size() != frame_w * frame_h {
             return false;
         }
+        if self
+            .indices
+            .try_reserve((frame_w * frame_h).saturating_sub(self.indices.len()))
+            .is_err()
+        {
+            return false;
+        }
         self.indices.resize(frame_w * frame_h, 0);
         if self.decoder.read_into_buffer(&mut self.indices).is_err() {
             return false;
@@ -319,14 +346,22 @@ impl GifPlayer {
             width: frame_w.min(width.saturating_sub(left)),
             height: frame_h.min(height.saturating_sub(top)),
         };
-        let saved = matches!(method, gif::DisposalMethod::Previous).then(|| {
-            let mut saved = Vec::with_capacity(area.width * area.height * 4);
+        let saved = if matches!(method, gif::DisposalMethod::Previous) {
+            let mut saved = Vec::new();
+            if saved
+                .try_reserve_exact(area.width * area.height * 4)
+                .is_err()
+            {
+                return false;
+            }
             for row in 0..area.height {
                 let at = ((area.top + row) * width + area.left) * 4;
                 saved.extend_from_slice(&self.canvas[at..at + area.width * 4]);
             }
-            saved
-        });
+            Some(saved)
+        } else {
+            None
+        };
         for row in 0..area.height {
             let line = &self.indices[row * frame_w..row * frame_w + area.width];
             let at = ((area.top + row) * width + area.left) * 4;
@@ -378,7 +413,7 @@ impl GifPlayer {
             return None;
         }
         Some(Step {
-            rgba: self.canvas.clone(),
+            rgba: crate::image::copy_rgba(&self.canvas, 4)?,
             width: self.width as u32,
             height: self.height as u32,
             after,
@@ -416,7 +451,12 @@ impl WebpPlayer {
         {
             return None;
         }
-        let mut buffer = vec![0u8; decoder.output_buffer_size()?];
+        let components = if decoder.has_alpha() { 4 } else { 3 };
+        let len = width as usize * height as usize * components;
+        if decoder.output_buffer_size() != Some(len) {
+            return None;
+        }
+        let mut buffer = crate::image::zeroed(len)?;
         let hold = delay(decoder.read_frame(&mut buffer).ok()?);
         Some(WebpPlayer {
             // A count of n means n plays in all.
@@ -450,6 +490,11 @@ impl WebpPlayer {
                 }
                 // A fresh decoder starts from an empty canvas, as a loop does.
                 self.decoder = webp_decoder(&self.bytes)?;
+                if !self.decoder.is_animated()
+                    || self.decoder.output_buffer_size() != Some(self.buffer.len())
+                {
+                    return None;
+                }
                 self.drawn = 0;
                 self.hold = delay(self.decoder.read_frame(&mut self.buffer).ok()?);
             }
@@ -458,16 +503,7 @@ impl WebpPlayer {
         if self.drawn > MAX_ANIMATION_FRAMES {
             return None;
         }
-        let rgba = if self.alpha {
-            self.buffer.clone()
-        } else {
-            self.buffer
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
-                .collect()
-        };
+        let rgba = crate::image::copy_rgba(&self.buffer, if self.alpha { 4 } else { 3 })?;
         Some(Step {
             rgba,
             width: self.width,
@@ -527,7 +563,8 @@ fn run(inbox: Receiver<Job>, outbox: Sender<Reply>, waker: Option<Waker>) {
     // One frame per request, so the worker is never more than one frame ahead of what is shown
     // and does nothing at all for an animation nobody is looking at.
     for job in inbox {
-        // A decoder that panics on hostile input ends that animation, nothing else.
+        // The players validate sizes before decoding. If the build unwinds, an unexpected
+        // decoder panic also ends only the animation.
         let reply = match job {
             Job::Drop(token) => {
                 players.remove(&token);
@@ -765,6 +802,20 @@ mod tests {
     }
 
     #[test]
+    fn playback_keeps_the_encoded_buffer_in_place() {
+        for name in ["anim.gif", "anim.webp"] {
+            let bytes = asset(name);
+            let allocation = bytes.as_ptr();
+            let player = Player::open(bytes).unwrap();
+            let stored = match &player {
+                Player::Gif(p) => &p.bytes,
+                Player::Webp(p) => &p.bytes,
+            };
+            assert_eq!(stored.as_ref().as_ptr(), allocation, "{name}");
+        }
+    }
+
+    #[test]
     fn fixture_gif_and_webp_animate() {
         for name in ["anim.gif", "anim.webp"] {
             let bytes = asset(name);
@@ -866,6 +917,40 @@ mod tests {
             bytes[at] ^= 0xFF;
             play(bytes);
         }
+    }
+
+    #[test]
+    fn a_target_with_an_unrepresentable_double_size_keeps_the_frame() {
+        assert!(!below_half((1 << 31, 1), (2, 2)));
+    }
+
+    #[test]
+    fn a_gif_keeps_its_still_frame_when_the_next_frame_cannot_be_copied() {
+        let mut player = Player::open(four_frames(Some(gif::Repeat::Infinite))).unwrap();
+        assert!(player.next().is_some());
+        crate::image::FAIL_FRAME_COPY.set(true);
+        let next = player.next();
+        crate::image::FAIL_FRAME_COPY.set(false);
+        assert!(next.is_none());
+    }
+
+    #[test]
+    fn a_webp_keeps_its_still_frame_when_the_next_frame_cannot_be_copied() {
+        let bytes = asset("anim.webp");
+        assert!(Player::open(bytes.clone()).unwrap().next().is_some());
+        let mut player = Player::open(bytes).unwrap();
+        crate::image::FAIL_FRAME_COPY.set(true);
+        let next = player.next();
+        crate::image::FAIL_FRAME_COPY.set(false);
+        assert!(next.is_none());
+    }
+
+    #[test]
+    fn an_animation_with_an_oversized_encoded_body_is_never_opened() {
+        let mut bytes = four_frames(Some(gif::Repeat::Infinite));
+        assert!(Player::open(bytes.clone()).is_some());
+        bytes.resize(crate::image::MAX_BYTES as usize + 1, 0);
+        assert!(Player::open(bytes).is_none());
     }
 
     #[test]

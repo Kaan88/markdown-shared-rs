@@ -53,7 +53,7 @@ fn raster(engine: &mut TextEngine, font: &FontData, glyph: u16, size: f32, sub: 
         coords: 0,
         skew: 0,
     };
-    engine.raster(key, font, std::iter::empty(), size)
+    engine.raster(key, font, std::iter::empty(), size).unwrap()
 }
 
 /// The centre of a mask's ink, weighted by coverage, from the pen position (y down).

@@ -13,10 +13,8 @@
 //! picture into a box with an area average in premultiplied alpha, so a shrunk picture is
 //! neither aliased nor darkened at transparent edges.
 //!
-//! JPEG is decoded by `zune-jpeg` (pure Rust; the owner chose it on 2026-11-24). A panic inside
-//! a decoder on a damaged file is caught and reported as [`Error::Damaged`], so one bad picture
-//! cannot take a window down. That needs `panic = "unwind"` (the workspace's profiles have it);
-//! a build with `panic = "abort"` loses this guard. None was seen in the tests' damaged input.
+//! JPEG is decoded by `zune-jpeg`. Dimensions and buffer sizes are checked before decoding
+//! pixels. Builds that unwind also turn an unexpected decoder panic into [`Error::Damaged`].
 //!
 //! Deliberately not here: GIF, WebP, BMP, HEIC and AVIF (they are recognised by [`sniff`] and
 //! refused as [`Error::Unsupported`]; a decoder for one is a new dependency, which the owner
@@ -24,8 +22,8 @@
 //! data is ignored, so a wide-gamut picture shows a little dull); progressive display while a
 //! picture loads; encoding of anything but what `Bitmap::write_png` already writes.
 //!
-//! The existing [`decode_png_rgba`](crate::decode_png_rgba) is unchanged and keeps its own
-//! limit of 4096 px a side.
+//! [`decode_png_rgba`](crate::decode_png_rgba) uses the same PNG decoder with its own limit
+//! of 4096 px a side.
 
 use std::fmt;
 
@@ -157,9 +155,7 @@ impl Image {
     /// A picture from its pixels, or `None` when the bytes are not exactly `width * height * 4`
     /// or a side is zero.
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Image> {
-        let len = (width as usize)
-            .checked_mul(height as usize)?
-            .checked_mul(4)?;
+        let len = rgba_len(width, height)?;
         (width > 0 && height > 0 && rgba.len() == len).then_some(Image {
             width,
             height,
@@ -172,13 +168,11 @@ impl Image {
         if x >= self.width || y >= self.height {
             return None;
         }
-        let i = (y as usize * self.width as usize + x as usize) * 4;
-        Some([
-            self.rgba[i],
-            self.rgba[i + 1],
-            self.rgba[i + 2],
-            self.rgba[i + 3],
-        ])
+        let i = (y as usize)
+            .checked_mul(self.width as usize)?
+            .checked_add(x as usize)?
+            .checked_mul(4)?;
+        self.rgba.get(i..)?.first_chunk::<4>().copied()
     }
 
     /// How many bytes the pixels take.
@@ -191,22 +185,40 @@ impl Image {
     /// never grows: a picture that already fits comes back as a copy. A box with a side of zero
     /// (or one that is not a number) gives `None`. Each side of the result is at least 1 px.
     pub fn scaled_to_fit(&self, max_w: u32, max_h: u32) -> Option<Image> {
-        if max_w == 0 || max_h == 0 {
+        self.scaled_to_fit_with_limits(max_w, max_h, Limits::new(u32::MAX, u64::MAX))
+    }
+
+    /// Shrinks as in [`Self::scaled_to_fit`], refusing a result outside the caller's limits
+    /// before allocating any output or filter weights. The limits also apply to a copy.
+    pub fn scaled_to_fit_with_limits(
+        &self,
+        max_w: u32,
+        max_h: u32,
+        limits: Limits,
+    ) -> Option<Image> {
+        if max_w == 0 || max_h == 0 || !self.has_whole_pixels() {
             return None;
         }
         if self.width <= max_w && self.height <= max_h {
-            return Some(self.clone());
+            if !limits.allows(self.width, self.height) {
+                return None;
+            }
+            let mut rgba = Vec::new();
+            rgba.try_reserve_exact(self.rgba.len()).ok()?;
+            rgba.extend_from_slice(&self.rgba);
+            return Image::new(self.width, self.height, rgba);
         }
         let k = (f64::from(max_w) / f64::from(self.width))
             .min(f64::from(max_h) / f64::from(self.height));
         let w = ((f64::from(self.width) * k).round() as u32).clamp(1, max_w);
         let h = ((f64::from(self.height) * k).round() as u32).clamp(1, max_h);
-        self.scaled(w, h)
+        self.scaled_with_limits(w, h, limits)
     }
 
     /// The picture resampled to exactly `w` x `h` by area averaging. Meant for shrinking; a
     /// side that grows is stretched by the same rule (each new pixel covers part of one old
-    /// one), which is blocky but correct. `None` for a zero side.
+    /// one), which is blocky but correct. Returns `None` for a zero side, incomplete source
+    /// pixels or a failed allocation.
     ///
     /// Each new pixel is worked out on its own: for every old row it covers, the weighted sum
     /// across that row's covered pixels (premultiplied, in `f32`), then those row sums weighted
@@ -220,9 +232,17 @@ impl Image {
     /// an old row is summed again for each of the several new rows it covers, which makes
     /// enlarging about 1.3 to 3 times slower than a buffered pass would be.
     pub fn scaled(&self, w: u32, h: u32) -> Option<Image> {
-        if w == 0 || h == 0 {
+        self.scaled_with_limits(w, h, Limits::new(u32::MAX, u64::MAX))
+    }
+
+    /// Resamples as in [`Self::scaled`], with a caller-supplied limit on the output dimensions
+    /// and pixel count. The limits are checked before reserving memory.
+    pub fn scaled_with_limits(&self, w: u32, h: u32, limits: Limits) -> Option<Image> {
+        if !limits.allows(w, h) || !self.has_whole_pixels() {
             return None;
         }
+        let mut out = Vec::new();
+        out.try_reserve_exact(rgba_len(w, h)?).ok()?;
         let sw = self.width as usize;
         let (w, h) = (w as usize, h as usize);
         let pixels = self.rgba.as_chunks::<4>().0;
@@ -236,16 +256,16 @@ impl Image {
                 a,
             ]
         };
-        let across = coverage(sw, w);
-        let down = coverage(self.height as usize, h);
-        let mut out = Vec::with_capacity(w * h * 4);
-        for rows in &down {
-            for cols in &across {
+        let across = Coverage::new(sw, w);
+        let down = Coverage::new(self.height as usize, h);
+        for y in 0..h {
+            for x in 0..w {
+                let cols = across.samples(x);
                 let mut acc = [0.0f32; 4];
-                for &(y, wy) in rows {
+                for (y, wy) in down.samples(y) {
                     let row = &pixels[y * sw..(y + 1) * sw];
                     let mut line = [0.0f32; 4];
-                    for &(x, wx) in cols {
+                    for (x, wx) in cols.clone() {
                         for (a, v) in line.iter_mut().zip(pre(row[x])) {
                             *a += v * wx;
                         }
@@ -273,26 +293,45 @@ impl Image {
         }
         Image::new(w as u32, h as u32, out)
     }
+
+    fn has_whole_pixels(&self) -> bool {
+        self.width != 0
+            && self.height != 0
+            && rgba_len(self.width, self.height) == Some(self.rgba.len())
+    }
 }
 
-/// For each of `to` new pixels along one side, the old pixels it covers and how much of each,
-/// the weights summing to 1: new pixel `j` covers old coordinates `[j * s, (j + 1) * s)` with
-/// `s = from / to`.
-fn coverage(from: usize, to: usize) -> Vec<Vec<(usize, f32)>> {
-    let s = from as f64 / to as f64;
-    (0..to)
-        .map(|j| {
-            let (lo, hi) = (j as f64 * s, (j + 1) as f64 * s);
-            let first = lo.floor() as usize;
-            let last = (hi.ceil() as usize).min(from).max(first + 1);
-            (first..last)
-                .filter_map(|i| {
-                    let part = (hi.min(i as f64 + 1.0) - lo.max(i as f64)) / s;
-                    (part > 0.0).then_some((i, part as f32))
-                })
-                .collect()
+fn rgba_len(width: u32, height: u32) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)
+}
+
+struct Coverage {
+    from: usize,
+    step: f64,
+}
+
+impl Coverage {
+    fn new(from: usize, to: usize) -> Self {
+        Self {
+            from,
+            step: from as f64 / to as f64,
+        }
+    }
+
+    /// Pixel `j` covers `[j * step, (j + 1) * step)` in source coordinates. The
+    /// covered pixels and their weights are generated as needed, even for a long axis.
+    fn samples(&self, j: usize) -> impl Iterator<Item = (usize, f32)> + Clone + use<> {
+        let step = self.step;
+        let (lo, hi) = (j as f64 * step, (j + 1) as f64 * step);
+        let first = lo.floor() as usize;
+        let last = (hi.ceil() as usize).min(self.from).max(first + 1);
+        (first..last).filter_map(move |i| {
+            let part = (hi.min(i as f64 + 1.0) - lo.max(i as f64)) / step;
+            (part > 0.0).then_some((i, part as f32))
         })
-        .collect()
+    }
 }
 
 /// Reads a whole picture: PNG or JPEG into RGBA, a JPEG turned upright by its EXIF
@@ -314,9 +353,8 @@ pub fn decode(bytes: &[u8], limits: Limits) -> Result<Image, Error> {
 pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     match sniff(bytes) {
         Format::Png => {
-            let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-            let reader = decoder.read_info().ok()?;
-            let info = reader.info();
+            let mut decoder = png_decoder(bytes);
+            let info = decoder.read_header_info().ok()?;
             Some((info.width, info.height))
         }
         Format::Jpeg => guarded(|| {
@@ -354,38 +392,61 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(Err(Error::Damaged))
 }
 
-fn decode_png(bytes: &[u8], limits: Limits) -> Result<Image, Error> {
+fn png_decoder(bytes: &[u8]) -> png::Decoder<std::io::Cursor<&[u8]>> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    // Keep png's decoder allocation limit. Text and ICC metadata do not affect these pixels.
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = decoder.read_info().map_err(|_| Error::Damaged)?;
-    let (width, height) = (reader.info().width, reader.info().height);
-    if !limits.allows(width, height) {
+    decoder
+}
+
+fn decode_png(bytes: &[u8], limits: Limits) -> Result<Image, Error> {
+    let mut decoder = png_decoder(bytes);
+    let info = decoder.read_header_info().map_err(|_| Error::Damaged)?;
+    let (width, height) = (info.width, info.height);
+    if !limits.allows(width, height) || rgba_len(width, height).is_none() {
         return Err(Error::TooLarge { width, height });
     }
-    let mut buf = vec![0; reader.output_buffer_size().ok_or(Error::Damaged)?];
+    let mut reader = decoder.read_info().map_err(|_| Error::Damaged)?;
+    let mut buf = zeroed(reader.output_buffer_size().ok_or(Error::Damaged)?)?;
     let frame = reader.next_frame(&mut buf).map_err(|_| Error::Damaged)?;
+    if frame.buffer_size() > buf.len() || frame.width > width || frame.height > height {
+        return Err(Error::Damaged);
+    }
     buf.truncate(frame.buffer_size());
     if frame.bit_depth != png::BitDepth::Eight {
         return Err(Error::Damaged);
     }
-    let rgba = match frame.color_type {
-        png::ColorType::Rgba => buf,
-        png::ColorType::Rgb => buf
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|c| [c[0], c[1], c[2], 255])
-            .collect(),
-        png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        png::ColorType::GrayscaleAlpha => buf
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|c| [c[0], c[0], c[0], c[1]])
-            .collect(),
-        png::ColorType::Indexed => return Err(Error::Damaged),
+    let rgba = if frame.color_type == png::ColorType::Rgba {
+        buf
+    } else {
+        let len = rgba_len(frame.width, frame.height).ok_or(Error::Damaged)?;
+        let mut rgba = Vec::new();
+        rgba.try_reserve_exact(len).map_err(|_| Error::Damaged)?;
+        let samples = frame.color_type.samples();
+        if buf.len() != len / 4 * samples {
+            return Err(Error::Damaged);
+        }
+        for pixel in buf.chunks_exact(samples) {
+            let color = match pixel {
+                [r, g, b] => [*r, *g, *b, 255],
+                [g, a] => [*g, *g, *g, *a],
+                [g] if frame.color_type == png::ColorType::Grayscale => [*g, *g, *g, 255],
+                _ => return Err(Error::Damaged),
+            };
+            rgba.extend_from_slice(&color);
+        }
+        rgba
     };
     Image::new(frame.width, frame.height, rgba).ok_or(Error::Damaged)
+}
+
+fn zeroed(len: usize) -> Result<Vec<u8>, Error> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len).map_err(|_| Error::Damaged)?;
+    buf.resize(len, 0);
+    Ok(buf)
 }
 
 fn jpeg_decoder(
@@ -409,12 +470,16 @@ fn decode_jpeg(bytes: &[u8], limits: Limits) -> Result<Image, Error> {
     probe.decode_headers().map_err(|_| Error::Damaged)?;
     let info = probe.info().ok_or(Error::Damaged)?;
     let (width, height) = (u32::from(info.width), u32::from(info.height));
-    if !limits.allows(width, height) {
+    let Some(len) = rgba_len(width, height).filter(|_| limits.allows(width, height)) else {
         return Err(Error::TooLarge { width, height });
-    }
+    };
     let orientation = probe.exif().map(|e| exif_orientation(e)).unwrap_or(1);
-    let mut decoder = jpeg_decoder(bytes, limits);
-    let rgba = decoder.decode().map_err(|_| Error::Damaged)?;
+    // The already-read header is within the requested limits. Reuse it to decode the pixels.
+    if probe.output_buffer_size() != Some(len) {
+        return Err(Error::Damaged);
+    }
+    let mut rgba = zeroed(len)?;
+    probe.decode_into(&mut rgba).map_err(|_| Error::Damaged)?;
     let image = Image::new(width, height, rgba).ok_or(Error::Damaged)?;
     Ok(orient(image, orientation))
 }
@@ -469,14 +534,16 @@ pub fn exif_orientation(exif: &[u8]) -> u8 {
 /// left to right, 3 turned a half, 4 mirrored top to bottom, 5 mirrored across the main
 /// diagonal, 6 turned a quarter clockwise, 7 mirrored across the other diagonal, 8 turned a
 /// quarter anticlockwise. From 5 on, width and height swap. 1 and any other value give the
-/// picture as it is.
+/// picture as it is, as does an incomplete pixel buffer or an allocation failure.
 pub fn orient(image: Image, o: u8) -> Image {
-    if !(2..=8).contains(&o) {
+    if !(2..=8).contains(&o) || !image.has_whole_pixels() {
         return image;
     }
     let (w, h) = (image.width as usize, image.height as usize);
     let (ow, oh) = if o >= 5 { (h, w) } else { (w, h) };
-    let mut out = vec![0u8; image.rgba.len()];
+    let Ok(mut out) = zeroed(image.rgba.len()) else {
+        return image;
+    };
     for y in 0..oh {
         for x in 0..ow {
             let (sx, sy) = match o {

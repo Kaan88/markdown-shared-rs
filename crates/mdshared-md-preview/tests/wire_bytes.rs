@@ -4,9 +4,9 @@ use mdshared_md_preview::wire::{
 };
 
 #[test]
-fn preview_seven_keeps_its_magic_limits_and_frame_bytes() {
+fn preview_seven_keeps_its_magic_and_frame_bytes() {
     assert_eq!(MAGIC, b"MDVPREVIEW7\n");
-    assert_eq!(MAX_MESSAGE, 268_435_520);
+    assert_eq!(MAX_MESSAGE, 268_435_572);
     assert_eq!(MAX_SIDE, 8192);
 
     let req = Request::Follow {

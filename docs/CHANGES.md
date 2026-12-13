@@ -179,6 +179,19 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
   `move_listing`, revision-aware recovery and checkpoints, and exact parts parsing]**
   **[action: adopt the new entry points when moving the application pin]**
   [Library and run writes](features/release-library-run-writes.md).
+- `mdshared-md-preview` keeps the Visual Edit gap on deferred replies and the last source line on a legacy preview clear. Oversized clipboard replies fall back to plain text within the packet limit. [behaviour change: the old editor keeps the gap and the source scroll position, and remains connected after a large copy] [Picture decoding and drawing limits](features/r2-picture-panics.md)
+
+- `mdshared-md-preview` keeps the legacy version 7 send limit until the reader advertises support for full 8K packets. Selection and clipboard fields that do not fit the frame arrive in follow-up replies with zero answers. `Update::page_line()` excludes empty frames from source scrolling. [opt-in: call `wire::advertise_full_frames` on the pipe before the first request] [mdedit pin-move steps and audit](features/r2-picture-panics.md#mdedit-pin-move)
+
+- `mdshared-md-preview` adds `Update::apply_owned` to move validated whole-frame pixels into the display. A failed frame apply hides the old pixels. An exact repeated `Request::View` gets one replay of an unchanged frame, and both ends of the pipe allow an 8K frame with its fixed metadata. [opt-in: use `Update::apply_owned` and a one-retry client failure path] [behaviour change: borrowed apply blanks on failure, and requests that only match after clamping receive an acknowledgement] [action: update the preview reader with the server for maximum-size packets] [mdedit pin-move steps and audit](features/r2-picture-panics.md#mdedit-pin-move)
+
+- `mdshared-md-preview` answers a repeated `Request::View` with the whole cached frame when the viewport is unchanged. An editor whose display buffer could not accept a frame can recover with its existing retry. [behaviour change: repeating the pane request asks for all pixels] [Picture decoding and drawing limits](features/r2-picture-panics.md)
+
+- `mdshared-md-preview` reserves receiver pixel buffers and clears the displayed preview if a new frame cannot be published. `mdshared-md-render` keeps the decoded still if borrowed animation bytes cannot be copied. `mdshared-text` checks sparse CBDT lookups and retains byte-aligned colour strikes. `mdshared-ui` reuses source rows and counts exact rounding work when choosing the filter order. [behaviour change: allocation failures and incompatible sparse strikes use the empty preview, still frame or glyph fallback] [Picture decoding and drawing limits](features/r2-picture-panics.md)
+
+- `mdshared-ui`, `mdshared-text`, `mdshared-md-render` and `mdshared-md-preview` reduce repeated picture sampling, check the selected colour glyph strike, reuse encoded animation buffers, and stream pixels over the preview pipe. [behaviour change: a failed preview pixel copy is retried as a whole frame, and a failed scroll band allocation repaints the retained viewport] [Picture decoding and drawing limits](features/r2-picture-panics.md)
+
+- `mdshared-text`, `mdshared-md-render`, `mdshared-ui` and `mdshared-app` check picture headers and buffer sizes before allocation, filter pictures in bounded strips, and refuse special files in thumbnail reads. [opt-in: `Bitmap::try_new`, `Image::scaled_with_limits`, `Image::scaled_to_fit_with_limits`, `paths::open_regular`] [behaviour change: malformed or over-budget inputs take the existing failure or placeholder path] [Picture decoding and drawing limits](features/r2-picture-panics.md)
 
 ### 2026-12-12
 

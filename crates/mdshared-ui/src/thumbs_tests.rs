@@ -269,6 +269,79 @@ fn a_stored_picture_larger_than_its_key_counts_as_damaged() {
 }
 
 #[test]
+fn a_thumbnail_cache_file_over_the_encoded_size_limit_is_discarded() {
+    let dir = Dir::new("large-cache-file");
+    let path = dir.join("source.png");
+    write_png(&path, 1, 1, [0; 4]);
+    let cache = DiskCache::new(dir.join("cache"), 1 << 20);
+    let key = DiskKey::of(&path, 64).unwrap();
+    cache.store(&key, &plain(1, 1, [0; 4])).unwrap();
+    let stored = cache.dir().join(key.file_name());
+    std::fs::File::options()
+        .write(true)
+        .open(&stored)
+        .unwrap()
+        .set_len(MAX_FILE_BYTES + 1)
+        .unwrap();
+    assert!(cache.load(&key).is_none());
+    assert!(!stored.exists());
+}
+
+#[test]
+fn the_handle_length_limit_refuses_even_a_reader_that_would_return_few_bytes() {
+    assert_eq!(read_bounded(&b"a"[..], 3, 2), Err(Failure::TooLarge));
+}
+
+#[test]
+fn a_file_that_grows_after_the_handle_check_is_read_at_most_one_byte_over_the_limit() {
+    let mut reader = &b"abcd"[..];
+    _ = read_bounded(&mut reader, 1, 2);
+    assert_eq!(reader, b"d");
+}
+
+#[test]
+fn excess_bytes_read_after_the_handle_check_are_refused() {
+    assert_eq!(read_bounded(&b"abc"[..], 1, 2), Err(Failure::TooLarge));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_thumbnail_source_replaced_with_a_fifo_is_refused_without_waiting() {
+    use std::fs::File;
+    use std::process::Command;
+    use std::sync::mpsc::channel;
+
+    let dir = Dir::new("thumbnail-fifo");
+    let path = dir.join("source.png");
+    write_png(&path, 1, 1, [0; 4]);
+    let key = DiskKey::of(&path, 64).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (send, receive) = channel();
+    let worker = std::thread::spawn(move || {
+        send.send(read_picture(&key.path, false).map(|_| ()))
+            .unwrap();
+    });
+    let result = receive.recv_timeout(std::time::Duration::from_secs(3));
+    if result.is_err() {
+        let _release = File::options().read(true).write(true).open(&path).unwrap();
+        worker.join().unwrap();
+        panic!("opening a thumbnail waited for a FIFO writer");
+    }
+    worker.join().unwrap();
+    assert_eq!(
+        result.unwrap(),
+        Err(Failure::Unreadable(io::ErrorKind::InvalidInput))
+    );
+}
+
+#[test]
 fn trimming_removes_the_oldest_thumbnails_until_the_folder_fits() {
     let dir = Dir::new("trim");
     let cache_dir = dir.join("cache");

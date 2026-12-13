@@ -89,18 +89,27 @@ impl CachedBlock {
 /// Copies an opaque image the size of its box to `(left, top)`: an animation frame the worker
 /// already scaled, so putting it up is a row copy and not a filter.
 fn copy_opaque(frame: &mut Bitmap, image: &crate::image::DecodedImage, left: i32, top: i32) {
-    let (width, height) = (image.width as i32, image.height as i32);
-    let (c0, c1) = ((-left).max(0), (frame.width as i32 - left).min(width));
-    let (r0, r1) = ((-top).max(0), (frame.height as i32 - top).min(height));
-    if c0 >= c1 || r0 >= r1 || image.rgba.len() < (width * height * 4) as usize {
+    let (Ok(width), Ok(height)) = (i32::try_from(image.width), i32::try_from(image.height)) else {
+        return;
+    };
+    let (c0, c1) = fitted_span(left, width, frame.width as i32);
+    let (r0, r1) = fitted_span(top, height, frame.height as i32);
+    let source_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|area| area.checked_mul(4));
+    if c0 >= c1 || r0 >= r1 || source_len.is_none_or(|len| image.rgba.len() < len) {
         return;
     }
     let count = (c1 - c0) as usize * 4;
     for row in r0..r1 {
-        let from = ((row * width + c0) * 4) as usize;
-        let to = (((top + row) * frame.width as i32 + left + c0) * 4) as usize;
-        let source = &image.rgba[from..from + count];
-        let target = &mut frame.pixels[to..to + count];
+        let from = (row as usize * width as usize + c0 as usize) * 4;
+        let to = ((top + row) as usize * frame.width as usize + (left + c0) as usize) * 4;
+        let (Some(source), Some(target)) = (
+            image.rgba.get(from..from + count),
+            frame.pixels.get_mut(to..to + count),
+        ) else {
+            return;
+        };
         // RGBA to the bitmap's BGRA.
         for (out, pixel) in target
             .as_chunks_mut::<4>()
@@ -116,6 +125,13 @@ fn copy_opaque(frame: &mut Bitmap, image: &crate::image::DecodedImage, left: i32
     }
 }
 
+fn fitted_span(origin: i32, source: i32, destination: i32) -> (i32, i32) {
+    (
+        origin.saturating_neg().max(0),
+        destination.saturating_sub(origin).min(source),
+    )
+}
+
 impl<'a, 'b> Pager<'a, 'b> {
     pub(super) fn finish(mut self, engine: &mut TextEngine) -> Rendered {
         let content_height = self.y + self.px(24.0);
@@ -123,7 +139,7 @@ impl<'a, 'b> Pager<'a, 'b> {
             self.width as u32,
             content_height.min(self.max_y).ceil() as u32,
         );
-        let mut frame = Bitmap::new(width, height);
+        let mut frame = super::frame::raster_bitmap(width, height);
         frame.clear(self.theme.bg);
         let stats = self.draw(&mut frame, 0.0, engine);
         Rendered {
@@ -142,7 +158,7 @@ impl<'a, 'b> Pager<'a, 'b> {
         engine: &mut TextEngine,
     ) -> Slice {
         let (width, rows) = super::frame::raster_size(self.width as u32, height.ceil() as u32);
-        let mut frame = Bitmap::new(width, rows);
+        let mut frame = super::frame::raster_bitmap(width, rows);
         frame.clear(self.theme.bg);
         let stats = self.draw(&mut frame, top, engine);
         Slice {
@@ -198,5 +214,30 @@ impl<'a, 'b> Pager<'a, 'b> {
             }
         }
         engine.stats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::DecodedImage;
+
+    #[test]
+    fn a_fitted_animation_at_the_smallest_integer_coordinate_is_clipped() {
+        assert_eq!(fitted_span(i32::MIN, 1, 2), (i32::MAX, 1));
+    }
+
+    #[test]
+    fn a_fitted_frame_with_more_claimed_pixels_than_bytes_is_skipped() {
+        let mut frame = Bitmap::new(2, 2);
+        let image = DecodedImage {
+            width: 4,
+            height: 1,
+            baseline: 1,
+            // Enough to draw the visible two pixels, but not the complete frame.
+            rgba: vec![255; 8],
+        };
+        copy_opaque(&mut frame, &image, 0, 0);
+        assert_eq!(frame.pixels, vec![0; 16]);
     }
 }

@@ -104,7 +104,7 @@ fn stem_darkening_widens_a_glyph_by_about_the_width_given() {
             coords: 0,
             skew: 0,
         };
-        let entry = engine.raster(key, &font, std::iter::empty(), 40.0);
+        let entry = engine.raster(key, &font, std::iter::empty(), 40.0).unwrap();
         let area = entry.data.iter().map(|&c| f64::from(c)).sum::<f64>() / 3.0 / 255.0;
         let middle = |e: &Entry| {
             let (mut sum, mut weight) = (0.0, 0.0);

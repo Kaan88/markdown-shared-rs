@@ -10,12 +10,25 @@ use std::path::PathBuf;
 /// The server's first line: the protocol's name and version.
 pub const MAGIC: &[u8; 12] = b"MDVPREVIEW7\n";
 
-/// The largest message either side accepts: a frame of 8K by 8K pixels.
-pub const MAX_MESSAGE: usize = 8192 * 8192 * 4 + 64;
-
 /// The widest and tallest pane a server draws, in device pixels: the largest frame a message
 /// carries. A larger [`Request::View`] is drawn at this size.
 pub const MAX_SIDE: u32 = 8192;
+
+const FRAME_PREFIX_BYTES: usize = 12 * 4;
+const EMPTY_TRAILER_BYTES: usize = 6 * 4;
+// The selection count, clipboard lengths, task, gap and complete block reply.
+const EXTRA_TRAILER_BYTES: usize = 4 + 8 + 8 + 4 + 20;
+pub(crate) const MAX_FRAME_BYTES: usize = MAX_SIDE as usize * MAX_SIDE as usize * 4;
+pub(crate) const LEGACY_MAX_MESSAGE: usize = MAX_FRAME_BYTES + 64;
+
+/// The largest message body either side accepts, including a full 8K frame and
+/// its fixed metadata. Variable-length answers use the space left in that body.
+pub const MAX_MESSAGE: usize =
+    MAX_FRAME_BYTES + FRAME_PREFIX_BYTES + EMPTY_TRAILER_BYTES + EXTRA_TRAILER_BYTES;
+
+#[cfg(feature = "server")]
+pub(crate) const LEGACY_FRAME_BYTES: usize =
+    LEGACY_MAX_MESSAGE - FRAME_PREFIX_BYTES - EMPTY_TRAILER_BYTES - EXTRA_TRAILER_BYTES;
 
 /// What the editor asks for. A server applies everything that is waiting and then draws once.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,7 +38,8 @@ pub enum Request {
         text: String,
         base_dir: Option<PathBuf>,
     },
-    /// The pane: its size in device pixels, the device scale and the theme.
+    /// The pane: its size in device pixels, the device scale and the theme. Repeat the
+    /// exact request to get one whole reply when the last frame could not be applied.
     View {
         width: u32,
         height: u32,
@@ -202,21 +216,68 @@ impl Update {
         self.band == Some((0, 0)) && self.shift == 0 && self.pixels.is_empty()
     }
 
+    /// The source line to sync after successfully applying this frame. An acknowledgement
+    /// or an empty frame that clears the preview leaves the source position alone.
+    pub fn page_line(&self) -> Option<f32> {
+        (self.width != 0 && self.height != 0 && !self.is_ack()).then_some(self.line)
+    }
+
     /// Applies the update to the editor's copy of the frame, `width * height * 4` bytes; a copy
-    /// of another size is replaced by a whole frame. False when the update needs a whole frame
-    /// and is only a band (the copy was lost): the caller asks again.
+    /// of another size is replaced by a whole frame. False when the frame cannot be applied
+    /// or its storage cannot be reserved. A failed frame update blanks the old pixels in
+    /// place. Skip acknowledgements before applying updates.
     pub fn apply(&self, frame: &mut Vec<u8>, size: &mut (u32, u32)) -> bool {
-        let Some((row, bytes)) = frame_bytes(
+        let applied = self.apply_copy(frame, size);
+        if !applied && !self.is_ack() {
+            frame.fill(0);
+        }
+        applied
+    }
+
+    /// Takes ownership of a received update. Whole frames move their validated pixel buffer
+    /// into the display without allocating. Bands update an existing display in place and
+    /// acknowledgements leave it alone. False clears the display and sets the size to zero.
+    pub fn apply_owned(self, frame: &mut Vec<u8>, size: &mut (u32, u32)) -> bool {
+        if self.is_ack() {
+            return true;
+        }
+        let applied = if self.band.is_some() {
+            self.apply_copy(frame, size)
+        } else if self.checked_frame().is_some() {
+            *size = (self.width, self.height);
+            *frame = self.pixels;
+            true
+        } else {
+            false
+        };
+        if !applied {
+            *size = (0, 0);
+            *frame = Vec::new();
+        }
+        applied
+    }
+
+    fn checked_frame(&self) -> Option<(usize, usize)> {
+        frame_bytes(
             self.width,
             self.height,
             self.shift,
             self.band,
             self.pixels.len(),
-        ) else {
+        )
+    }
+
+    fn apply_copy(&self, frame: &mut Vec<u8>, size: &mut (u32, u32)) -> bool {
+        let Some((row, bytes)) = self.checked_frame() else {
             return false;
         };
         match self.band {
             None => {
+                if frame.capacity() < bytes
+                    && reserve(frame, bytes - frame.len(), ReceiveBuffer::Display).is_err()
+                {
+                    return false;
+                }
                 frame.clear();
                 frame.extend_from_slice(&self.pixels);
                 *size = (self.width, self.height);
@@ -242,6 +303,48 @@ impl Update {
             }
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReceiveBuffer {
+    Message,
+    Frame,
+    Picture,
+    Display,
+    Selection,
+    Text,
+}
+
+fn reserve<T>(buffer: &mut Vec<T>, count: usize, _kind: ReceiveBuffer) -> io::Result<()> {
+    #[cfg(test)]
+    let count = if FAIL_RESERVE.get() == Some(_kind) {
+        usize::MAX
+    } else {
+        count
+    };
+    buffer
+        .try_reserve_exact(count)
+        .map_err(|_| io::ErrorKind::OutOfMemory.into())
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_RESERVE: std::cell::Cell<Option<ReceiveBuffer>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn without_reservation<T>(kind: ReceiveBuffer, operation: impl FnOnce() -> T) -> T {
+    FAIL_RESERVE.set(Some(kind));
+    let result = operation();
+    FAIL_RESERVE.set(None);
+    result
+}
+
+fn copy_received(bytes: &[u8], kind: ReceiveBuffer) -> io::Result<Vec<u8>> {
+    let mut copy = Vec::new();
+    reserve(&mut copy, bytes.len(), kind)?;
+    copy.extend_from_slice(bytes);
+    Ok(copy)
 }
 
 fn frame_bytes(
@@ -285,6 +388,7 @@ const BLOCK_AT: u32 = 15;
 const BLOCK_OF_LINE: u32 = 17;
 const UNFOLLOW: u32 = 18;
 const PICTURES: u32 = 19;
+const FULL_FRAMES: u32 = 20;
 const UPDATE: u32 = 16;
 
 fn put_u32(out: &mut Vec<u8>, v: u32) {
@@ -329,7 +433,7 @@ impl Fields<'_> {
     }
 
     fn string(&mut self) -> io::Result<String> {
-        String::from_utf8(self.bytes()?.to_vec())
+        String::from_utf8(copy_received(self.bytes()?, ReceiveBuffer::Text)?)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "text is not UTF-8"))
     }
 }
@@ -339,12 +443,27 @@ fn short() -> io::Error {
 }
 
 fn frame(kind: u32, body: &[u8], w: &mut impl Write) -> io::Result<()> {
-    let mut head = Vec::with_capacity(8);
-    put_u32(&mut head, kind);
-    put_u32(&mut head, body.len() as u32);
-    w.write_all(&head)?;
+    if body.len() > LEGACY_MAX_MESSAGE {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    write_header(w, kind, body.len())?;
     w.write_all(body)?;
     w.flush()
+}
+
+/// Advertises that this pipe reader accepts the larger [`MAX_MESSAGE`] for updates.
+/// Send this once before ordinary requests. Earlier version 7 servers skip the message.
+/// It does not count as a request and the server sends no acknowledgement for it.
+pub fn advertise_full_frames(w: &mut impl Write) -> io::Result<()> {
+    frame(FULL_FRAMES, &[], w)
+}
+
+fn write_header(w: &mut impl Write, kind: u32, len: usize) -> io::Result<()> {
+    if len > MAX_MESSAGE {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let len = u32::try_from(len).map_err(|_| io::ErrorKind::InvalidInput)?;
+    w.write_all([kind, len].map(u32::to_le_bytes).as_flattened())
 }
 
 /// Reads one message: its kind and body. `None` at the end of the stream.
@@ -363,7 +482,9 @@ fn read_message(r: &mut impl Read) -> io::Result<Option<(u32, Vec<u8>)>> {
             "message too long",
         ));
     }
-    let mut body = vec![0u8; len];
+    let mut body = Vec::new();
+    reserve(&mut body, len, ReceiveBuffer::Message)?;
+    body.resize(len, 0);
     r.read_exact(&mut body)?;
     Ok(Some((kind, body)))
 }
@@ -458,6 +579,13 @@ pub fn write_request(w: &mut impl Write, req: &Request) -> io::Result<()> {
 /// Reads one request; `None` at the end of the stream. An unknown kind is skipped as `None`
 /// would end the server, so it is read past instead.
 pub fn read_request(r: &mut impl Read) -> io::Result<Option<Request>> {
+    read_request_with_capability(r, || {})
+}
+
+pub(crate) fn read_request_with_capability(
+    r: &mut impl Read,
+    mut full_frames: impl FnMut(),
+) -> io::Result<Option<Request>> {
     loop {
         let Some((kind, body)) = read_message(r)? else {
             return Ok(None);
@@ -523,30 +651,135 @@ pub fn read_request(r: &mut impl Read) -> io::Result<Option<Request>> {
                 cap: f.u32()? != 0,
                 open: f.u32()? != 0,
             },
+            FULL_FRAMES if body.is_empty() => {
+                full_frames();
+                continue;
+            }
             _ => continue,
         };
         return Ok(Some(req));
     }
 }
 
+/// Writes an update for a reader that has not advertised a larger packet limit.
+/// Selection and clipboard fields that need their own packet follow with zero answers
+/// and the same gap position. If the clipboard formats together exceed one packet,
+/// the reply carries plain text up to the last complete character that fits.
 pub fn write_update(w: &mut impl Write, u: &Update) -> io::Result<()> {
-    let mut b = Vec::with_capacity(u.pixels.len() + 48);
-    put_u32(&mut b, u.width);
-    put_u32(&mut b, u.height);
-    put_u32(&mut b, u.top.to_bits());
-    put_u32(&mut b, u.total.to_bits());
-    put_u32(&mut b, u.shift as u32);
+    write_update_with_limit(w, u, LEGACY_MAX_MESSAGE)
+}
+
+pub(crate) fn write_update_with_limit(
+    w: &mut impl Write,
+    u: &Update,
+    limit: usize,
+) -> io::Result<()> {
+    let invalid = io::ErrorKind::InvalidInput;
+    let mut selection = if let Some(rects) = u.selection.as_deref() {
+        let bytes = rects
+            .len()
+            .checked_mul(16)
+            .and_then(|n| n.checked_add(4))
+            .ok_or(invalid)?;
+        Some((rects, bytes))
+    } else {
+        None
+    };
+    let follow_up_trailer = EMPTY_TRAILER_BYTES + 4 * usize::from(u.gap_y.is_some());
+    let metadata_room = limit
+        .checked_sub(FRAME_PREFIX_BYTES + follow_up_trailer)
+        .ok_or(invalid)?;
+    if selection
+        .as_ref()
+        .is_some_and(|(_, bytes)| *bytes > metadata_room)
+    {
+        return Err(invalid.into());
+    }
+    let mut copied = u.copied.as_ref().and_then(|c| {
+        let room = metadata_room.checked_sub(8)?;
+        match c.text.len().checked_add(c.html.len()) {
+            Some(bytes) if bytes <= room => Some(((c.text.as_str(), c.html.as_str()), bytes + 8)),
+            _ => {
+                let end = c.text.floor_char_boundary(room);
+                Some(((&c.text[..end], ""), end + 8))
+            }
+        }
+    });
+
+    let fixed_trailer = follow_up_trailer
+        + 8 * usize::from(u.task.is_some())
+        + u.block
+            .flatten()
+            .map_or(0, |block| 12 + 8 * usize::from(block.at.is_some()));
+    let fixed = FRAME_PREFIX_BYTES
+        .checked_add(u.pixels.len())
+        .and_then(|size| size.checked_add(fixed_trailer))
+        .ok_or(invalid)?;
+    let mut room = limit.checked_sub(fixed).ok_or(invalid)?;
+    write_update_packet(
+        w,
+        u,
+        fixed_trailer,
+        take_fitting(&mut selection, &mut room),
+        take_fitting(&mut copied, &mut room),
+        limit,
+    )?;
+    let follow_up = Update {
+        gap_y: u.gap_y,
+        ..Update::ack(0)
+    };
+    while selection.is_some() || copied.is_some() {
+        let mut room = metadata_room;
+        write_update_packet(
+            w,
+            &follow_up,
+            follow_up_trailer,
+            take_fitting(&mut selection, &mut room),
+            take_fitting(&mut copied, &mut room),
+            limit,
+        )?;
+    }
+    Ok(())
+}
+
+fn take_fitting<T>(field: &mut Option<(T, usize)>, room: &mut usize) -> Option<(T, usize)> {
+    *room = room.checked_sub(field.as_ref()?.1)?;
+    field.take()
+}
+
+fn write_update_packet(
+    w: &mut impl Write,
+    u: &Update,
+    fixed_trailer: usize,
+    selection: Option<(&[[f32; 4]], usize)>,
+    copied: Option<((&str, &str), usize)>,
+    limit: usize,
+) -> io::Result<()> {
     let (has, first, count) = u.band.map_or((0, 0, 0), |(a, n)| (1, a, n));
-    put_u32(&mut b, has);
-    put_u32(&mut b, first);
-    put_u32(&mut b, count);
-    put_u32(&mut b, u.micros);
-    put_u32(&mut b, u.answers);
-    put_u32(&mut b, u.line.to_bits());
-    put_bytes(&mut b, &u.pixels);
-    match &u.selection {
+    let pixels = u32::try_from(u.pixels.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let prefix = [
+        u.width,
+        u.height,
+        u.top.to_bits(),
+        u.total.to_bits(),
+        u.shift as u32,
+        has,
+        first,
+        count,
+        u.micros,
+        u.answers,
+        u.line.to_bits(),
+        pixels,
+    ]
+    .map(u32::to_le_bytes);
+    let prefix = prefix.as_flattened();
+    let selection_bytes = selection.map_or(0, |(_, bytes)| bytes);
+    let mut b = Vec::new();
+    b.try_reserve_exact(fixed_trailer + selection_bytes)
+        .map_err(|_| io::ErrorKind::OutOfMemory)?;
+    match selection {
         None => put_u32(&mut b, 0),
-        Some(rects) => {
+        Some((rects, _)) => {
             put_u32(&mut b, 1);
             put_u32(&mut b, rects.len() as u32);
             for r in rects {
@@ -556,14 +789,8 @@ pub fn write_update(w: &mut impl Write, u: &Update) -> io::Result<()> {
             }
         }
     }
-    match &u.copied {
-        None => put_u32(&mut b, 0),
-        Some(c) => {
-            put_u32(&mut b, 1);
-            put_bytes(&mut b, c.text.as_bytes());
-            put_bytes(&mut b, c.html.as_bytes());
-        }
-    }
+    put_u32(&mut b, u32::from(copied.is_some()));
+    let clipboard_start = b.len();
     match u.task {
         None => put_u32(&mut b, 0),
         Some((at, checked)) => {
@@ -609,16 +836,37 @@ pub fn write_update(w: &mut impl Write, u: &Update) -> io::Result<()> {
     }
     // Written only when there is one, so every other update keeps its bytes; a reader too old
     // to know it reads past the end. A picture the message cannot carry is left out.
-    if let Some(p) = u.picture.as_ref().filter(|p| p.is_whole())
-        && b.len() + p.rgba.len() + 20 <= MAX_MESSAGE
-    {
-        put_u32(&mut b, 1);
-        put_u32(&mut b, p.width);
-        put_u32(&mut b, p.height);
-        put_u32(&mut b, p.capped as u32);
-        put_bytes(&mut b, &p.rgba);
+    let size = prefix
+        .len()
+        .checked_add(u.pixels.len())
+        .and_then(|size| size.checked_add(b.len()))
+        .and_then(|size| size.checked_add(copied.map_or(0, |(_, bytes)| bytes)))
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let picture = u.picture.as_ref().filter(|p| p.is_whole()).and_then(|p| {
+        let total = size.checked_add(20)?.checked_add(p.rgba.len())?;
+        (total <= limit).then_some((p, total))
+    });
+    write_header(w, UPDATE, picture.map_or(size, |(_, total)| total))?;
+    w.write_all(prefix)?;
+    w.write_all(&u.pixels)?;
+    // A clipboard reply can take almost an entire packet. Write the borrowed strings
+    // directly, the same way as the frame and picture pixels.
+    if let Some(((text, html), _)) = copied {
+        w.write_all(&b[..clipboard_start])?;
+        for value in [text, html] {
+            w.write_all(&(value.len() as u32).to_le_bytes())?;
+            w.write_all(value.as_bytes())?;
+        }
+        w.write_all(&b[clipboard_start..])?;
+    } else {
+        w.write_all(&b)?;
     }
-    frame(UPDATE, &b, w)
+    if let Some((p, _)) = picture {
+        let header = [1, p.width, p.height, p.capped as u32, p.rgba.len() as u32];
+        w.write_all(header.map(u32::to_le_bytes).as_flattened())?;
+        w.write_all(&p.rgba)?;
+    }
+    w.flush()
 }
 
 /// Reads one update; `None` at the end of the stream (the server ended).
@@ -645,10 +893,11 @@ pub fn read_update(r: &mut impl Read) -> io::Result<Option<Update>> {
         let pixels = f.bytes()?;
         frame_bytes(width, height, shift, band, pixels.len())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid preview frame"))?;
-        let pixels = pixels.to_vec();
+        let pixels = copy_received(pixels, ReceiveBuffer::Frame)?;
         let selection = if f.u32()? != 0 {
             let n = f.count(16)?;
-            let mut rects = Vec::with_capacity(n);
+            let mut rects = Vec::new();
+            reserve(&mut rects, n, ReceiveBuffer::Selection)?;
             for _ in 0..n {
                 rects.push([f.f32()?, f.f32()?, f.f32()?, f.f32()?]);
             }
@@ -697,19 +946,20 @@ pub fn read_update(r: &mut impl Read) -> io::Result<Option<Update>> {
         // An update from a server that writes no picture ends here.
         let picture = if !f.0.is_empty() && f.u32()? != 0 {
             let (width, height, capped) = (f.u32()?, f.u32()?, f.u32()? != 0);
-            let picture = Picture {
-                width,
-                height,
-                rgba: f.bytes()?.to_vec(),
-                capped,
-            };
-            if !picture.is_whole() {
+            let rgba = f.bytes()?;
+            if !Picture::has_whole_pixels(width, height, rgba.len()) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "invalid preview picture",
                 ));
             }
-            Some(picture)
+            let rgba = copy_received(rgba, ReceiveBuffer::Picture)?;
+            Some(Picture {
+                width,
+                height,
+                rgba,
+                capped,
+            })
         } else {
             None
         };
@@ -734,6 +984,10 @@ pub fn read_update(r: &mut impl Read) -> io::Result<Option<Update>> {
         }));
     }
 }
+
+#[cfg(test)]
+#[path = "wire_budget_tests.rs"]
+mod budget_tests;
 
 /// Reads the server's first line; false when it is not [`MAGIC`].
 pub fn read_magic(r: &mut impl Read) -> bool {
@@ -901,6 +1155,118 @@ mod tests {
     /// A picture goes over the pipe only when there is one: an update with none keeps the bytes
     /// it had before pictures were answered, and one from such a server reads as none.
     #[test]
+    fn a_message_body_is_reserved_before_it_is_read() {
+        let mut data = &write_test_update()[..];
+        let original = data.len();
+        let error =
+            without_reservation(ReceiveBuffer::Message, || read_update(&mut data)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
+        assert_eq!(data.len(), original - 8);
+    }
+
+    #[test]
+    fn a_received_frame_copy_can_fail_to_reserve() {
+        let error = without_reservation(ReceiveBuffer::Frame, || {
+            read_update(&mut &write_test_update()[..])
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
+    }
+
+    #[test]
+    fn a_received_picture_copy_can_fail_to_reserve() {
+        let error = without_reservation(ReceiveBuffer::Picture, || {
+            read_update(&mut &write_test_update()[..])
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
+    }
+
+    #[test]
+    fn malformed_picture_dimensions_are_rejected_before_its_copy() {
+        let mut packet = write_test_update();
+        let width = packet.len() - 20;
+        packet[width..width + 4].copy_from_slice(&2u32.to_le_bytes());
+        let error = without_reservation(ReceiveBuffer::Picture, || {
+            read_update(&mut packet.as_slice())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_failed_borrowed_display_reservation_blanks_the_old_pixels_in_place() {
+        let update = read_update(&mut &write_test_update()[..]).unwrap().unwrap();
+        let mut pixels = vec![71; 4];
+        let mut size = (1, 1);
+        let result = without_reservation(ReceiveBuffer::Display, || {
+            update.apply(&mut pixels, &mut size)
+        });
+        assert!(!result);
+        assert_eq!(size, (1, 1));
+        assert_eq!(pixels, [0; 4]);
+    }
+
+    fn write_test_update() -> Vec<u8> {
+        let update = Update {
+            width: 64,
+            height: 1,
+            pixels: vec![61; 256],
+            picture: Some(Picture {
+                width: 1,
+                height: 1,
+                rgba: vec![50; 4],
+                capped: false,
+            }),
+            ..Update::default()
+        };
+        let mut packet = Vec::new();
+        write_update(&mut packet, &update).unwrap();
+        packet
+    }
+
+    #[test]
+    fn preview_packets_stream_the_original_frame_and_picture_buffers() {
+        struct PixelWrites<'a> {
+            frame: &'a [u8],
+            picture: &'a [u8],
+            seen: (bool, bool),
+        }
+
+        impl Write for PixelWrites<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.seen.0 |= std::ptr::eq(bytes, self.frame);
+                self.seen.1 |= std::ptr::eq(bytes, self.picture);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let update = Update {
+            width: 1,
+            height: 2,
+            pixels: vec![70; 8],
+            picture: Some(Picture {
+                width: 1,
+                height: 1,
+                rgba: vec![50; 4],
+                capped: false,
+            }),
+            ..Update::ack(1)
+        };
+        let mut writer = PixelWrites {
+            frame: &update.pixels,
+            picture: &update.picture.as_ref().unwrap().rgba,
+            seen: (false, false),
+        };
+        write_update(&mut writer, &update).unwrap();
+        assert_eq!(writer.seen, (true, true));
+    }
+
+    #[test]
     fn a_picture_is_written_only_when_there_is_one_and_a_broken_one_is_refused() {
         let plain = Update {
             task: Some((4, false)),
@@ -967,15 +1333,14 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_band_never_shifts_the_kept_pixels() {
-        let mut frame: Vec<u8> = (0..12).collect();
-        let kept = frame.clone();
+    fn an_invalid_update_blanks_the_display_instead_of_shifting_stale_pixels() {
         let mut size = (1, 3);
         for (width, height, shift, band) in [
             (1, 3, 1, Some((3, 1))),
             (1, 3, 4, Some((2, 1))),
             (u32::MAX, u32::MAX, 0, None),
         ] {
+            let mut frame: Vec<u8> = (1..=12).collect();
             let update = Update {
                 width,
                 height,
@@ -985,8 +1350,12 @@ mod tests {
                 ..Update::default()
             };
             assert!(!update.apply(&mut frame, &mut size));
-            assert_eq!(frame, kept);
+            assert_eq!(frame, [0; 12]);
             assert_eq!(size, (1, 3));
+            assert!(!update.clone().apply_owned(&mut frame, &mut size));
+            assert!(frame.is_empty());
+            assert_eq!(size, (0, 0));
+            size = (1, 3);
             let mut wire = Vec::new();
             write_update(&mut wire, &update).unwrap();
             assert!(read_update(&mut wire.as_slice()).is_err());

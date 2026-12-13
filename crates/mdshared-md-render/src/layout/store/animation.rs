@@ -138,7 +138,11 @@ impl ImageStore {
         entry.anim = Some(Anim::new(self.play.tick));
         self.play.count += 1;
         if self.make_room(id) {
-            self.start(id, bytes.into_owned());
+            if let Some(bytes) = owned_animation_bytes(bytes) {
+                self.start(id, bytes);
+            } else {
+                self.still(id);
+            }
         }
     }
 
@@ -250,7 +254,7 @@ impl ImageStore {
         let entry = self.entries.get_mut(id as usize)?;
         if let (Some(anim), Slot::Ready(full)) = (entry.anim.as_mut(), &entry.slot) {
             let (dw, dh) = (w.round().max(1.0) as u32, h.round().max(1.0) as u32);
-            let small = dw * 2 < full.width || dh * 2 < full.height;
+            let small = crate::anim::below_half((dw, dh), (full.width, full.height));
             let size = small.then_some((dw, dh));
             if anim.size != size {
                 // Another zoom or width: frames kept for the old box are of no use.
@@ -459,6 +463,62 @@ impl ImageStore {
         anim.drawn = None;
         self.release(id, anim);
     }
+}
+
+fn owned_animation_bytes(bytes: Cow<'_, [u8]>) -> Option<Vec<u8>> {
+    match bytes {
+        Cow::Owned(bytes) => Some(bytes),
+        Cow::Borrowed(bytes) => {
+            let mut copy = Vec::new();
+            let count = bytes.len();
+            #[cfg(test)]
+            let count = if FAIL_ANIMATION_BYTES.get() {
+                usize::MAX
+            } else {
+                count
+            };
+            copy.try_reserve_exact(count).ok()?;
+            copy.extend_from_slice(bytes);
+            Some(copy)
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_ANIMATION_BYTES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+#[test]
+fn an_owned_animation_body_moves_even_when_borrowed_bytes_cannot_be_reserved() {
+    let body = vec![1, 2, 3];
+    let original = body.as_ptr();
+    FAIL_ANIMATION_BYTES.set(true);
+    let owned = owned_animation_bytes(Cow::Owned(body));
+    FAIL_ANIMATION_BYTES.set(false);
+    let owned = owned.unwrap();
+    assert_eq!(owned.as_ptr(), original);
+}
+
+#[cfg(test)]
+#[test]
+fn a_remote_animation_keeps_its_decoded_still_when_the_body_copy_fails() {
+    let url = "https://example.com/animated.gif";
+    let doc = mdshared_md_core::parse(&format!("![picture]({url})"));
+    let options = crate::Options::light();
+    let body = include_bytes!("../../../../../fixtures/md/assets/anim.gif");
+    let expected = crate::image::decode(body).unwrap();
+    let mut renderer = crate::layout::DocumentRenderer::new();
+    renderer.set_animation(true);
+    renderer.layout(&doc, &options);
+    renderer.view_frame_sized(&doc, &options, 0.0, (300, 200));
+    FAIL_ANIMATION_BYTES.set(true);
+    let arrived = renderer.remote_arrived(url, Some(body), 1.0);
+    FAIL_ANIMATION_BYTES.set(false);
+    assert!(arrived);
+    assert_eq!(renderer.image_stats().playing, 0);
+    assert_eq!(renderer.image_pixels(0).unwrap().rgba, expected.rgba);
 }
 
 /// When a frame put up at `now` counts as shown: when it was due, so delays do not drift, unless

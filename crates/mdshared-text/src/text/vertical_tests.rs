@@ -35,20 +35,22 @@ fn legacy_mask_in(scaler: &mut Scaler<'_>, glyph: u16, sub: u8, format: Format) 
 }
 
 fn mask(engine: &mut TextEngine, font: &FontData, glyph: u16, size: f32, sub: u8) -> Entry {
-    engine.raster(
-        Key {
-            font: font.data.id(),
-            index: 0,
-            glyph,
-            size: size.to_bits(),
-            sub,
-            coords: 0,
-            skew: 0,
-        },
-        font,
-        std::iter::empty(),
-        size,
-    )
+    engine
+        .raster(
+            Key {
+                font: font.data.id(),
+                index: 0,
+                glyph,
+                size: size.to_bits(),
+                sub,
+                coords: 0,
+                skew: 0,
+            },
+            font,
+            std::iter::empty(),
+            size,
+        )
+        .unwrap()
 }
 
 #[cfg(windows)]

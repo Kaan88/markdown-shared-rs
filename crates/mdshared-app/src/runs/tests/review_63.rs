@@ -824,7 +824,11 @@ fn forward_parts_uses_the_same_library_root_to_create_save_and_list() {
         .unwrap();
     let (listed, unread) = list_all(&alias);
     assert!(unread.is_empty());
-    assert_eq!(listed[0].library, m.library);
+    // The scratch root can come from a short name or a symlink in the temp path.
+    assert_eq!(
+        std::fs::canonicalize(&listed[0].library).unwrap(),
+        std::fs::canonicalize(&m.library).unwrap(),
+    );
     assert_eq!(listed[0].path, path);
     assert_eq!(listed[0].record, record);
 
