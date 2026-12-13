@@ -209,16 +209,27 @@ pub fn listing<'a>(library: &'a Library, file: &Path) -> Option<(&'a Group, &'a 
         .entries()
         .find(|(_, e)| same_note(&e.path, file))
         .or_else(|| {
-            if let Some(wanted) = file_identity(file) {
-                return library
-                    .entries()
-                    .find(|(_, e)| file_identity(&e.path).as_ref() == Some(&wanted));
-            }
-            let wanted = std::fs::canonicalize(file).ok()?;
-            library
-                .entries()
-                .find(|(_, e)| std::fs::canonicalize(&e.path).is_ok_and(|p| same_path(&p, &wanted)))
+            let names = resolved_match(file);
+            library.entries().find(|(_, e)| names(&e.path))
         })
+}
+
+/// Compares candidates against one reference, including aliases with different names.
+pub(crate) fn resolved_match(file: &Path) -> impl Fn(&Path) -> bool {
+    let identity = file_identity(file);
+    let canonical = std::cell::OnceCell::new();
+    move |path| {
+        if same_note(path, file) {
+            return true;
+        }
+        if let (Some(expected), Some(actual)) = (&identity, file_identity(path)) {
+            return *expected == actual;
+        }
+        same_path(
+            canonical.get_or_init(|| canonical_or_absolute(file)),
+            &canonical_or_absolute(path),
+        )
+    }
 }
 
 #[cfg(unix)]

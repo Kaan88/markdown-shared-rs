@@ -496,19 +496,41 @@ fn no_hard_links(e: &io::Error) -> bool {
 /// rename (the other name keeps the old bytes); so are what a rename never carries, a Windows
 /// file's own access list and its alternate streams.
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_checked(path, bytes, || Ok(()))
+    replace_inner(path, bytes, true, || Ok(()))
 }
 
 /// Stages the replacement in full before asking whether it can still be published. On
-/// refusal the temporary goes away and the target is left alone.
+/// refusal the temporary goes away. The check reads the same resolved target that will
+/// be renamed over. The caller's path must still refer to it before publication.
+#[cfg(feature = "full")]
 pub(crate) fn replace_checked(
     path: &Path,
     bytes: &[u8],
+    check: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let target = std::fs::canonicalize(path)?;
+    replace_inner(&target, bytes, false, || {
+        before_checked_publish(path);
+        check(&target)?;
+        if std::fs::canonicalize(path)? != target || !target.symlink_metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("the replacement path changed: {}", path.display()),
+            ));
+        }
+        Ok(())
+    })
+}
+
+fn replace_inner(
+    path: &Path,
+    bytes: &[u8],
+    follow: bool,
     check: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     use std::io::Write;
     let target = match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)?,
+        Ok(m) if follow && m.file_type().is_symlink() => std::fs::canonicalize(path)?,
         Ok(m) if !m.is_file() => return Err(not_a_file(path)),
         Ok(_) => path.to_path_buf(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
@@ -551,6 +573,24 @@ pub(crate) fn replace_checked(
         let _ = d.sync_all();
     }
     Ok(())
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn before_checked_publish(path: &Path) {
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_CHECKED_PUBLISH.with(|hook| hook.borrow_mut().take()) {
+        hook(path);
+    }
+    let _ = path;
+}
+
+#[cfg(all(test, feature = "full"))]
+type PublishHook = Box<dyn FnOnce(&Path)>;
+
+#[cfg(all(test, feature = "full"))]
+thread_local! {
+    pub(crate) static BEFORE_CHECKED_PUBLISH: std::cell::RefCell<Option<PublishHook>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn not_a_file(path: &Path) -> io::Error {

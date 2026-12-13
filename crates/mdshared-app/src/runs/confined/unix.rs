@@ -267,7 +267,12 @@ impl Folder {
         Ok(())
     }
 
-    pub(super) fn replace(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
+    pub(super) fn replace(
+        &self,
+        name: &OsStr,
+        bytes: &[u8],
+        check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         // Opened only to ask what it is; `O_NONBLOCK` so a pipe under the name does not wait.
         let old = File::from(open_at(
             &self.dir,
@@ -299,7 +304,7 @@ impl Folder {
                 Err(e) => return Err(e),
             };
             self.fill(made, &temp, bytes, Some(mode))?;
-            if let Err(e) = rename_at(&self.dir, &temp, name) {
+            if let Err(e) = check().and_then(|()| rename_at(&self.dir, &temp, name)) {
                 unlink_at(&self.dir, &temp);
                 return Err(e);
             }

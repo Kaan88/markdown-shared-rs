@@ -453,6 +453,9 @@ index has the call to start from.
 | Settings file (`key=value`, atomic save, the data folder) | `settings` |
 | Paths and files read with change stamps; safe replace | `paths`, `files` |
 | Edit group files in a library shared by multiple apps | Hold `library::LibraryLock` through the read, check and replace. Use `library::move_listing` for both edits in a cross-group move. [Library and run writes](features/release-library-run-writes.md) |
+| Coordinate library puts, order saves and opened-log updates | Use `put_note_coordinated`, `Order::write_coordinated` or `Order::write_merged_coordinated`, and `record_open_coordinated`. Retry the whole edit on `WouldBlock`. [Library and run writes](features/release-library-run-writes.md) |
+| Apply a move from a bounded library scan | Carry each group's bytes in a `moves::CheckedGroup`. Use `preflight_with_groups` and `write_with_groups`. Reload the move record before retrying Undo after a checkpoint failure. [Library and run writes](features/release-library-run-writes.md) |
+| Save or remove the exact run record reviewed by the caller | Keep the token from `runs::load_with_revision` and use `Record::close_if_revision` or `runs::remove_if_revision`. [Library and run writes](features/release-library-run-writes.md) |
 | Recent files; where the user was in each | `recents`, `places` |
 | One running instance, hand a second launch's files to it | `single`, `single_mutex` (Windows), `folder_lock`; `mdshared_ui::handover` brings the hand-over to a winit window |
 | Watching open files or a folder | `watch`, `dirwatch` |

@@ -120,7 +120,7 @@ fn a_source_cut_while_undo_puts_the_notes_back_leaves_the_run_to_be_undone_again
         "{first:?}"
     );
     assert_eq!(read(&m.source.path), m.source.after);
-    assert_eq!(read(&m.dest.file.path), m.dest.file.before);
+    assert_eq!(read(&m.dest.file.path), m.dest.file.after);
     assert!(m.new.iter().all(|note| note.path.is_file()));
     assert_eq!(
         load(&path, &m.library).unwrap().state,
@@ -131,7 +131,10 @@ fn a_source_cut_while_undo_puts_the_notes_back_leaves_the_run_to_be_undone_again
     let second = m.undo(&path);
     assert!(second.refusal.is_none(), "{second:?}");
     assert!(second.failures.is_empty(), "{second:?}");
-    assert_eq!(second.restored, std::slice::from_ref(&m.source.path));
+    assert_eq!(
+        second.restored,
+        vec![m.source.path.clone(), m.dest.file.path.clone()]
+    );
     assert_eq!(read(&m.source.path), m.source.before);
     assert_eq!(read(&m.dest.file.path), m.dest.file.before);
     assert_eq!(second.removed_notes.len(), 2, "{second:?}");
@@ -564,7 +567,18 @@ fn close_if_current_preserves_a_newer_original_saved_before_the_lock() {
     closed.state = State::Done;
     closed.close_if_current(&path, &m.library, &saved).unwrap();
     assert_eq!(load(&path, &m.library), Some(closed.clone()));
-    closed.remove_if_current(&path, &m.library).unwrap();
+    let (other, library, mut changed) = (path.clone(), m.library.clone(), closed.clone());
+    changed
+        .instruction
+        .push_str(" changed before cleanup locked");
+    BEFORE_RUN_LOCK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || changed.close(&other, &library).unwrap()));
+    });
+    assert!(closed.remove_if_current(&path, &m.library).is_err());
+    load(&path, &m.library)
+        .unwrap()
+        .remove_if_current(&path, &m.library)
+        .unwrap();
     assert!(!path.exists());
 }
 
@@ -630,14 +644,17 @@ fn recovery_approval_cannot_clear_a_new_marker_or_a_changed_record() {
 }
 
 #[test]
-fn rewrite_preserves_a_save_that_lands_after_its_record_checkpoint() {
+fn rewrite_preserves_a_save_that_lands_after_staging() {
     let m = Making::new();
     let (path, mut record) = start_rewrite(&m.library, "Rewrite", None, &m.source.path).unwrap();
     let expected = record.clone();
     let on_disk = load(&path, &m.library).unwrap();
     let file = m.source.path.clone();
-    AFTER_REWRITE_CHECKPOINT.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move || write_file(&file, "A later save")));
+    crate::files::BEFORE_CHECKED_PUBLISH.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| {
+            assert!(file.with_file_name("wiki-dump.md.part").is_file());
+            write_file(&file, "A later save");
+        }));
     });
     assert!(rewrite_into(&path, &mut record, &m.library, &m.source).is_err());
     assert_eq!(read(&m.source.path), "A later save");
@@ -708,7 +725,7 @@ fn the_last_parts_digest_check_is_after_the_replacement_is_staged() {
         *h.borrow_mut() = Some(Box::new(move || {
             BEFORE_DIGEST.with(|h| {
                 *h.borrow_mut() = Some(Box::new(move |checked| {
-                    if same_path(checked, &file) {
+                    if same_file(checked, &file) {
                         assert!(
                             file.with_file_name("wiki-dump.md.part").is_file(),
                             "the digest check ran before the temporary file was written"
@@ -726,6 +743,286 @@ fn the_last_parts_digest_check_is_after_the_replacement_is_staged() {
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_eq!(read(&m.source.path), "A later save");
     assert_eq!(load(&path, &m.library), Some(original));
+}
+
+#[test]
+fn separate_rewrite_runs_cannot_publish_the_same_reviewed_note() {
+    let m = Making::new();
+    let (path, mut first) = start_rewrite(&m.library, "First", None, &m.source.path).unwrap();
+    let (other, mut second) = start_rewrite(&m.library, "Second", None, &m.source.path).unwrap();
+    let file = m.source.clone();
+    let library = m.library.clone();
+    crate::files::BEFORE_CHECKED_PUBLISH.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| {
+            let why = rewrite_into(&other, &mut second, &library, &file).unwrap_err();
+            let busy = io::Error::from(io::ErrorKind::WouldBlock);
+            assert_eq!(
+                why,
+                format!("The record could not be written, so nothing was: {busy}")
+            );
+            assert!(load(&other, &library).unwrap().originals.is_empty());
+        }));
+    });
+    rewrite_into(&path, &mut first, &m.library, &m.source).unwrap();
+    assert_eq!(read(&m.source.path), m.source.after);
+}
+
+#[test]
+fn a_save_during_staging_survives_signed_and_confined_restores() {
+    for unsigned in [false, true] {
+        let m = Making::new();
+        let (path, mut record) =
+            start_rewrite(&m.library, "Rewrite", None, &m.source.path).unwrap();
+        rewrite_into(&path, &mut record, &m.library, &m.source).unwrap();
+        if unsigned {
+            write_file(&path, &seal::without_signature(&read(&path)));
+        }
+        let record = load(&path, &m.library).unwrap();
+        let file = m.source.path.clone();
+        crate::files::BEFORE_CHECKED_PUBLISH.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_| write_file(&file, "Saved during restore")));
+        });
+        let report = undo(&path, &record, &m.library, &mut TestGate::new());
+        assert!(
+            report.restored.is_empty() && !report.failures.is_empty(),
+            "{report:?}"
+        );
+        assert_eq!(read(&m.source.path), "Saved during restore");
+        let pending = load(&path, &m.library).unwrap();
+        assert_eq!(pending.state, State::UndoPending);
+        assert!(!pending.originals[0].written.is_empty());
+    }
+}
+
+#[test]
+fn a_destination_or_made_note_changed_during_staging_refuses_the_cut_and_can_retry() {
+    for change_made in [false, true] {
+        let m = Making::new();
+        let (path, mut record) = before_the_source(&m);
+        let expected = record.clone();
+        let changed = if change_made {
+            &m.new[0].path
+        } else {
+            &m.dest.file.path
+        };
+        let saved = read(changed);
+        let other = changed.clone();
+        crate::files::BEFORE_CHECKED_PUBLISH.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_| {
+                write_file(&other, "Saved during the cut")
+            }));
+        });
+        let error = record
+            .write_parts_source(&path, &m.library, &m.source.after, &[])
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(load(&path, &m.library), Some(expected));
+        assert_eq!(read(&m.source.path), m.source.before);
+        write_file(changed, &saved);
+        record
+            .write_parts_source(&path, &m.library, &m.source.after, &[])
+            .unwrap();
+    }
+}
+
+#[test]
+fn parts_undo_checks_the_source_during_made_note_cleanup_and_retires_the_cut_only_on_success() {
+    let m = Making::new();
+    let path = m.complete();
+    let record = load(&path, &m.library).unwrap();
+    let source = m.source.clone();
+    let mut bin = HookBin(Some(Box::new(move |_| {
+        write_file(&source.path, &source.after)
+    })));
+    let stopped = undo_with(&path, &record, &m.library, &mut TestGate::new(), &mut bin);
+    assert_eq!(stopped.removed_notes.len(), 1, "{stopped:?}");
+    assert_eq!(read(&m.source.path), m.source.after);
+    let retry = load(&path, &m.library).unwrap();
+    assert_eq!(retry.state, State::UndoPending);
+    assert_eq!(retry.originals[0].written, record.originals[0].written);
+    let done = m.undo(&path);
+    assert_eq!(done.removed_notes.len(), 1, "{done:?}");
+    assert_eq!(read(&m.source.path), m.source.before);
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
+}
+
+type BinHook = Box<dyn FnOnce(&Path)>;
+struct HookBin(Option<BinHook>);
+
+impl Bin for HookBin {
+    fn recycle(&mut self, path: &Path) -> Result<(), String> {
+        if let Some(hook) = self.0.take() {
+            hook(path);
+        }
+        std::fs::remove_file(path).map_err(|e| e.to_string())
+    }
+}
+
+#[test]
+fn a_library_writer_cannot_insert_a_link_between_the_last_scan_and_disposal() {
+    let m = Making::new();
+    let path = m.complete();
+    let record = load(&path, &m.library).unwrap();
+    let lib = m.library.clone();
+    let second = lib.join("Second.md");
+    let mut bin = HookBin(Some(Box::new(move |note| {
+        let error = library::put::put_note_coordinated(&second, &[], note, &lib).unwrap_err();
+        assert!(matches!(error, library::put::CoordinatedPutError::Lock(e)
+            if e.kind() == io::ErrorKind::WouldBlock));
+    })));
+    let report = undo_with(&path, &record, &m.library, &mut TestGate::new(), &mut bin);
+    assert!(bin.0.is_none());
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+}
+
+#[test]
+fn undo_keeps_its_note_claim_when_the_library_guard_is_busy() {
+    let (dir, library, path, record) = split("blocked-disposal");
+    let lock = library::LibraryLock::try_acquire(&library).unwrap();
+    let stopped = undo(&path, &record, &library, &mut TestGate::new());
+    assert!(
+        stopped.removed_notes.is_empty() && !stopped.failures.is_empty(),
+        "{stopped:?}"
+    );
+    let saved = load(&path, &library).unwrap();
+    assert!(saved.notes[0].created && saved.notes[0].path.is_file());
+    assert_eq!(saved.state, State::UndoPending);
+    drop(lock);
+    let done = undo(&path, &saved, &library, &mut TestGate::new());
+    assert_eq!(done.removed_notes, [saved.notes[0].path.clone()]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn ordinary_and_parts_undo_keep_a_note_listed_through_a_differently_named_alias() {
+    let (dir, library, path, record) = split("alias-undo");
+    let m = Making::new();
+    let run = m.complete();
+    for (library, path, record, note) in [
+        (&library, &path, record.clone(), &record.notes[0].path),
+        (
+            &m.library,
+            &run,
+            load(&run, &m.library).unwrap(),
+            &m.new[0].path,
+        ),
+    ] {
+        let alias = note.with_file_name("reference.md");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(note, &alias).unwrap();
+        #[cfg(windows)]
+        std::fs::hard_link(note, &alias).unwrap();
+        let link = crate::library::tree::link_path(library, &alias);
+        write_file(
+            &library.join("Second.md"),
+            &format!(
+                "# Second\n\n{}\n",
+                crate::library::link_line("Alias", &link)
+            ),
+        );
+        let done = undo(path, &record, library, &mut TestGate::new());
+        assert!(note.is_file(), "{done:?}");
+        assert!(done.held_back.contains(note), "{done:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_approval_of_one_legacy_marker_cannot_clear_a_second_identical_legacy_marker() {
+    let m = Making::new();
+    let path = m.complete();
+    let marker = path.with_extension("undo-intent");
+    let legacy = "Undo started. Check the library and run record before clearing this intent.\n";
+    write_file(&marker, legacy);
+    let approval = read_undo_intent(&path).unwrap();
+    assert_ne!(read(&marker), legacy);
+    write_file(&marker, legacy);
+    assert!(clear_undo_intent_if_current(&path, &approval).is_err());
+    assert_eq!(read(&marker), legacy);
+    let current = read_undo_intent(&path).unwrap();
+    clear_undo_intent_if_current(&path, &current).unwrap();
+}
+
+#[test]
+fn an_incomplete_row_changes_the_exact_record_revision_even_if_it_parses_the_same() {
+    let m = Making::new();
+    let (path, _) = m.start();
+    write_file(&path, &seal::without_signature(&read(&path)));
+    let (record, token) = load_with_revision(&path, &m.library).unwrap();
+    let raw = read(&path);
+    let changed = raw.replacen("\"notes\": [", "\"notes\": [{},", 1);
+    assert_ne!(changed, raw);
+    write_file(&path, &changed);
+    assert_eq!(load(&path, &m.library), Some(record.clone()));
+    assert!(record.close_if_current(&path, &m.library, &record).is_err());
+    assert!(record.remove_if_current(&path, &m.library).is_err());
+    assert!(record.close_if_revision(&path, &m.library, &token).is_err());
+    assert!(remove_if_revision(&path, &token).is_err());
+    assert_eq!(read(&path), changed);
+}
+
+#[test]
+fn exact_cleanup_checks_the_revision_after_taking_the_run_lock() {
+    let m = Making::new();
+    let (path, mut record) = m.start();
+    let (_, token) = load_with_revision(&path, &m.library).unwrap();
+    let other = path.clone();
+    let library = m.library.clone();
+    record.instruction.push_str(" Saved just before the lock");
+    BEFORE_RUN_LOCK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || record.close(&other, &library).unwrap()));
+    });
+    assert_eq!(
+        remove_if_revision(&path, &token).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    let (saved, token) = load_with_revision(&path, &m.library).unwrap();
+    assert!(saved.instruction.ends_with("Saved just before the lock"));
+    let next = saved.close_if_revision(&path, &m.library, &token).unwrap();
+    remove_if_revision(&path, &next).unwrap();
+    assert!(!path.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_does_not_wait_on_a_fifo_step_log_or_colliding_note() {
+    let dir = scratch("run-fifo");
+    let library = dir.join("library");
+    std::fs::create_dir_all(library.join(RUNS_DIR)).unwrap();
+    let req = plan(
+        &library,
+        &source(&dir),
+        &[("One", "# One\n", &[]), ("Two", "# Two\n", &[])],
+    );
+    let secs = 1_795_000_000;
+    let marker = library
+        .join(RUNS_DIR)
+        .join(stamp(secs, Kind::Notes))
+        .with_extension("done");
+    std::fs::create_dir_all(req.notes[0].path.parent().unwrap()).unwrap();
+    for fifo in [&marker, &req.notes[0].path] {
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let (send, receive) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = write_at(&req, &mut TestGate::new(), secs, &utc(secs));
+        send.send(result).unwrap();
+    });
+    let report = receive
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("a FIFO held the run");
+    worker.join().unwrap();
+    assert_eq!(report.notes_written.len(), 1);
+    assert_eq!(report.note_failures.len(), 1);
+    assert!(report.record_path.unwrap().with_extension("done").exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

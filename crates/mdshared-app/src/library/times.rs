@@ -31,7 +31,8 @@ use crate::{files, fmt, paths, settings};
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The log of opens, in the library folder beside the group files.
 pub const OPENED_FILE: &str = "opened.ini";
@@ -173,62 +174,62 @@ impl Times {
 /// is not there is made new. A file of that name that holds anything else, is not UTF-8 text,
 /// is not a file or cannot be read is left as it is, and the error says so in words an app can
 /// show (review of mdedit #53, F17). The log is read and written whole, through a temporary
-/// file and a rename ([`settings::write_atomic`]). The same library lock is taken by every
-/// participating writer. This call is for a worker: it retries a busy lock for up to 750 ms
-/// before returning [`io::ErrorKind::WouldBlock`]. When the log
+/// file and a rename ([`settings::write_atomic`]). Calls in the same process are serialized.
+/// Use [`record_open_coordinated`] when multiple applications write the same log. When the log
 /// already holds a later open of the note, the later one is kept, and the log stays newest first.
 /// A `when` before 1970 is written as 1970.
 pub fn record_open(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = norm(&paths::canonical_or_absolute(dir));
+    let lock = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key)
+        .or_default()
+        .clone();
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    write_open(dir, note, when)
+}
+
+/// Records an open under the shared library lock. On [`io::ErrorKind::WouldBlock`],
+/// keep the original timestamp and retry from the caller's worker or event loop.
+pub fn record_open_coordinated(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> {
+    let _lock = super::LibraryLock::for_update(dir)?;
+    write_open(dir, note, when)
+}
+
+fn write_open(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> {
     let written = written(&log_path(dir, note));
     let key = norm(&super::resolve(&written, dir));
-    std::fs::create_dir_all(dir)?;
-    let start = Instant::now();
-    let lock = loop {
-        match super::LibraryLock::try_acquire(dir) {
-            Ok(lock) => break lock,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                let left = Duration::from_millis(750).saturating_sub(start.elapsed());
-                if left.is_zero() {
-                    return Err(e);
-                }
-                std::thread::sleep(left.min(Duration::from_millis(10)));
+    own::update(dir, &OWN, |now| {
+        let mut log = now.map(parse_log).unwrap_or_default();
+        #[cfg(test)]
+        tests::meanwhile();
+        // The newer of this open and one already written for the note wins, so an open that
+        // reaches the log late never hides a later one.
+        let mut when = when;
+        log.retain(|(at, path)| {
+            let same = norm(&super::resolve(path, dir)) == key;
+            if same && *at > when {
+                when = *at;
             }
-            Err(e) => return Err(e),
+            !same
+        });
+        let at = log
+            .iter()
+            .position(|(at, _)| *at <= when)
+            .unwrap_or(log.len());
+        log.insert(at, (when, written.clone()));
+        log.truncate(OPENED_MAX);
+        if fit(&mut log) == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the note's path is too long for the log of opens",
+            ));
         }
-    };
-    own::update_locked(
-        dir,
-        &OWN,
-        |now| {
-            let mut log = now.map(parse_log).unwrap_or_default();
-            #[cfg(test)]
-            tests::meanwhile();
-            // The newer of this open and one already written for the note wins, so an open that
-            // reaches the log late never hides a later one.
-            let mut when = when;
-            log.retain(|(at, path)| {
-                let same = norm(&super::resolve(path, dir)) == key;
-                if same && *at > when {
-                    when = *at;
-                }
-                !same
-            });
-            let at = log
-                .iter()
-                .position(|(at, _)| *at <= when)
-                .unwrap_or(log.len());
-            log.insert(at, (when, written.clone()));
-            log.truncate(OPENED_MAX);
-            if fit(&mut log) == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "the note's path is too long for the log of opens",
-                ));
-            }
-            Ok(log_text(&log))
-        },
-        &lock,
-    )
+        Ok(log_text(&log))
+    })
 }
 
 /// Drops the oldest lines of `log` until its text is no larger than the reader takes

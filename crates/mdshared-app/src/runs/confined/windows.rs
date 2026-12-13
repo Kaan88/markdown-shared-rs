@@ -526,7 +526,12 @@ impl Folder {
         Folder::fill(self.new_file(name)?, bytes).map(drop)
     }
 
-    pub(super) fn replace(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
+    pub(super) fn replace(
+        &self,
+        name: &OsStr,
+        bytes: &[u8],
+        check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         // Opened only to ask what it is, sharing everything, and closed before the rename.
         let old = open_at(
             &self.dir,
@@ -558,9 +563,11 @@ impl Folder {
                 Err(e) => return Err(e),
             };
             let file = Folder::fill(file, bytes)?;
-            return rename_in_place(&file, name).inspect_err(|_| {
-                let _ = remove_on_close(&file);
-            });
+            return check()
+                .and_then(|()| rename_in_place(&file, name))
+                .inspect_err(|_| {
+                    let _ = remove_on_close(&file);
+                });
         }
         Err(last)
     }
@@ -910,7 +917,10 @@ mod tests {
                 folder.create_new(OsStr::new(name), b"x").is_err(),
                 "{name:?}"
             );
-            assert!(folder.replace(OsStr::new(name), b"x").is_err(), "{name:?}");
+            assert!(
+                folder.replace(OsStr::new(name), b"x", || Ok(())).is_err(),
+                "{name:?}"
+            );
         }
         assert!(
             Folder::open(
@@ -929,7 +939,7 @@ mod tests {
         std::fs::rename(dir.join("Sub").join("note.md"), dir.join("Sub").join(&odd)).unwrap();
         let sub = Folder::open(&Folder::root(&dir).expect("root"), &[OsString::from("SUB")])
             .expect("reached");
-        sub.replace(OsStr::new(&odd.to_lowercase()), b"new")
+        sub.replace(OsStr::new(&odd.to_lowercase()), b"new", || Ok(()))
             .expect("replaced");
         let here = std::env::current_dir().expect("a current folder");
         assert!(!here.join(&odd).exists(), "nothing in {}", here.display());

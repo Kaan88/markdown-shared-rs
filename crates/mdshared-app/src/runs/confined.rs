@@ -137,7 +137,22 @@ pub(super) fn create_new(library: &Root, path: &Path, bytes: &[u8]) -> io::Resul
 /// read-only, and not a link.
 pub(super) fn replace(library: &Root, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let (folder, name) = reach(library, path)?;
-    folder.replace(&name, bytes)
+    folder.replace(&name, bytes, || Ok(()))
+}
+
+/// Checks the current bytes through the held folder after staging the replacement.
+pub(super) fn replace_checked(
+    library: &Root,
+    path: &Path,
+    bytes: &[u8],
+    max: u64,
+    accept: impl FnOnce(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let (folder, name) = reach(library, path)?;
+    folder.replace(&name, bytes, || {
+        crate::files::before_checked_publish(path);
+        accept(&folder.read(&name, max)?)
+    })
 }
 
 /// Removes the file `path`, only inside `root` (the library folder, or the folder a group's
@@ -292,7 +307,12 @@ impl Folder {
     fn create_new(&self, _name: &std::ffi::OsStr, _bytes: &[u8]) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
-    fn replace(&self, _name: &std::ffi::OsStr, _bytes: &[u8]) -> io::Result<()> {
+    fn replace(
+        &self,
+        _name: &std::ffi::OsStr,
+        _bytes: &[u8],
+        _check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
     fn remove(&self, _name: &std::ffi::OsStr, _folder: bool) -> io::Result<()> {

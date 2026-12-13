@@ -140,6 +140,7 @@ struct Flaky {
     corrupt: Option<Vec<u8>>,
     /// A file made new is, at once, changed by someone else: this one, to these bytes.
     change_after_copy: Option<(PathBuf, String)>,
+    new_group_on_rename: Option<(PathBuf, String)>,
     fail_remove: Vec<PathBuf>,
     /// This must exist when the first file moves (the record).
     record_dir: Option<PathBuf>,
@@ -157,6 +158,7 @@ fn flaky() -> Flaky {
         race: None,
         corrupt: None,
         change_after_copy: None,
+        new_group_on_rename: None,
         fail_remove: Vec::new(),
         record_dir: None,
         record_seen: Vec::new(),
@@ -167,6 +169,9 @@ fn flaky() -> Flaky {
 impl Files for Flaky {
     fn rename_new(&mut self, from: &Path, to: &Path) -> io::Result<()> {
         self.renames += 1;
+        if let Some((group, text)) = self.new_group_on_rename.take() {
+            put(&group, &text);
+        }
         if let Some(dir) = &self.record_dir {
             let any = std::fs::read_dir(dir).is_ok_and(|d| {
                 d.flatten()
@@ -585,6 +590,175 @@ fn a_library_file_open_with_unsaved_changes_refuses_the_whole_move_before_it_sta
     assert!(!w.work.exists(), "not even the folder");
     assert_eq!(text(&w.file), w.original);
     assert!(records(&w.library).is_empty());
+}
+
+#[test]
+fn the_first_listing_after_a_bom_is_moved_and_keeps_its_encoding() {
+    let w = world("bom-first-listing");
+    let req = group_plan(&w).request();
+    let extra = w.library.join("First.md");
+    put(&extra, "\u{feff}- [First](Work/Tokyo/a.md)\r\n");
+    let report = do_write(&req, &mut gate(), &mut flaky());
+    assert!(report.closed && report.rolled_back.is_none(), "{report:?}");
+    let after = text(&extra);
+    assert!(
+        after.starts_with("\u{feff}- [First](") && after.ends_with("\r\n"),
+        "{after:?}"
+    );
+    assert!(!after.contains("](Work/Tokyo/a.md)"), "{after}");
+}
+
+#[test]
+fn a_listing_beyond_the_parser_limit_refuses_the_whole_move() {
+    let w = world("listing-overflow");
+    let req = group_plan(&w).request();
+    let extra = w.library.join("Overflow.md");
+    put(
+        &extra,
+        &format!(
+            "{}- [Hidden](Work/Tokyo/a.md)\n",
+            "- [Other](x.md)\n".repeat(library::MAX_ENTRIES)
+        ),
+    );
+    let report = do_write(&req, &mut gate(), &mut flaky());
+    assert!(
+        report
+            .start_error
+            .is_some_and(|e| e.contains("Overflow.md"))
+    );
+    assert!(w.library.join("Work/Tokyo/a.md").is_file());
+    assert!(records(&w.library).is_empty());
+}
+
+#[test]
+fn a_group_created_during_execution_makes_the_move_put_its_files_back() {
+    let w = world("membership");
+    let req = group_plan(&w).request();
+    let mut disk = flaky();
+    disk.new_group_on_rename = Some((
+        w.library.join("Meanwhile.md"),
+        "- [A](Work/Tokyo/a.md)\n".into(),
+    ));
+    let report = do_write(&req, &mut gate(), &mut disk);
+    assert!(
+        report
+            .rolled_back
+            .is_some_and(|failure| failure.why.contains("group files changed"))
+    );
+    assert!(w.library.join("Work/Tokyo/a.md").is_file());
+    assert_eq!(text(&w.file), w.original);
+}
+
+#[test]
+fn preflight_can_use_scanned_group_revisions_but_apply_checks_their_bytes() {
+    let w = world("checked-scan");
+    let req = group_plan(&w).request();
+    let group = CheckedGroup::from_bytes(&w.file, w.original.as_bytes()).unwrap();
+    let groups = [group];
+    put(&w.file, "\u{feff}the group changed after the scan\r\n");
+    preflight_with_groups(&req, &mut gate(), &groups).unwrap();
+    let refused = write_with_groups(&req, &mut gate(), &mut flaky(), &groups);
+    assert!(
+        refused
+            .start_error
+            .is_some_and(|why| why.contains("reviewed group changed"))
+    );
+    assert!(w.library.join("Work/Tokyo/a.md").is_file());
+    assert!(records(&w.library).is_empty());
+}
+
+#[test]
+fn a_refused_move_intent_checkpoint_leaves_the_planned_file_where_it_was() {
+    let w = world("refused-intent");
+    let req = group_plan(&w).request();
+    MOVE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|record| {
+            !record.originals.iter().any(|entry| entry.text == "forward")
+        }))
+    });
+    let mut disk = flaky();
+    let report = do_write(&req, &mut gate(), &mut disk);
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(report.close_error.is_some(), "{report:?}");
+    assert_eq!(disk.renames, 0);
+    assert!(w.library.join("Work/Tokyo/a.md").is_file());
+}
+
+#[test]
+fn undo_recovers_a_moved_group_rewritten_after_its_intent_but_before_its_checkpoint() {
+    let (_dir, old, new) = old_library("rewrite-interruption");
+    let req = plan_library(&old, &new).request();
+    let group = new.join("Work.md");
+    let old_text = text(&old.join("Work.md"));
+    let watched = group.clone();
+    MOVE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |record| {
+            !record.originals.iter().any(|step| {
+                same_path(&step.path, &watched)
+                    && step.text == "forward-edit"
+                    && step.sha256 != step.written
+                    && runs::digest_of(&watched).as_ref() == Some(&step.written)
+            })
+        }))
+    });
+    let stopped = do_write(&req, &mut gate(), &mut flaky());
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(stopped.close_error.is_some(), "{stopped:?}");
+    let path = stopped.record_path.unwrap();
+    let recorded = runs::load(&path, &new).unwrap();
+    let step = move_progress(&recorded, &group, "forward-edit").unwrap();
+    assert_ne!(step.sha256, step.written);
+    assert_eq!(
+        runs::digest_of(&group).as_deref(),
+        Some(step.written.as_str())
+    );
+    let back = undo(&path, &recorded, &new, &mut gate(), &mut flaky());
+    assert!(
+        back.closed && back.start_error.is_none() && back.rolled_back.is_none(),
+        "{back:?}"
+    );
+    assert_eq!(text(&old.join("Work.md")), old_text);
+    assert!(!group.exists());
+}
+
+#[test]
+fn a_second_undo_finishes_after_the_first_returns_one_file_before_a_checkpoint_failure() {
+    let w = world("undo-interrupted");
+    let req = group_plan(&w).request();
+    let (path, record) = {
+        let report = do_write(&req, &mut gate(), &mut flaky());
+        (report.record_path.unwrap(), report.record.unwrap())
+    };
+    MOVE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|record| {
+            !record
+                .originals
+                .iter()
+                .any(|step| step.text == "reverse-renamed")
+        }))
+    });
+    let stopped = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(stopped.close_error.is_some(), "{stopped:?}");
+    let pending = runs::load(&path, &w.library).unwrap();
+    assert_eq!(pending.state, State::UndoPending);
+    assert_eq!(
+        pending
+            .originals
+            .iter()
+            .filter(|step| step.text == "reverse")
+            .count(),
+        1
+    );
+    let finished = undo(&path, &pending, &w.library, &mut gate(), &mut flaky());
+    assert!(
+        finished.closed && finished.rolled_back.is_none(),
+        "{finished:?}"
+    );
+    assert_eq!(text(&w.file), w.original);
+    assert_eq!(text(&w.library.join("Work/Tokyo/a.md")), "# A\n");
+    assert_eq!(text(&w.library.join("Work/b.md")), "# B\n");
+    assert_eq!(runs::load(&path, &w.library).unwrap().state, State::Undone);
 }
 
 #[test]

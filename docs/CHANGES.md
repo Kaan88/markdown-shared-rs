@@ -125,7 +125,14 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
-- **`mdshared-app`** coordinates order, opened-log, and group writes with one library lock.
+- **`mdshared-app`** keeps the last library reference check and note disposal under the
+  same lock, protects listings through aliases, and checks staged rewrites, restores and parts
+  receipts before publication. Move and Undo keep durable transfer progress and rewrite digests.
+  **[opt-in: coordinated order, note and opened-log writes, exact record revision tokens,
+  and checked group snapshots for move preflight]** **[action: adopt the coordinated entry points
+  in both applications]** [Library and run writes](features/release-library-run-writes.md).
+
+- **`mdshared-app`** adds one library lock that order, opened-log, and group writers can share.
   Run checkpoints and recovery confirmations can compare the reviewed revision under their
   run lock. Rewrites and parts cuts check the source before publishing, verified unlink checks
   the decoded body, and file moves refuse incomplete listings. **[behaviour change: a busy

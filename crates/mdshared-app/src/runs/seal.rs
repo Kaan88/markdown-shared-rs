@@ -180,6 +180,7 @@ pub const UNSIGNED_MOVE: &str = "This move's record is not signed: it was writte
 /// with no signature only through [`super::confined`], which cannot be led out of the library
 /// folder by a link put in the way after the plan was made.
 pub(super) struct Writes<'a> {
+    library: &'a Path,
     /// The library folder the writes are held inside; `None` for a signed record.
     confined_to: Option<&'a Path>,
     /// That folder, opened before the plan was made, or why it could not be (every write is
@@ -218,7 +219,11 @@ impl<'a> Writes<'a> {
         }
         let confined_to = (standing(record) != Standing::Signed).then_some(library);
         let root = pinned.or_else(|| confined_to.map(super::confined::Root::pin));
-        Writes { confined_to, root }
+        Writes {
+            library,
+            confined_to,
+            root,
+        }
     }
 
     /// The pinned library folder, or why nothing can be written.
@@ -358,11 +363,46 @@ impl<'a> Writes<'a> {
         }
     }
 
-    /// Writes `bytes` over the file at `path` ([`crate::files::replace`] for a signed record).
-    pub(super) fn replace(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    /// Serializes toolkit writers in this library. After staging and syncing, checks the
+    /// bytes under the same name the rename will replace. An external save can still land
+    /// in the interval between that check and the rename.
+    pub(super) fn restore(&self, path: &Path, bytes: &[u8], digest: &str) -> std::io::Result<()> {
+        self.restore_checked(path, bytes, digest, || Ok(()))
+    }
+
+    pub(super) fn restore_checked(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        digest: &str,
+        check: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let _lock = crate::library::LibraryLock::try_acquire(self.library)?;
+        let accept = |current: &[u8]| {
+            if crate::update::sha256_hex(current).eq_ignore_ascii_case(digest) {
+                check()
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "the file changed before its restore",
+                ))
+            }
+        };
         match self.confined_to {
-            Some(_) => super::confined::replace(self.root(path)?, path, bytes),
-            None => crate::files::replace(path, bytes),
+            Some(_) => super::confined::replace_checked(
+                self.root(path)?,
+                path,
+                bytes,
+                super::DIGEST_MAX_BYTES,
+                accept,
+            ),
+            None => crate::files::replace_checked(path, bytes, |target| {
+                accept(&crate::files::read_bounded_with(
+                    target,
+                    super::DIGEST_MAX_BYTES as usize,
+                    false,
+                )?)
+            }),
         }
     }
 }
@@ -477,27 +517,37 @@ impl<'a> Disposal<'a> {
         path: &Path,
         sha256: &str,
     ) -> Result<(), String> {
+        self.dispose_checked(bin, path, sha256, &|| Ok(()))
+    }
+
+    pub(super) fn dispose_checked(
+        &mut self,
+        bin: &mut dyn super::Bin,
+        path: &Path,
+        sha256: &str,
+        check: &dyn Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
         #[cfg(test)]
         if let Some(now) = BEFORE_DISPOSAL.with(|hook| hook.borrow_mut().take()) {
             now(path);
         }
         match self {
-            Disposal::Recycle { unsigned } => recycle(bin, path, sha256, unsigned.as_ref()),
+            Disposal::Recycle { unsigned } => recycle(bin, path, sha256, unsigned.as_ref(), check),
             Disposal::RecycleInside(pinned) => {
                 match root_of(pinned.library, pinned.home.as_deref(), path) {
                     Some(root) if root == pinned.library => {
-                        recycle(bin, path, sha256, Some(pinned))
+                        recycle(bin, path, sha256, Some(pinned), check)
                     }
                     Some(_) => Err(not_recoverable(path).to_string()),
                     None => Err(super::confined::outside(path).to_string()),
                 }
             }
-            Disposal::Remove => remove_at(bin, path, sha256),
+            Disposal::Remove => remove_at(bin, path, sha256, check),
             Disposal::RemoveInside {
                 library,
                 root,
                 home,
-            } => remove_inside(bin, library, root, home.as_deref(), path, sha256),
+            } => remove_inside(bin, library, root, home.as_deref(), path, sha256, check),
         }
     }
 }
@@ -512,10 +562,11 @@ fn recycle(
     path: &Path,
     sha256: &str,
     unsigned: Option<&Pinned>,
+    check: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     if bin.removes_for_good_at(path) {
         return match unsigned {
-            None => remove_at(bin, path, sha256),
+            None => remove_at(bin, path, sha256, check),
             Some(pinned) => remove_inside(
                 bin,
                 pinned.library,
@@ -523,12 +574,14 @@ fn recycle(
                 pinned.home.as_deref(),
                 path,
                 sha256,
+                check,
             ),
         };
     }
     if !super::digest_of(path).is_some_and(|d| d.eq_ignore_ascii_case(sha256)) {
         return Err(changed_before_bin(path).to_string());
     }
+    check()?;
     bin.recycle(path)
 }
 
@@ -536,9 +589,15 @@ fn recycle(
 /// read and removed through one handle, only while it holds the bytes `sha256` names (C8).
 ///
 /// [`may_remove`]: super::Bin::may_remove
-fn remove_at(bin: &mut dyn super::Bin, path: &Path, sha256: &str) -> Result<(), String> {
+fn remove_at(
+    bin: &mut dyn super::Bin,
+    path: &Path,
+    sha256: &str,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
     let accept = |bytes: &[u8]| crate::update::sha256_hex(bytes).eq_ignore_ascii_case(sha256);
     bin.may_remove(path)?;
+    check()?;
     super::confined::remove_checked_at(path, super::DIGEST_MAX_BYTES, &accept)
         .map_err(|e| e.to_string())
 }
@@ -552,11 +611,13 @@ fn remove_inside(
     home: Option<&Path>,
     path: &Path,
     sha256: &str,
+    check: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     let accept = |bytes: &[u8]| crate::update::sha256_hex(bytes).eq_ignore_ascii_case(sha256);
     match root_of(library, home, path) {
         Some(inside) if inside == library => {
             bin.may_remove(path)?;
+            check()?;
             let removed = match root {
                 Ok(pinned) => {
                     super::confined::remove_checked(pinned, path, super::DIGEST_MAX_BYTES, &accept)
@@ -717,6 +778,15 @@ fn fingerprint(record: &Record) -> [u8; 32] {
 /// key. A new record is the application's own, so it is genuine from here on.
 pub(super) fn for_new(record: &Record, library: &Path, text: String) -> String {
     sign(record, library, text)
+}
+
+/// Only the exact canonical serialization of the expected record qualifies here.
+/// Parsing a record would lose unknown or incomplete rows and could hide an edit.
+pub(super) fn matches_written(current: &str, expected: &str) -> bool {
+    current == expected
+        || key::key()
+            .and_then(|key| with_signature(expected, &key))
+            .is_some_and(|signed| signed == current)
 }
 
 /// The text [`Record::close`] writes over the file at `path`: signed only when that file is a

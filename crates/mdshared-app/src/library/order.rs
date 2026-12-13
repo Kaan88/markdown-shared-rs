@@ -159,7 +159,6 @@ impl Order {
     /// The file is written whole from this value, whatever it holds now: a sort or a group
     /// order another app wrote since this value was read is written over. An app that shares
     /// the library folder with another writes with [`Order::write_merged`] instead.
-    /// Both writers return [`io::ErrorKind::WouldBlock`] when the library is busy.
     pub fn write(&self, dir: &Path) -> io::Result<()> {
         super::own::update(dir, &OWN, |_| Ok(self.to_text()))
     }
@@ -183,6 +182,20 @@ impl Order {
             Ok(written.to_text())
         })?;
         Ok(written)
+    }
+
+    /// [`Order::write`] with the shared library lock. A busy writer gives
+    /// [`io::ErrorKind::WouldBlock`] immediately.
+    pub fn write_coordinated(&self, dir: &Path) -> io::Result<()> {
+        let _lock = super::LibraryLock::for_update(dir)?;
+        self.write(dir)
+    }
+
+    /// [`Order::write_merged`] with the shared library lock held across the read, merge
+    /// and write. A busy writer gives [`io::ErrorKind::WouldBlock`] immediately.
+    pub fn write_merged_coordinated(&self, dir: &Path, read: &Order) -> io::Result<Order> {
+        let _lock = super::LibraryLock::for_update(dir)?;
+        self.write_merged(dir, read)
     }
 
     /// `now` with what this value changes from `read` put onto it, part by part: the sort is

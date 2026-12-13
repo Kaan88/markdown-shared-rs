@@ -96,18 +96,7 @@ pub(super) fn is_ours(text: &str, own: &Own) -> bool {
 pub(super) fn update(
     dir: &Path,
     own: &Own,
-    make: impl FnMut(Option<&str>) -> io::Result<String>,
-) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let lock = super::LibraryLock::try_acquire(dir)?;
-    update_locked(dir, own, make, &lock)
-}
-
-pub(super) fn update_locked(
-    dir: &Path,
-    own: &Own,
     mut make: impl FnMut(Option<&str>) -> io::Result<String>,
-    _lock: &super::LibraryLock,
 ) -> io::Result<()> {
     let path = dir.join(own.name);
     for _ in 0..2 {
@@ -116,6 +105,7 @@ pub(super) fn update_locked(
         if now.is_some() {
             return settings::write_atomic(&path, &text);
         }
+        std::fs::create_dir_all(dir)?;
         match files::create_new(&path, text.as_bytes()) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             done => return done,

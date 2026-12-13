@@ -1,7 +1,7 @@
 //! Moves a listing between two group files under the library's write lock. The caller
 //! composes and reviews both edits, and checks for open buffers with unsaved changes.
 
-use super::{Entry, LibraryLock, MAX_FILE_BYTES, parse, tree};
+use super::{Entry, LibraryLock, MAX_FILE_BYTES, parse_checked, tree};
 use crate::{files, paths};
 use std::io;
 use std::path::Path;
@@ -64,10 +64,10 @@ pub fn move_listing(
         encode(destination.file, destination.before, destination.bom).map_err(refused)?;
     let dst_after =
         encode(destination.file, destination.after, destination.bom).map_err(refused)?;
-    let src = parse(source.before, dir);
-    let removed = parse(source.after, dir);
-    let dst = parse(destination.before, dir);
-    let added = parse(destination.after, dir);
+    let src = parse_checked(source.before, dir).map_err(invalid)?;
+    let removed = parse_checked(source.after, dir).map_err(invalid)?;
+    let dst = parse_checked(destination.before, dir).map_err(invalid)?;
+    let added = parse_checked(destination.after, dir).map_err(invalid)?;
     let from = extra_entry(&removed.entries, &src.entries);
     let to = extra_entry(&dst.entries, &added.entries);
     if !from
@@ -88,23 +88,41 @@ pub fn move_listing(
     }
     matches_bytes(source.file, &src_before).map_err(refused)?;
     matches_bytes(destination.file, &dst_before).map_err(refused)?;
-    files::replace_checked(destination.file, &dst_after, || {
+    files::replace_checked(destination.file, &dst_after, |target| {
+        matches_target(destination.file, target, &to)?;
         matches_bytes(source.file, &src_before)?;
-        matches_bytes(destination.file, &dst_before)
+        matches_bytes(target, &dst_before)
     })
     .map_err(|e| refused(file_error(destination.file, e)))?;
     #[cfg(test)]
     if let Some(after_destination) = AFTER_DESTINATION.with(|hook| hook.borrow_mut().take()) {
         after_destination();
     }
-    files::replace_checked(source.file, &src_after, || {
+    files::replace_checked(source.file, &src_after, |target| {
+        matches_target(source.file, target, &from)?;
+        matches_target(
+            destination.file,
+            &std::fs::canonicalize(destination.file)?,
+            &to,
+        )?;
         matches_bytes(destination.file, &dst_after)?;
-        matches_bytes(source.file, &src_before)
+        matches_bytes(target, &src_before)
     })
     .map_err(|e| MoveListingError {
         destination_written: true,
         error: file_error(source.file, e),
     })
+}
+
+fn matches_target(file: &Path, actual: &Path, expected: &Path) -> io::Result<()> {
+    if paths::same_path(&paths::canonical_or_absolute(actual), expected) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} changed its target since it was read", file.display()),
+        ))
+    }
 }
 
 fn extra_entry<'a>(short: &[Entry], long: &'a [Entry]) -> Option<&'a Entry> {
@@ -284,5 +302,128 @@ mod tests {
             fs::read_to_string(&g.source).unwrap(),
             format!("\u{FEFF}{SOURCE}\r\nOwner edit")
         );
+    }
+
+    #[test]
+    fn amplified_section_paths_are_refused_before_either_group_changes() {
+        let g = Groups::new("many-large-headings");
+        let heading = "a".repeat(900_000);
+        let before = format!("## {heading}\n{}", "- [Other](other.md)\n".repeat(16));
+        let after = format!("{before}- [Work](notes/work.md)\n");
+        fs::write(&g.dest, &before).unwrap();
+        let error = move_listing(
+            &g.dir,
+            GroupEdit {
+                file: &g.source,
+                before: SOURCE,
+                after: REMOVED,
+                bom: true,
+            },
+            GroupEdit {
+                file: &g.dest,
+                before: &before,
+                after: &after,
+                bom: false,
+            },
+        )
+        .unwrap_err();
+        assert!(!error.destination_written);
+        assert_eq!(fs::read_to_string(&g.dest).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(&g.source).unwrap(),
+            format!("\u{FEFF}{SOURCE}")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_symlink_retargeted_after_staging_does_not_replace_either_target() {
+        let g = Groups::new("retargeted-group");
+        let second = g.dir.join("other.md");
+        let link = g.dir.join("alias.md");
+        fs::write(&second, DEST).unwrap();
+        std::os::unix::fs::symlink(&g.dest, &link).unwrap();
+        let moved_link = link.clone();
+        let second_target = second.clone();
+        files::BEFORE_CHECKED_PUBLISH.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_| {
+                fs::remove_file(&moved_link).unwrap();
+                std::os::unix::fs::symlink(&second_target, &moved_link).unwrap();
+            }))
+        });
+        let refused = move_listing(
+            &g.dir,
+            GroupEdit {
+                file: &g.source,
+                before: SOURCE,
+                after: REMOVED,
+                bom: true,
+            },
+            GroupEdit {
+                file: &link,
+                before: DEST,
+                after: ADDED,
+                bom: false,
+            },
+        )
+        .unwrap_err();
+        assert!(!refused.destination_written);
+        assert_eq!(fs::read_to_string(&g.dest).unwrap(), DEST);
+        assert_eq!(fs::read_to_string(&second).unwrap(), DEST);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_group_directory_alias_retargeted_after_staging_keeps_both_targets() {
+        fn junction(alias: &Path, target: &Path) {
+            let result = std::process::Command::new("cmd.exe")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(alias)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+
+        let g = Groups::new("retargeted-directory");
+        let a = g.dir.join("A");
+        let b = g.dir.join("B");
+        let alias = g.dir.join("Alias");
+        for target in [&a, &b] {
+            fs::create_dir(target).unwrap();
+            fs::write(target.join("dest.md"), DEST).unwrap();
+        }
+        junction(&alias, &a);
+        let redirected = alias.clone();
+        let other = b.clone();
+        files::BEFORE_CHECKED_PUBLISH.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_| {
+                fs::remove_dir(&redirected).unwrap();
+                junction(&redirected, &other);
+            }))
+        });
+        let result = move_listing(
+            &g.dir,
+            GroupEdit {
+                file: &g.source,
+                before: SOURCE,
+                after: REMOVED,
+                bom: true,
+            },
+            GroupEdit {
+                file: &alias.join("dest.md"),
+                before: DEST,
+                after: ADDED,
+                bom: false,
+            },
+        );
+        fs::remove_dir(&alias).unwrap();
+        assert!(!result.unwrap_err().destination_written);
+        assert_eq!(fs::read_to_string(a.join("dest.md")).unwrap(), DEST);
+        assert_eq!(fs::read_to_string(b.join("dest.md")).unwrap(), DEST);
     }
 }
