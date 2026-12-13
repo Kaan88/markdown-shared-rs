@@ -452,6 +452,7 @@ index has the call to start from.
 |---|---|
 | Settings file (`key=value`, atomic save, the data folder) | `settings` |
 | Paths and files read with change stamps; safe replace | `paths`, `files` |
+| Edit group files in a library shared by multiple apps | Hold `library::LibraryLock` through the read, check and replace. Use `library::move_listing` for both edits in a cross-group move. [Library and run writes](features/release-library-run-writes.md) |
 | Recent files; where the user was in each | `recents`, `places` |
 | One running instance, hand a second launch's files to it | `single`, `single_mutex` (Windows), `folder_lock`; `mdshared_ui::handover` brings the hand-over to a winit window |
 | Watching open files or a folder | `watch`, `dirwatch` |

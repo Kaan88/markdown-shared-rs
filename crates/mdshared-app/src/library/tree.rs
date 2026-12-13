@@ -201,21 +201,41 @@ pub fn same_note(a: &Path, b: &Path) -> bool {
 }
 
 /// The note entry of any group that names the file `file`, and its group. The spellings of the
-/// path may differ (`./a.md`, `../library/a.md`, links and drive letters in another case), so
-/// the text is folded first, and the disk is asked for the files that share a name with it
-/// ([`canonical_or_absolute`]: links resolved).
+/// path may differ. The text is folded first, then the files' resolved identities are compared,
+/// so a link with a different name still counts as a listing of its target.
 pub fn listing<'a>(library: &'a Library, file: &Path) -> Option<(&'a Group, &'a Entry)> {
-    let name = file.file_name()?;
-    let real = std::cell::OnceCell::new();
-    library.entries().find(|(_, e)| {
-        same_note(&e.path, file)
-            || (e.path.file_name().is_some_and(|n| {
-                n.to_string_lossy().to_lowercase() == name.to_string_lossy().to_lowercase()
-            }) && {
-                let wanted = real.get_or_init(|| canonical_or_absolute(file));
-                same_path(&canonical_or_absolute(&e.path), wanted)
-            })
-    })
+    file.file_name()?;
+    library
+        .entries()
+        .find(|(_, e)| same_note(&e.path, file))
+        .or_else(|| {
+            if let Some(wanted) = file_identity(file) {
+                return library
+                    .entries()
+                    .find(|(_, e)| file_identity(&e.path).as_ref() == Some(&wanted));
+            }
+            let wanted = std::fs::canonicalize(file).ok()?;
+            library
+                .entries()
+                .find(|(_, e)| std::fs::canonicalize(&e.path).is_ok_and(|p| same_path(&p, &wanted)))
+        })
+}
+
+#[cfg(unix)]
+pub(super) fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = path.metadata().ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+pub(super) fn file_identity(path: &Path) -> Option<crate::runs::file_id_windows::FileId> {
+    crate::runs::file_id_windows::read_following(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(super) fn file_identity(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok()
 }
 
 /// The library as the app shows it: a library file that only names a note is not a group. A
@@ -227,8 +247,20 @@ pub fn listing<'a>(library: &'a Library, file: &Path) -> Option<(&'a Group, &'a 
 /// another on purpose.
 pub fn without_notes(full: &Library) -> Library {
     let mut groups = Vec::with_capacity(full.groups.len());
+    let identities = std::cell::OnceCell::new();
     for group in &full.groups {
-        let hidden = group.entries.is_empty() && listing(full, &group.file).is_some();
+        let hidden = group.entries.is_empty()
+            && (full.entries().any(|(_, e)| same_note(&e.path, &group.file))
+                || match file_identity(&group.file) {
+                    Some(id) => identities
+                        .get_or_init(|| {
+                            full.entries()
+                                .filter_map(|(_, e)| file_identity(&e.path))
+                                .collect::<HashSet<_>>()
+                        })
+                        .contains(&id),
+                    None => listing(full, &group.file).is_some(),
+                });
         if !hidden {
             groups.push(group.clone());
         }
@@ -690,5 +722,31 @@ mod tests {
         assert_eq!(group_drop(&rows, 10), None);
         assert_eq!(group_drop(&rows, 99), None);
         assert_eq!(group_drop(&[], 0), None);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_listing_under_a_different_file_name_still_names_the_target() {
+        let dir =
+            std::env::temp_dir().join(format!("mdshared-listing-alias-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("notes")).unwrap();
+        let work = dir.join("work.md");
+        let alias = dir.join("notes/alias.md");
+        std::fs::write(&work, "# Work\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&work, &alias).unwrap();
+        #[cfg(windows)]
+        std::fs::hard_link(&work, &alias).unwrap();
+        std::fs::write(
+            dir.join("group.md"),
+            "# Group\n\n- [Work](notes/alias.md)\n",
+        )
+        .unwrap();
+        let full = super::super::read(&dir);
+        let (group, entry) = listing(&full, &work).unwrap();
+        assert_eq!(group.name, "Group");
+        assert!(same_note(&entry.path, &alias));
+        assert_eq!(without_notes(&full).groups.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

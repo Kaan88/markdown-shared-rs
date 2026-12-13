@@ -7,7 +7,7 @@ publish.workspace = true
 [features]
 default = ["full"]
 # With default features off, parsing needs only notes, wiki-links and their file/path helpers.
-full = ["dep:libc", "dep:notify", "dep:windows-sys"]
+full = ["dep:notify", "dep:windows-sys"]
 # Require a one-step bundle exchange on macOS. Other platforms keep their usual updater.
 exchange-required = []
 
@@ -26,7 +26,7 @@ notify = { version = "=9.0.0", default-features = false, optional = true }
 
 # Use the workspace's existing libc version for Unix file flags and handle operations.
 [target.'cfg(unix)'.dependencies]
-libc = { version = "=0.2.191", optional = true }
+libc = "=0.2.191"
 
 # Windows: the unhandled-exception filter of the crash reports; the named mutex, its record (a
 # file mapping), the windows and WM_COPYDATA of `single_mutex`; `NtCreateFile` with a root

@@ -159,6 +159,7 @@ impl Order {
     /// The file is written whole from this value, whatever it holds now: a sort or a group
     /// order another app wrote since this value was read is written over. An app that shares
     /// the library folder with another writes with [`Order::write_merged`] instead.
+    /// Both writers return [`io::ErrorKind::WouldBlock`] when the library is busy.
     pub fn write(&self, dir: &Path) -> io::Result<()> {
         super::own::update(dir, &OWN, |_| Ok(self.to_text()))
     }

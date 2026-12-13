@@ -102,17 +102,26 @@ fn read_limited(path: &Path, max_bytes: usize) -> Result<Vec<u8>, LoadError> {
 /// one whose length the system does not tell) still costs no more memory than the limit. A
 /// larger file is [`io::ErrorKind::FileTooLarge`]; a file that is not there or cannot be read
 /// is the system's own error, kind kept ([`io::ErrorKind::NotFound`] for no file).
+/// The open file must be regular. Unix opens nonblocking so a FIFO cannot delay that check.
 ///
 /// This is one read with no waiting: [`read_stable`] is the read that waits out a save in
 /// progress, for a file that is shown.
 pub fn read_bounded(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
+    read_bounded_with(path, max_bytes, true)
+}
+
+pub(crate) fn read_bounded_with(
+    path: &Path,
+    max_bytes: usize,
+    follow: bool,
+) -> io::Result<Vec<u8>> {
     let too_large = || {
         io::Error::new(
             io::ErrorKind::FileTooLarge,
             format!("the file holds more than {max_bytes} bytes"),
         )
     };
-    let file = std::fs::File::open(path)?;
+    let file = open_regular(path, follow)?;
     let len = file.metadata()?.len();
     if len > max_bytes as u64 {
         return Err(too_large());
@@ -124,6 +133,38 @@ pub fn read_bounded(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
         return Err(too_large());
     }
     Ok(bytes)
+}
+
+/// Opens outside text through a regular-file descriptor. On Unix a FIFO that appears
+/// before the open cannot hold the reader waiting for a writer.
+pub(crate) fn open_regular(path: &Path, follow: bool) -> io::Result<std::fs::File> {
+    if !follow && !path.symlink_metadata()?.is_file() {
+        return Err(not_a_file(path));
+    }
+    let mut options = std::fs::File::options();
+    options.read(true);
+    set_regular_open_flags(&mut options, follow);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_a_file(path));
+    }
+    Ok(file)
+}
+
+pub(crate) fn set_regular_open_flags(options: &mut std::fs::OpenOptions, follow: bool) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | if follow { 0 } else { libc::O_NOFOLLOW });
+    }
+    #[cfg(windows)]
+    if !follow {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (options, follow);
 }
 
 fn has_valid_encoding(bytes: &[u8]) -> bool {
@@ -455,6 +496,16 @@ fn no_hard_links(e: &io::Error) -> bool {
 /// rename (the other name keeps the old bytes); so are what a rename never carries, a Windows
 /// file's own access list and its alternate streams.
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_checked(path, bytes, || Ok(()))
+}
+
+/// Stages the replacement in full before asking whether it can still be published. On
+/// refusal the temporary goes away and the target is left alone.
+pub(crate) fn replace_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     use std::io::Write;
     let target = match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)?,
@@ -486,6 +537,7 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
             Some(permissions) => std::fs::set_permissions(&temp, permissions),
             None => Ok(()),
         })
+        .and_then(|()| check())
         .and_then(|()| std::fs::rename(&temp, &target));
     if let Err(e) = done {
         let _ = std::fs::remove_file(&temp);
@@ -580,6 +632,43 @@ const NAME_MAX: usize = 255;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_reads_fail_without_waiting_for_a_writer() {
+        use std::sync::mpsc;
+        let dir = std::env::temp_dir().join(format!("mdshared-read-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("Title.md");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        for (name, check) in [
+            (
+                "bounded",
+                (|p: &Path| read_bounded(p, 128).is_err()) as fn(&Path) -> bool,
+            ),
+            ("stable", |p| read_stable(p, 128).is_err()),
+            #[cfg(feature = "full")]
+            ("library title", |p| {
+                crate::library::title_of(p) == "Title.md"
+            }),
+        ] {
+            let path = fifo.clone();
+            let (send, receive) = mpsc::channel();
+            let reader = std::thread::spawn(move || send.send(check(&path)).unwrap());
+            assert!(
+                receive.recv_timeout(Duration::from_secs(2)).expect(name),
+                "{name}"
+            );
+            reader.join().unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Release review, finding 1: the bounded read gives a file at the limit, refuses one a
     /// byte larger without reading it whole, and keeps the kind of a missing file's error.

@@ -131,7 +131,8 @@ pub fn listed_as(library: &Library, note: &Path) -> Option<String> {
 /// read or written, and a note that would make the file larger than that is not written
 /// either, both [`PutError::Io`] with words that say so. Whether
 /// the file is open with changes not saved is the caller's to ask first. Gives the title the
-/// note was listed under.
+/// note was listed under. If another writer holds the library lock, [`PutError::Io`] reports
+/// that the library is busy. Retry the whole call when the library is free.
 pub fn put_note(
     file: &Path,
     section: &[String],
@@ -143,6 +144,8 @@ pub fn put_note(
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(io)?;
     }
+    std::fs::create_dir_all(dir).map_err(io)?;
+    let _lock = super::LibraryLock::try_acquire(dir).map_err(io)?;
     let stamp = files::stamp(file);
     let (text, bom, new_file) = match read_text_bounded(file) {
         Ok((text, bom)) => (text, bom, false),

@@ -204,6 +204,18 @@ pub(crate) struct RunLock {
     file_path: PathBuf,
 }
 
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        // A child forked before exec may briefly hold a copy of this open file
+        // description. Release the lock now instead of waiting for its last close.
+        let _ = self._file.unlock();
+        #[cfg(test)]
+        if let Some(before_close) = AFTER_RUN_UNLOCK.with(|hook| hook.borrow_mut().take()) {
+            before_close();
+        }
+    }
+}
+
 /// What a writer is told on a system, or a file system, that has no file locks: the run is not
 /// changed, and the reason is not mistaken for another writer being at work.
 pub const LOCK_UNSUPPORTED: &str = "This system cannot lock the run's record here, so the run \
@@ -222,6 +234,10 @@ fn lock_error(error: std::fs::TryLockError) -> io::Error {
 
 impl RunLock {
     fn acquire(path: &Path) -> io::Result<Self> {
+        #[cfg(test)]
+        if let Some(before_lock) = BEFORE_RUN_LOCK.with(|hook| hook.borrow_mut().take()) {
+            before_lock();
+        }
         let runs = std::fs::canonicalize(path.parent().ok_or_else(record_changed)?)?;
         let library = runs.parent().ok_or_else(record_changed)?;
         let name = path.file_name().ok_or_else(record_changed)?;
@@ -240,13 +256,20 @@ impl RunLock {
             Err(e) => return Err(e),
             Ok(_) => return Err(io::Error::other("The run lock is not a regular file.")),
         }
-        let file = std::fs::File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&lock)?;
+        let mut options = std::fs::File::options();
+        options.create(true).truncate(false).read(true).write(true);
+        crate::files::set_regular_open_flags(&mut options, false);
+        // The standard library opens Unix descriptors close-on-exec.
+        let file = options.open(&lock)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("The run lock is not a regular file."));
+        }
         file.try_lock().map_err(lock_error)?;
+        // Prune may have removed the previous lock between this open and acquisition.
+        // A writer holding that detached file would not coordinate with the next open.
+        if !current_run_lock(&lock, &file) {
+            return Err(lock_error(std::fs::TryLockError::WouldBlock));
+        }
         Ok(Self {
             _file: file,
             file_path: lock,
@@ -268,6 +291,30 @@ impl RunLock {
             )));
         }
         Ok(lock)
+    }
+}
+
+fn current_run_lock(path: &Path, file: &std::fs::File) -> bool {
+    let (Ok(named), Ok(opened)) = (path.symlink_metadata(), file.metadata()) else {
+        return false;
+    };
+    if !named.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (named.dev(), named.ino()) == (opened.dev(), opened.ino())
+    }
+    #[cfg(windows)]
+    {
+        let _ = opened;
+        file_id_windows::of_file(file).is_none_or(|id| file_id_windows::read(path) == Some(id))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = opened;
+        true
     }
 }
 
@@ -1432,6 +1479,30 @@ impl Record {
         self.close_locked(path, library, &lock)
     }
 
+    /// Replaces the run at `path` with this record only if it still holds `expected`, the
+    /// revision the caller read or last wrote. The comparison and replacement share the
+    /// run lock. Returns [`io::ErrorKind::InvalidData`] if the revision is missing or
+    /// changed, and [`io::ErrorKind::WouldBlock`] if a writer holds the lock.
+    pub fn close_if_current(
+        &self,
+        path: &Path,
+        library: &Path,
+        expected: &Record,
+    ) -> io::Result<()> {
+        let lock = RunLock::for_write(path)?;
+        record_revision(path, expected, library, &lock)?;
+        self.close_locked(path, library, &lock)
+    }
+
+    /// Removes this revision of the record and its step log, under the run lock. A
+    /// missing or changed revision is [`io::ErrorKind::InvalidData`], and an active
+    /// writer or an unresolved undo intent prevents removal.
+    pub fn remove_if_current(&self, path: &Path, library: &Path) -> io::Result<()> {
+        let lock = RunLock::for_write(path)?;
+        record_revision(path, self, library, &lock)?;
+        remove_locked(path, lock)
+    }
+
     pub(crate) fn close_locked(
         &self,
         path: &Path,
@@ -1616,7 +1687,10 @@ impl Record {
     /// ([`crate::files::replace`]); and the record is closed as [`State::Done`]. When the
     /// close fails the source is cut and the record on disk still says "writing" with the
     /// outcome saved: undo puts everything back from that. `self` holds what the record on
-    /// disk holds after each step that succeeded.
+    /// disk holds after each step that succeeded. The last digest check runs after the
+    /// replacement is staged and synced, immediately before rename. Another program
+    /// can still change the source between check and rename. The run lock coordinates
+    /// record writers and cannot serialize a program that writes the source independently.
     pub fn write_parts_source(
         &mut self,
         path: &Path,
@@ -1626,11 +1700,8 @@ impl Record {
     ) -> io::Result<()> {
         self.parts_outcome_open()?;
         let lock = RunLock::for_write(path)?;
-        let whole = |record: &Record| {
-            let source = record.originals.first();
-            source.is_some_and(|source| {
-                digest_of(&source.path).is_some_and(|d| d.eq_ignore_ascii_case(&source.sha256))
-            })
+        let whole = |source: &Original| {
+            digest_of(&source.path).is_some_and(|d| d.eq_ignore_ascii_case(&source.sha256))
         };
         let changed = |record: &Record| {
             io::Error::new(
@@ -1641,7 +1712,7 @@ impl Record {
                 ),
             )
         };
-        if !whole(self) {
+        if !self.originals.first().is_some_and(whole) {
             return Err(changed(self));
         }
         let before = self.clone();
@@ -1654,16 +1725,25 @@ impl Record {
         // source that is still the one they were cut from is written over. The record goes
         // back to what it was before the outcome, so the call can be made again; when that
         // write fails it keeps the outcome, and `self` says so.
-        if !whole(self) {
-            if before.close_locked(path, library, &lock).is_ok() {
-                *self = before;
-            }
-            return Err(changed(self));
-        }
         let Some(source) = self.originals.first() else {
             return Err(io::Error::other("The run's record has no source original."));
         };
-        crate::files::replace(&source.path, &encoded(source_after, source.bom))?;
+        let mut source_changed = false;
+        let written =
+            crate::files::replace_checked(&source.path, &encoded(source_after, source.bom), || {
+                source_changed = !whole(source);
+                if source_changed {
+                    Err(changed(self))
+                } else {
+                    Ok(())
+                }
+            });
+        if (source_changed || (written.is_err() && !whole(source)))
+            && before.close_locked(path, library, &lock).is_ok()
+        {
+            *self = before;
+        }
+        written?;
         let mut done = self.clone();
         done.state = State::Done;
         done.close_locked(path, library, &lock)?;
@@ -2258,7 +2338,9 @@ fn copies_record_of(
 /// original where undo can find it.
 ///
 /// The file is rewritten only while it still holds `file.before` to the byte: a file changed
-/// since the review is refused, not overwritten. Only UTF-8 text is taken, because the record
+/// since the review is refused, not overwritten. The last check runs after the replacement
+/// is staged and immediately before rename. A separate editor can still save between those
+/// operations. Only UTF-8 text is taken, because the record
 /// holds the original as text; a file with a byte order mark keeps it. `Error` says why.
 pub fn rewrite_into(
     record_path: &Path,
@@ -2300,7 +2382,20 @@ pub fn rewrite_into(
             "The record could not be written, so nothing was: {e}"
         ));
     }
-    if let Err(e) = crate::files::replace(&file.path, &after) {
+    #[cfg(test)]
+    if let Some(after_checkpoint) = AFTER_REWRITE_CHECKPOINT.with(|hook| hook.borrow_mut().take()) {
+        after_checkpoint();
+    }
+    if let Err(e) = crate::files::replace_checked(&file.path, &after, || {
+        if read_regular(&file.path, DIGEST_MAX_BYTES, false).as_deref() == Some(bytes.as_slice()) {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The file changed since it was read.",
+            ))
+        }
+    }) {
         record.originals.pop();
         let _ = record.close_locked(record_path, library, &lock);
         return Err(format!("The file could not be written: {e}"));
@@ -2448,11 +2543,7 @@ fn inspect(path: &Path, library: &Path) -> Result<Record, bool> {
 fn inspect_text(path: &Path, library: &Path) -> Result<(Record, String), bool> {
     let base = record_library(library);
     let library = base.as_ref();
-    let meta = std::fs::metadata(path).map_err(|_| false)?;
-    if !meta.is_file() || meta.len() > RECORD_MAX {
-        return Err(false);
-    }
-    let text = std::fs::read_to_string(path).map_err(|_| false)?;
+    let text = close_revision(path).ok().flatten().ok_or(false)?;
     match Record::from_json(&text, library) {
         Some(record) => {
             seal::after_read(path, &text, &record);
@@ -2603,7 +2694,7 @@ pub fn prune(library: &Path, now: u64) {
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
     };
-    let mut all: Vec<(u64, PathBuf)> = entries
+    let mut all: Vec<_> = entries
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| {
@@ -2611,22 +2702,34 @@ pub fn prune(library: &Path, now: u64) {
                 .is_some_and(|x| x.eq_ignore_ascii_case("json"))
         })
         .filter_map(|p| {
-            let record = load(&p, library)?;
-            Some((record.started_secs, p))
+            let (record, text) = inspect_text(&p, library).ok()?;
+            Some((
+                record.started_secs,
+                p,
+                crate::update::sha256_hex(text.as_bytes()),
+            ))
         })
         .collect();
-    all.sort_by_key(|(secs, _)| std::cmp::Reverse(*secs));
-    for (i, (secs, path)) in all.into_iter().enumerate() {
+    all.sort_by_key(|(secs, _, _)| std::cmp::Reverse(*secs));
+    for (i, (secs, path, revision)) in all.into_iter().enumerate() {
         let old = i >= KEEP_RUNS && (now.saturating_sub(secs)) > KEEP_DAYS * 86_400;
         if old
             && let Ok(lock) = RunLock::for_write(&path)
-            && load(&path, library).is_some_and(|record| record.started_secs == secs)
-            && std::fs::remove_file(&path).is_ok()
+            && close_revision(&path)
+                .ok()
+                .flatten()
+                .is_some_and(|text| crate::update::sha256_hex(text.as_bytes()) == revision)
         {
-            let _ = std::fs::remove_file(path.with_extension("done"));
-            lock.remove_file();
+            let _ = remove_locked(&path, lock);
         }
     }
+}
+
+fn remove_locked(path: &Path, lock: RunLock) -> io::Result<()> {
+    std::fs::remove_file(path)?;
+    let _ = std::fs::remove_file(path.with_extension("done"));
+    lock.remove_file();
+    Ok(())
 }
 
 // ---- what to write --------------------------------------------------------------------------------
@@ -3295,6 +3398,12 @@ thread_local! {
     /// before the source is cut: what another window's undo might try just then.
     pub(crate) static BEFORE_PARTS_SOURCE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static AFTER_REWRITE_CHECKPOINT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static BEFORE_RUN_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static AFTER_RUN_UNLOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Whether a test asked [`write_of`] to stop at `step`; never in a build of the program.
@@ -3397,6 +3506,7 @@ fn create_copy(folder: &Path, stem: &str, ext: &str, bytes: &[u8]) -> io::Result
 /// Makes the group's library file, refusing when the library already holds as many library files
 /// as the reader takes. The file is created exclusively: an existing file is never replaced.
 fn create_group(req: &Request) -> io::Result<()> {
+    let _library_lock = library::LibraryLock::try_acquire(&req.library)?;
     if let Ok(entries) = std::fs::read_dir(&req.library) {
         let count = entries
             .filter_map(|e| e.ok())
@@ -4285,23 +4395,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 /// is for a source document; without it a link is not a regular file, which is what undo wants
 /// of anything it is about to delete.
 pub(crate) fn read_regular(path: &Path, max: u64, follow: bool) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let meta = if follow {
-        std::fs::metadata(path)
-    } else {
-        std::fs::symlink_metadata(path)
-    }
-    .ok()?;
-    if !meta.is_file() || meta.len() > max {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(max.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() as u64 <= max).then_some(bytes)
+    crate::files::read_bounded_with(path, usize::try_from(max).unwrap_or(usize::MAX), follow).ok()
 }
 
 pub(crate) fn digest_of(path: &Path) -> Option<String> {
@@ -5396,12 +5490,23 @@ pub fn with_removals_added(
     base: &Path,
     added: &Added,
 ) -> Option<String> {
-    let removed = with_removals(text, links, headings, base)?;
     let (bom, body) = match text.strip_prefix('\u{FEFF}') {
         Some(rest) => ("\u{FEFF}", rest),
         None => ("", text),
     };
-    let unchanged = crate::update::sha256_hex(body.as_bytes()).eq_ignore_ascii_case(&added.written);
+    with_removals_added_body(body, links, headings, base, added)
+        .map(|removed| format!("{bom}{removed}"))
+}
+
+fn with_removals_added_body(
+    body: &str,
+    links: &[LinkRemoval],
+    headings: &[Vec<String>],
+    base: &Path,
+    added: &Added,
+) -> Option<String> {
+    let removed = with_removals(body, links, headings, base)?;
+    let unchanged = group_digest(body).eq_ignore_ascii_case(&added.written);
     if unchanged {
         let was = library::parse(&added.before, base);
         let now = library::parse(&removed, base);
@@ -5416,7 +5521,7 @@ pub fn with_removals_added(
                 .zip(&now.sections)
                 .all(|(a, b)| sections_eq(a, b));
         if same_notes && same_sections {
-            return Some(format!("{bom}{}", added.before));
+            return Some(added.before.clone());
         }
     }
     Some(removed)
@@ -5432,22 +5537,38 @@ pub fn with_removals_verified(
     base: &Path,
     added: &Added,
 ) -> Option<String> {
-    group_digest(text)
+    let (bom, body) = text
+        .strip_prefix('\u{FEFF}')
+        .map_or(("", text), |body| ("\u{FEFF}", body));
+    with_removals_verified_body(body, links, headings, base, added)
+        .map(|removed| format!("{bom}{removed}"))
+}
+
+/// Composes a verified unlink from the decoded body returned by
+/// [`library::read_text_bounded`]. The receipt covers every byte of `body`, including a
+/// leading U+FEFF that is part of the text. Encode the returned body with the byte order
+/// mark flag from the original read. Returns `None` if the receipt or the removal fails.
+pub fn with_removals_verified_body(
+    body: &str,
+    links: &[LinkRemoval],
+    headings: &[Vec<String>],
+    base: &Path,
+    added: &Added,
+) -> Option<String> {
+    group_digest(body)
         .eq_ignore_ascii_case(&added.written)
-        .then(|| with_removals_added(text, links, headings, base, added))
+        .then(|| with_removals_added_body(body, links, headings, base, added))
         .flatten()
 }
 
-fn group_digest(text: &str) -> String {
-    crate::update::sha256_hex(text.strip_prefix('\u{FEFF}').unwrap_or(text).as_bytes())
+fn group_digest(body: &str) -> String {
+    crate::update::sha256_hex(body.as_bytes())
 }
 
 /// A library file's text as its writers read it: the bytes without a UTF-8 byte order mark,
 /// when they are UTF-8 and no bigger than the reader takes; `None` otherwise.
 fn library_text_of(file: &Path) -> Option<String> {
-    let bytes = read_regular(file, library::MAX_FILE_BYTES as u64, true)?;
-    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-    String::from_utf8(body.to_vec()).ok()
+    library::read_text_bounded(file).ok().map(|(body, _)| body)
 }
 
 /// `new` without the blank lines at its end when `old` ended with a line of text: a blank line
@@ -5744,6 +5865,49 @@ fn keep_unproven_links(record: &Record, plan: &mut UndoPlan) -> Vec<Failure> {
 const UNCERTAIN_UNDO: &str = "An undo intent is still present. Reconcile the previous undo, \
     clear the intent (runs::clear_undo_intent), and try again.";
 
+const INTENT_MAX_BYTES: usize = 4096;
+
+/// The marker and record shown for one recovery confirmation. Keep this snapshot until
+/// the user approves clearing the intent, then pass it to [`clear_undo_intent_if_current`].
+pub struct UndoIntentApproval {
+    path: PathBuf,
+    marker: Vec<u8>,
+    record: String,
+}
+
+fn intent_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    crate::files::read_bounded_with(&path.with_extension("undo-intent"), INTENT_MAX_BYTES, false)
+}
+
+/// Reads the current recovery marker and run revision together under the run lock. A
+/// marker written by an older toolkit can still be reviewed. Call this when opening the
+/// confirmation. A busy run returns [`io::ErrorKind::WouldBlock`].
+pub fn read_undo_intent(path: &Path) -> io::Result<UndoIntentApproval> {
+    let _lock = RunLock::acquire(path)?;
+    Ok(UndoIntentApproval {
+        path: path.to_path_buf(),
+        marker: intent_bytes(path)?,
+        record: close_revision(path)?.ok_or_else(record_changed)?,
+    })
+}
+
+/// Clears only the intent and run revision captured at review. Both comparisons and the
+/// unlink happen under the same run lock. A changed or missing marker or record calls
+/// for a fresh review. A busy run returns [`io::ErrorKind::WouldBlock`].
+pub fn clear_undo_intent_if_current(path: &Path, approved: &UndoIntentApproval) -> io::Result<()> {
+    let _lock = RunLock::acquire(path)?;
+    if approved.path != path
+        || close_revision(path)?.as_deref() != Some(&approved.record)
+        || intent_bytes(path)? != approved.marker
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "The undo intent or run record changed. Review the recovery again.",
+        ));
+    }
+    std::fs::remove_file(path.with_extension("undo-intent"))
+}
+
 /// Removes the undo intent beside the record at `path` ([`UndoRecovery::marker`]), under the
 /// run's lock: the way out of an undo that stopped where a step may have taken effect without
 /// its checkpoint. Until it is cleared, undo, Finish and every other writer of the run refuse.
@@ -5753,7 +5917,8 @@ const UNCERTAIN_UNDO: &str = "An undo intent is still present. Reconcile the pre
 ///
 /// It refuses, with the system's error ([`io::ErrorKind::WouldBlock`]), while another writer
 /// holds the run's lock: that undo has not stopped. No intent to remove is not an error. It
-/// changes nothing but the intent file.
+/// changes nothing but the intent file. For a recovery confirmation use
+/// [`read_undo_intent`] and [`clear_undo_intent_if_current`] to bind it to the reviewed run.
 pub fn clear_undo_intent(path: &Path) -> io::Result<()> {
     let _lock = RunLock::acquire(path)?;
     match std::fs::remove_file(path.with_extension("undo-intent")) {
@@ -6024,13 +6189,21 @@ fn undo_checked(
         } else if reach.is_library_file(file) {
             let as_made = |bytes: &[u8]| group_as_made(record, library, file, bytes);
             let max = library::MAX_FILE_BYTES as u64;
-            if writes.remove_file_checked(file, max, &as_made).is_ok() {
-                report.group_removed = true;
-                if !work.save(&mut report, |remaining| remaining.group.created = false) {
-                    return work.finish(plan, report);
+            match library::LibraryLock::try_acquire(library) {
+                Ok(_library_lock) => {
+                    if writes.remove_file_checked(file, max, &as_made).is_ok() {
+                        report.group_removed = true;
+                        if !work.save(&mut report, |remaining| remaining.group.created = false) {
+                            return work.finish(plan, report);
+                        }
+                    } else {
+                        report.group_kept = true;
+                    }
                 }
-            } else {
-                report.group_kept = true;
+                Err(e) => {
+                    report.group_kept = true;
+                    report.failures.push(Failure::new(file, e.to_string()));
+                }
             }
         } else {
             report.group_kept = true;
@@ -6173,7 +6346,7 @@ fn undo_parts(
     writes: &seal::Writes,
 ) -> UndoReport {
     let revision = writes.record_text(path).expect("the test run record");
-    let work = UndoWork::new(path, record, library, writes, revision, false);
+    let mut work = UndoWork::new(path, record, library, writes, revision, false);
     if !work.begin(&mut report) {
         report.plan = Some(plan);
         return report;
@@ -6216,9 +6389,6 @@ fn undo_parts_making(
                 return work.finish(plan, report);
             }
             report.restored.push(source.path.clone());
-            if !work.original_restored(&source.path, &mut report) {
-                return work.finish(plan, report);
-            }
         }
         // An original that now holds the replacement was not offered in the question.
         Ok(true) => {
@@ -6265,6 +6435,12 @@ fn undo_parts_making(
              undone. Undo it again to put it back."
                 .to_string(),
         ));
+        return work.finish(plan, report);
+    }
+    if !source.written.is_empty()
+        && source.written != source.sha256
+        && !work.original_restored(&source.path, &mut report)
+    {
         return work.finish(plan, report);
     }
     if let Some(made) = made {
@@ -6330,6 +6506,7 @@ struct UndoWork<'a> {
     writes: &'a seal::Writes<'a>,
     remaining: Record,
     revision: String,
+    intent: Vec<u8>,
     verified: bool,
     uncertain: bool,
 }
@@ -6351,12 +6528,13 @@ impl<'a> UndoWork<'a> {
             writes,
             remaining,
             revision,
+            intent: Vec::new(),
             verified,
             uncertain: false,
         }
     }
 
-    fn begin(&self, report: &mut UndoReport) -> bool {
+    fn begin(&mut self, report: &mut UndoReport) -> bool {
         match self.writes.record_text(self.path) {
             Ok(text) if text == self.revision => {}
             Ok(_) => {
@@ -6377,11 +6555,17 @@ impl<'a> UndoWork<'a> {
             return false;
         }
         let intent = self.path.with_extension("undo-intent");
-        if let Err(e) = self.writes.create_new(
-            &intent,
-            b"Undo started. Check the library and run record before clearing this intent.
-",
-        ) {
+        let mut token = [0; 32];
+        if let Err(e) = key::random(&mut token) {
+            report.mark_error = Some(e.to_string());
+            return false;
+        }
+        self.intent = format!(
+            "Undo started. Check the library and run record before clearing this intent.\n{}\n",
+            seal::hex(&token),
+        )
+        .into_bytes();
+        if let Err(e) = self.writes.create_new(&intent, &self.intent) {
             report.recovery = undo_recovery(self.path);
             if e.kind() == io::ErrorKind::AlreadyExists {
                 report.refusal = Some(UNCERTAIN_UNDO.to_string());
@@ -6436,7 +6620,7 @@ impl<'a> UndoWork<'a> {
         let base = file.parent().unwrap_or(Path::new(""));
         let expected_after = added.and_then(|added| {
             let text = library_text_of(file)?;
-            with_removals_verified(&text, removals, headings, base, added)
+            with_removals_verified_body(&text, removals, headings, base, added)
         });
         let removed = if !self.writes.may_rewrite(file) {
             Err(confined::outside(file).to_string())
@@ -6542,13 +6726,18 @@ impl<'a> UndoWork<'a> {
             }
             report.marked = self.checkpoint(&mut report);
         }
-        if !self.uncertain
-            && let Err(e) = self
-                .writes
-                .remove_file(&self.path.with_extension("undo-intent"), None)
-            && e.kind() != io::ErrorKind::NotFound
-        {
-            report.mark_error.get_or_insert_with(|| e.to_string());
+        if !self.uncertain {
+            let removed = match intent_bytes(self.path) {
+                Ok(marker) if marker == self.intent => self
+                    .writes
+                    .remove_file(&self.path.with_extension("undo-intent"), None),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+                Ok(_) => Err(io::Error::other("The undo intent changed during undo.")),
+            };
+            if let Err(e) = removed {
+                report.mark_error.get_or_insert_with(|| e.to_string());
+            }
         }
         report.recovery = undo_recovery(self.path);
         report.plan = Some(plan);

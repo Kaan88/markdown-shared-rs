@@ -1920,11 +1920,9 @@ fn run(
             .copied()
             .find(|&i| same_path(&rows[i].from, file));
         let at = own.map_or_else(|| file.clone(), |i| rows[i].to.clone());
-        // A file that is gone lists nothing; one that cannot be rewritten stops the run, which
-        // puts back what it moved.
+        // A listing that cannot be checked stops the run, which puts back what it moved.
         let text = match read_library(&at) {
-            Ok(Some(text)) => text,
-            Ok(None) => continue,
+            Ok(text) => text,
             Err(why) => {
                 failure = Some(Failure {
                     path: file.clone(),
@@ -2289,20 +2287,12 @@ fn rollback(
 
 // ---- refusing before the first file moves -------------------------------------------------------
 
-/// A library file's text, for a move to rewrite. `Ok(None)` when it is not there, or past the
-/// size the library's reader reads (so it lists nothing). A file the reader can read but this
-/// cannot rewrite, one not saved as UTF-8, is refused by name: its lines may list a note that
-/// moves, and a move that cannot rewrite them would leave them naming nothing (D-084).
-fn read_library(path: &Path) -> Result<Option<String>, String> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{} could not be read: {e}.", shown(path))),
-    };
-    if bytes.len() > crate::library::MAX_FILE_BYTES {
-        return Ok(None);
-    }
-    String::from_utf8(bytes).map(Some).map_err(|_| {
+/// Reads the complete listing, within the library's usual byte limit. A listing that
+/// cannot be read in full may still hold links to the notes being moved, so it is refused.
+fn read_library(path: &Path) -> Result<String, String> {
+    let bytes = crate::files::read_bounded(path, library::MAX_FILE_BYTES)
+        .map_err(|e| format!("{} could not be read: {e}.", shown(path)))?;
+    String::from_utf8(bytes).map_err(|_| {
         format!(
             "{} is not saved as UTF-8, so its lines could not be rewritten. Save it as UTF-8, \
              then move the notes.",
@@ -2311,14 +2301,35 @@ fn read_library(path: &Path) -> Result<Option<String>, String> {
     })
 }
 
-/// The library files a request can touch: those in the library folder, and, for a library move,
-/// those in the folder it leaves.
-fn files_of(req: &Request) -> Vec<PathBuf> {
-    let mut all = library_files(&req.library);
-    if let Some(from) = &req.from_library {
-        all.extend(library_files(from));
+/// Enumerates every candidate in both folders a move can touch, refusing a partial list.
+/// A folder that is still to be made is empty. A non-directory Markdown entry is read
+/// by preflight, which can report a special, unreadable or oversized file by name.
+fn move_library_files(library: &Path, other: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+    let mut all = Vec::new();
+    for dir in std::iter::once(library).chain(other) {
+        let failed = |e| format!("{} could not be listed: {e}.", shown(dir));
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(failed(e)),
+        };
+        let start = all.len();
+        for entry in entries {
+            let entry = entry.map_err(failed)?;
+            let path = entry.path();
+            if has_extension(&path, &["md"]) && !entry.file_type().map_err(failed)?.is_dir() {
+                if all.len() - start == LIBRARY_FILES_MAX {
+                    return Err(format!(
+                        "{} has too many Markdown files to check every listing.",
+                        shown(dir)
+                    ));
+                }
+                all.push(path);
+            }
+        }
+        all[start..].sort();
     }
-    all
+    Ok(all)
 }
 
 /// Everything that can be refused, refused before the first file moves (the audit's lesson, as
@@ -2328,6 +2339,10 @@ fn files_of(req: &Request) -> Vec<PathBuf> {
 /// read back, in the lines it needs, as the notes it lists. `Err` is the reason, as a card says
 /// it.
 pub fn preflight(req: &Request, gate: &mut dyn MoveGate) -> Result<(), String> {
+    preflight_files(req, gate).map(|_| ())
+}
+
+fn preflight_files(req: &Request, gate: &mut dyn MoveGate) -> Result<Vec<PathBuf>, String> {
     let library = &req.library;
     if library.as_os_str().is_empty() || !library.is_absolute() {
         return Err("there is no library folder to move the notes within.".to_string());
@@ -2512,21 +2527,20 @@ pub fn preflight(req: &Request, gate: &mut dyn MoveGate) -> Result<(), String> {
             .as_ref()
             .map(|from| (from.clone(), library.clone())),
     };
-    for file in files_of(req) {
-        let own = req.rows.iter().position(|r| same_path(&r.from, &file));
+    let files = move_library_files(library, req.from_library.as_deref())?;
+    for file in &files {
+        let own = req.rows.iter().position(|r| same_path(&r.from, file));
         let at = own.map_or_else(|| file.clone(), |i| req.rows[i].to.clone());
-        let Some(text) = read_library(&file)? else {
-            continue;
-        };
+        let text = read_library(file)?;
         let base_before = file.parent().unwrap_or(Path::new(""));
         let base_after = at.parent().unwrap_or(Path::new(""));
         let planned = plan_edits(&text, base_before, base_after, &map, &[], own)
-            .map_err(|why| format!("{}: {why}.", shown(&file)))?;
+            .map_err(|why| format!("{}: {why}.", shown(file)))?;
         if planned.is_some() || own.is_some() {
-            gate.free(&file)?;
+            gate.free(file)?;
         }
     }
-    Ok(())
+    Ok(files)
 }
 
 // ---- a write -----------------------------------------------------------------------------------
@@ -2546,10 +2560,13 @@ pub fn write_at(
     started: &str,
 ) -> Report {
     let mut report = Report::default();
-    if let Err(why) = preflight(req, gate) {
-        report.start_error = Some(format!("The run could not start: {why}"));
-        return report;
-    }
+    let library_files = match preflight_files(req, gate) {
+        Ok(files) => files,
+        Err(why) => {
+            report.start_error = Some(format!("The run could not start: {why}"));
+            return report;
+        }
+    };
     // Each note, then the files it carries: one list, in the record's order.
     let mut rows: Vec<ExecRow> = Vec::new();
     let mut listed: Vec<MovedFile> = Vec::new();
@@ -2674,7 +2691,7 @@ pub fn write_at(
             .from_library
             .as_ref()
             .map(|from| (from.clone(), req.library.clone())),
-        library_files: files_of(req),
+        library_files,
         prefer: Vec::new(),
         removable: &removable,
     };
@@ -3118,9 +3135,7 @@ fn undo_preflight(rows: &[ExecRow], setup: &Setup, gate: &mut dyn MoveGate) -> R
     for file in &setup.library_files {
         let own = rows.iter().position(|r| same_path(&r.from, file));
         let at = own.map_or_else(|| file.clone(), |i| rows[i].to.clone());
-        let Some(text) = read_library(file)? else {
-            continue;
-        };
+        let text = read_library(file)?;
         let base_before = file.parent().unwrap_or(Path::new(""));
         let base_after = at.parent().unwrap_or(Path::new(""));
         let planned = plan_edits(&text, base_before, base_after, &map, &setup.prefer, own)
@@ -3173,10 +3188,13 @@ pub fn undo(
         let d = canon(dir);
         made.iter().any(|f| same_path(&canon(f), &d))
     };
-    let mut library_files = library_files(library);
-    if let Some(from) = &m.library_from {
-        library_files.extend(self::library_files(from));
-    }
+    let library_files = match move_library_files(library, m.library_from.as_deref()) {
+        Ok(files) => files,
+        Err(why) => {
+            report.start_error = Some(why);
+            return report;
+        }
+    };
     let setup = Setup {
         dirs: m
             .library_from

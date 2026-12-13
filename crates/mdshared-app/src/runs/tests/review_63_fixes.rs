@@ -536,3 +536,220 @@ fn pruning_a_record_removes_its_lock_file_and_no_other() {
     assert!(!path.exists() && !lock.exists());
     assert_eq!(std::fs::read_dir(&locks).unwrap().count(), KEEP_RUNS);
 }
+
+#[test]
+fn close_if_current_preserves_a_newer_original_saved_before_the_lock() {
+    let m = Making::new();
+    let (path, expected) = start_rewrite(&m.library, "Rewrite", None, &m.source.path).unwrap();
+    let mut newer = expected.clone();
+    let mut closed = expected.clone();
+    closed.state = State::Done;
+    let (other_path, library, file) = (path.clone(), m.library.clone(), m.source.clone());
+    BEFORE_RUN_LOCK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            rewrite_into(&other_path, &mut newer, &library, &file).unwrap();
+        }));
+    });
+    assert_eq!(
+        closed
+            .close_if_current(&path, &m.library, &expected)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    let saved = load(&path, &m.library).unwrap();
+    assert_eq!(saved.originals[0].text, m.source.before);
+    assert!(expected.remove_if_current(&path, &m.library).is_err());
+    let mut closed = saved.clone();
+    closed.state = State::Done;
+    closed.close_if_current(&path, &m.library, &saved).unwrap();
+    assert_eq!(load(&path, &m.library), Some(closed.clone()));
+    closed.remove_if_current(&path, &m.library).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn prune_keeps_a_same_second_record_that_changed_after_listing() {
+    let m = Making::new();
+    let (path, mut old) = m.start();
+    let now = old.started_secs + (KEEP_DAYS + 1) * 86_400;
+    old.note_done(&path, "keep the step log");
+    let mut recent = old.clone();
+    for n in 0..KEEP_RUNS {
+        recent.started_secs = now - n as u64;
+        recent.started = utc(recent.started_secs);
+        recent.create(&m.library).unwrap();
+    }
+    old.instruction.push_str(" after listing");
+    let (other_path, library, current) = (path.clone(), m.library.clone(), old.clone());
+    BEFORE_RUN_LOCK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            current.close(&other_path, &library).unwrap()
+        }));
+    });
+    prune(&m.library, now);
+    assert_eq!(load(&path, &m.library), Some(old));
+    assert!(path.with_extension("done").exists());
+}
+
+#[test]
+fn recovery_approval_cannot_clear_a_new_marker_or_a_changed_record() {
+    let m = Making::new();
+    let path = m.complete();
+    let record = load(&path, &m.library).unwrap();
+    let marker = path.with_extension("undo-intent");
+    // Leave the first intent after undo has changed a file but cannot checkpoint it.
+    let refused = crate::settings::refused::writes_to(&path);
+    assert!(m.undo(&path).recovery.is_some());
+    drop(refused);
+    let approved = read_undo_intent(&path).unwrap();
+    clear_undo_intent_if_current(&path, &approved).unwrap();
+    // The second attempt restores another file and again leaves a marker.
+    let refused = crate::settings::refused::writes_to(&path);
+    let refusal = m.undo(&path);
+    drop(refused);
+    assert!(refusal.recovery.is_some(), "{refusal:?}");
+    assert_eq!(load(&path, &m.library), Some(record));
+    let second = read_undo_intent(&path).unwrap();
+    assert_ne!(approved.marker, second.marker);
+    assert!(clear_undo_intent_if_current(&path, &approved).is_err());
+    assert!(marker.exists());
+    let mut newer = load(&path, &m.library).unwrap();
+    newer.instruction.push_str(" changed");
+    let (other_path, library) = (path.clone(), m.library.clone());
+    let bytes = second.marker.clone();
+    BEFORE_RUN_LOCK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            clear_undo_intent(&other_path).unwrap();
+            newer.close(&other_path, &library).unwrap();
+            std::fs::write(other_path.with_extension("undo-intent"), bytes).unwrap();
+        }));
+    });
+    assert!(clear_undo_intent_if_current(&path, &second).is_err());
+    assert!(marker.exists());
+}
+
+#[test]
+fn rewrite_preserves_a_save_that_lands_after_its_record_checkpoint() {
+    let m = Making::new();
+    let (path, mut record) = start_rewrite(&m.library, "Rewrite", None, &m.source.path).unwrap();
+    let expected = record.clone();
+    let on_disk = load(&path, &m.library).unwrap();
+    let file = m.source.path.clone();
+    AFTER_REWRITE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || write_file(&file, "A later save")));
+    });
+    assert!(rewrite_into(&path, &mut record, &m.library, &m.source).is_err());
+    assert_eq!(read(&m.source.path), "A later save");
+    assert_eq!(load(&path, &m.library), Some(on_disk));
+    assert_eq!(record, expected);
+}
+
+#[test]
+fn releasing_a_run_lock_unlocks_an_open_description_still_held_by_a_child() {
+    let m = Making::new();
+    let (path, _) = m.start();
+    let lock = RunLock::acquire(&path).unwrap();
+    let inherited = lock._file.try_clone().unwrap();
+    let other = path.clone();
+    AFTER_RUN_UNLOCK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let _reopened = RunLock::acquire(&other).expect("unlocked before closing the handle");
+        }));
+    });
+    drop(lock);
+    let reopened = RunLock::acquire(&path).unwrap();
+    assert!(inherited.metadata().unwrap().is_file());
+    drop(reopened);
+}
+
+#[test]
+fn undo_can_recover_the_cut_again_if_the_source_reverts_after_its_restore() {
+    let m = Making::new();
+    let path = m.complete();
+    let source = m.source.clone();
+    let dest = m.dest.file.path.clone();
+    let mut armed = true;
+    seal::AFTER_PLAN.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            BEFORE_DIGEST.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move |checked: &Path| {
+                    if armed && same_path(checked, &dest) {
+                        armed = false;
+                        assert_eq!(read(&source.path), source.before);
+                        write_file(&source.path, &source.after);
+                    }
+                }))
+            });
+        }));
+    });
+    let first = m.undo(&path);
+    BEFORE_DIGEST.with(|h| *h.borrow_mut() = None);
+    assert!(
+        first
+            .failures
+            .iter()
+            .any(|f| same_path(&f.path, &m.source.path)),
+        "{first:?}"
+    );
+    assert_eq!(read(&m.source.path), m.source.after);
+    let retry = m.undo(&path);
+    assert!(retry.marked && retry.failures.is_empty(), "{retry:?}");
+    assert_eq!(read(&m.source.path), m.source.before);
+}
+
+#[test]
+fn the_last_parts_digest_check_is_after_the_replacement_is_staged() {
+    let m = Making::new();
+    let (path, mut record) = before_the_source(&m);
+    let original = record.clone();
+    let file = m.source.path.clone();
+    BEFORE_PARTS_SOURCE.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            BEFORE_DIGEST.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move |checked| {
+                    if same_path(checked, &file) {
+                        assert!(
+                            file.with_file_name("wiki-dump.md.part").is_file(),
+                            "the digest check ran before the temporary file was written"
+                        );
+                        write_file(&file, "A later save");
+                    }
+                }))
+            });
+        }));
+    });
+    let error = record
+        .write_parts_source(&path, &m.library, &m.source.after, &[])
+        .unwrap_err();
+    BEFORE_DIGEST.with(|h| *h.borrow_mut() = None);
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(read(&m.source.path), "A later save");
+    assert_eq!(load(&path, &m.library), Some(original));
+}
+
+#[test]
+fn verified_unlink_hashes_the_full_body_and_restores_its_leading_character_with_the_bom() {
+    let m = Making::new();
+    let before = "\u{FEFF}# Inbox\n";
+    let link = Link {
+        path: m.source.path.clone(),
+        title: "New listing".into(),
+        sections: vec![],
+        line: library::link_line("New listing", &m.source.path),
+    };
+    let after = with_links_added(before, std::slice::from_ref(&link));
+    write_file(&m.inbox, &format!("\u{FEFF}{after}"));
+    let group = Group {
+        name: "Inbox".into(),
+        file: m.inbox.clone(),
+        created: false,
+        home: PathBuf::new(),
+    };
+    let (path, record) = links_record(&m.library, "", group, &[link], before).unwrap();
+    let plan = prepare(&record, &m.library);
+    let mut gate = TestGate::new();
+    let report = undo_with_approved(&path, &record, &m.library, &mut gate, &mut Delete, &plan);
+    assert_eq!(report.removed_links, 1, "{report:?}");
+    assert_eq!(read(&m.inbox), format!("\u{FEFF}{before}"));
+}

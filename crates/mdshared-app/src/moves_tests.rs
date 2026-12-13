@@ -588,6 +588,53 @@ fn a_library_file_open_with_unsaved_changes_refuses_the_whole_move_before_it_sta
 }
 
 #[test]
+fn an_oversized_group_added_after_review_refuses_the_whole_move() {
+    let w = world("oversized-listing");
+    let req = group_plan(&w).request();
+    let large = w.library.join("oversized.md");
+    put(&large, "- [A](Work/Tokyo/a.md)\n");
+    std::fs::File::options()
+        .write(true)
+        .open(&large)
+        .unwrap()
+        .set_len(library::MAX_FILE_BYTES as u64 + 1)
+        .unwrap();
+    let report = do_write(&req, &mut gate(), &mut flaky());
+    let why = report.start_error.expect("the group must be read in full");
+    assert!(why.contains("oversized.md"), "{why}");
+    assert!(w.library.join("Work/Tokyo/a.md").is_file());
+    assert!(!w.work.exists());
+    assert_eq!(text(&w.file), w.original);
+    assert!(records(&w.library).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_listing_refuses_the_whole_move_without_waiting_for_a_writer() {
+    let w = world("fifo-listing");
+    let req = group_plan(&w).request();
+    let path = w.library.join("fifo.md");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        send.send(preflight(&req, &mut gate())).unwrap();
+    });
+    let error = receive
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap()
+        .unwrap_err();
+    reader.join().unwrap();
+    assert!(error.contains("fifo.md"), "{error}");
+    assert!(w.library.join("Work/Tokyo/a.md").is_file());
+}
+
+#[test]
 fn a_note_open_with_unsaved_changes_refuses_the_move_too() {
     let w = world("opennote");
     let plan = group_plan(&w);

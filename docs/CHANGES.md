@@ -123,6 +123,17 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-13
+
+- **`mdshared-app`** coordinates order, opened-log, and group writes with one library lock.
+  Run checkpoints and recovery confirmations can compare the reviewed revision under their
+  run lock. Rewrites and parts cuts check the source before publishing, verified unlink checks
+  the decoded body, and file moves refuse incomplete listings. **[behaviour change: a busy
+  library or stale revision can refuse a write]** **[opt-in: `LibraryLock::try_acquire`,
+  `move_listing`, revision-aware recovery and checkpoints, and exact parts parsing]**
+  **[action: adopt the new entry points when moving the application pin]**
+  [Library and run writes](features/release-library-run-writes.md).
+
 ### 2026-12-12
 
 - `fix/theme-stroke-cache` **mdshared-ui**. **[behaviour change: opt-in theme styles]** Settled tick strokes share coverage across colours and nearby fractional offsets, with bounded eviction. Outlined ticks too small for their stroke skip the outline. A fully transparent popup dismisses on a pointer press, and cascade routing follows the visible submenu. Disabled selected chips and pill tabs keep the system highlight colours in high contrast.

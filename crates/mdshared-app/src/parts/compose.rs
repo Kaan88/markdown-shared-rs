@@ -77,13 +77,17 @@ fn comparable(line: &str) -> &str {
 }
 
 // A contiguous run, not just a subsequence. Search in linear time even for repeated lines.
-pub(super) fn contains_part(dest: &Destination, source: &Snapshot, range: Range<usize>) -> bool {
+pub(super) fn find_part(
+    dest: &Destination,
+    source: &Snapshot,
+    range: Range<usize>,
+    exact: bool,
+) -> Option<Range<usize>> {
     if range.is_empty() || range.len() > dest.doc.total() {
-        return false;
+        return None;
     }
-    let lines: Vec<_> = range
-        .filter_map(|i| source.line(i).map(comparable))
-        .collect();
+    let compare = if exact { |line| line } else { comparable };
+    let lines: Vec<_> = range.filter_map(|i| source.line(i).map(compare)).collect();
     let mut prefixes = Vec::with_capacity(lines.len());
     prefixes.push(0);
     let mut matched = 0;
@@ -98,7 +102,7 @@ pub(super) fn contains_part(dest: &Destination, source: &Snapshot, range: Range<
     }
     matched = 0;
     for i in 0..dest.doc.total() {
-        let line = dest.doc.line(i).map(comparable);
+        let line = dest.doc.line(i).map(compare);
         while matched > 0 && lines.get(matched).copied() != line {
             matched = prefixes.get(matched - 1).copied().unwrap_or(0);
         }
@@ -107,7 +111,7 @@ pub(super) fn contains_part(dest: &Destination, source: &Snapshot, range: Range<
             if matched == lines.len() {
                 let start = (i + 1).saturating_sub(matched);
                 if !dest.inside_block(start) {
-                    return true;
+                    return Some(start..i + 1);
                 }
                 // A hidden match is not proof of a copy. Continue the search: a
                 // later (possibly overlapping) match may start outside the block.
@@ -115,7 +119,7 @@ pub(super) fn contains_part(dest: &Destination, source: &Snapshot, range: Range<
             }
         }
     }
-    false
+    None
 }
 
 struct Block<'a> {

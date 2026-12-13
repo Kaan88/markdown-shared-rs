@@ -36,6 +36,8 @@
 //! [`times`] the times of its notes that the sorts go by and a pane writes beside a note.
 
 mod bounded;
+mod lock;
+mod move_listing;
 pub mod order;
 mod own;
 pub mod put;
@@ -43,6 +45,8 @@ pub mod times;
 pub mod tree;
 
 pub use bounded::{ReadTextError, read_text_bounded};
+pub use lock::LibraryLock;
+pub use move_listing::{GroupEdit, MoveListingError, move_listing};
 pub use order::{add_note_before, add_written_before, move_note_before};
 
 #[cfg(test)]
@@ -250,7 +254,7 @@ fn first_heading(path: &Path) -> Option<String> {
         // Too large to read whole: its start is enough for a heading.
         use std::io::Read;
         let mut bytes = Vec::new();
-        std::fs::File::open(path)
+        files::open_regular(path, true)
             .ok()?
             .take(TITLE_BYTES as u64)
             .read_to_end(&mut bytes)
