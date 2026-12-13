@@ -125,6 +125,12 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `<merge>` **mdshared-app** preserves never-started forward rows across an interrupted
+  Undo and returns proved files from unowned directories while keeping the directories.
+  Undo checks directory setup and links to and from imports before transferring files.
+  Moves refuse case-only paths, and legacy cross-volume cleanup keeps the source on an
+  ancestor sync failure. [Library and run writes](features/release-library-run-writes.md).
+
 - `<merge>` **mdshared-app** requires the complete Undo selection to be ready before
   transferring any file. A refusal reports the blocking paths and keeps the existing journal
   for retry. Interrupted Undo can resume from authenticated files already home.

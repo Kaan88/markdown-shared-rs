@@ -98,7 +98,10 @@ record. Move checkpoints require a successful directory sync on Unix before the 
 Windows uses `FlushFileBuffers` for the file and requests
 `MOVEFILE_WRITE_THROUGH` for move publications, including link rewrites and checkpoints.
 Microsoft documents the move flag's flush guarantee for copy-and-delete operations.
-Windows parent and ancestor persistence is best effort. [FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers), [MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw).
+Before a legacy disk adapter retires a cross-volume source, it also syncs the survivor's
+ancestors. The original directory hook supplies no receipt that distinguishes an established
+ancestor from one left by an earlier failed sync. A sync failure keeps both copies and is
+reported. Windows parent and ancestor persistence is best effort. [FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers), [MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw).
 
 `review_legacy_move` gives the old and new paths, expected and observed digests, and recovery
 conflicts for a signed completed version 1 record. Use `review_legacy_move_with_approval`
@@ -130,14 +133,22 @@ Undo. If a transfer is refused after preflight, the toolkit attempts to roll bac
 from this attempt before editing group listings.
 An interrupted Undo can still resume from proved files that are already home, with their targets
 reserved through completion. A failed rollback or a journal conflict remains visible for recovery.
+Its first checkpoint also records forward rows that never began. Directory preparation reports
+all known failures before returning any file. A destination folder with no ownership receipt
+is reported and kept while its proved files can return.
 
 Apps should show every blocking path in the report and offer a fresh review after the user
 clears the blockers. The existing review and confirmation calls still apply.
 
 The library policy still excludes writes to files brought in from outside the library's reach.
-For an excluded note with link carry, Undo checks both surviving names for links to files it
-would return. Such a link blocks the whole request. This replaces the partial-selection link
-planner with a refusal at preflight.
+With link carry, Undo reserves the imported paths used in review. It checks links from both
+surviving names to returning files, and checks that links restored in returning notes still
+resolve to a proved copy of the import. An unsafe link blocks the whole request. This replaces
+the partial-selection link planner with a refusal at preflight.
+
+**2026-12-13.** Move and Undo refuse endpoints that differ only in case, including case-only
+library roots. This keeps the file mapping, listing verification and library locking in
+agreement on volumes where those spellings can name distinct paths.
 
 Override `MoveGate::edit_with_publication` and `rewrite_with_publication` to delegate the disk
 publication after buffer checks. The inherited whole-note writer can also use the move's
@@ -186,8 +197,8 @@ or work per keystroke or scroll frame.
 ## Verification
 
 On Windows with Rust 1.99.1, formatting and all five release Clippy configurations
-passed. The merged workspace passed 6,051 release tests with 155 ignored. The standalone
-`mdshared-app` suite passed 1,358 with 4 ignored. The combined UI feature filters passed
+passed. The workspace passed 6,059 release tests with 155 ignored. The standalone
+`mdshared-app` suite passed 1,366 with 4 ignored. The combined UI feature filters passed
 667 with 11 ignored. The host-only and preview-server suites passed 396 and 65 respectively.
 The renderer golden used Cargo's intermediate engine executable through `MDV_ENGINE`.
 The catalogue, unsafe-use and application-docs checks passed.
@@ -241,6 +252,12 @@ and retried directory sync, refusal of a partial Undo, the occupied destination 
 on a late transfer refusal, a Windows handle without delete sharing, both copies of an excluded
 import, reservation of an already-returned target, bounded survivor sync, and the final Undone
 checkpoint.
+
+Round 10's nine reversion checks covered the first Undo checkpoint after an incomplete forward
+move, keeping an unowned directory, retrying a failed legacy parent sync, case-only file paths
+and library roots, a restored link to a kept import, an identical-byte replacement at that
+import's old path, reservation of both import names, and a directory setup failure before the
+first reverse transfer.
 
 Linux x86-64 and Intel macOS were type-checked on Windows, including Linux without default
 features. Native Unix behavior, actual power-loss recovery, and both applications at the
