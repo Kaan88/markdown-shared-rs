@@ -125,6 +125,12 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `<merge>` **mdshared-app** derives unsigned v1 link edits from the reviewed move mapping.
+  Unsigned library moves require a user-chosen return folder, and signed recovery pins the
+  resolved locations across restarts. Ordinary Undo preparation leaves unsigned file review
+  to a worker. Ambiguous paths, duplicate identities and unrelated line edits require manual
+  recovery. [Library and run writes](features/release-library-run-writes.md).
+
 - `<merge>` **mdshared-app** can adopt completed unsigned v1 moves from released mdedit
   and mdview after explicit file review. Undo checks completed transfer receipts, finishes
   folder-only recovery after a restart, and respects existing case-distinct link targets.

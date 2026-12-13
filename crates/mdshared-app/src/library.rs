@@ -474,6 +474,32 @@ fn note_line(line: &str) -> Option<(String, String)> {
     looks_like_path(&path, bracketed).then_some((String::new(), path))
 }
 
+/// The bytes around a listing destination. A legacy move may replace only that destination.
+pub(crate) fn move_destination_context(line: &str, home: bool) -> Option<(&str, &str)> {
+    let target = if home {
+        home_line(line)?;
+        line.split_once(':')?.1.trim()
+    } else {
+        note_line(line)?;
+        let item = line.trim();
+        let item = ["- ", "* ", "+ "]
+            .into_iter()
+            .find_map(|lead| item.strip_prefix(lead))
+            .unwrap_or(item)
+            .trim();
+        if let Some((_, rest)) = item
+            .strip_prefix('[')
+            .and_then(|item| item.split_once("]("))
+        {
+            rest.strip_suffix(')')?.trim()
+        } else {
+            item
+        }
+    };
+    let start = target.as_ptr() as usize - line.as_ptr() as usize;
+    Some((&line[..start], &line[start + target.len()..]))
+}
+
 /// A path as the file holds it, and whether it was written in `<>`: the brackets are taken off,
 /// and `%20` reads as a space, as a Markdown link's target does.
 fn unwrap_path(text: &str) -> (String, bool) {

@@ -258,13 +258,23 @@ pub(super) fn same_file(a: &Path, b: &Path) -> bool {
 /// another drive, where no relative path leads, the absolute path. `None` for a name that is not
 /// Unicode, which a link could not spell.
 fn relative(base: &Path, target: &Path) -> Option<String> {
+    relative_path(base, target, false)
+}
+
+fn relative_path(base: &Path, target: &Path, exact: bool) -> Option<String> {
     let (b, t) = (canonical_or_absolute(base), canonical_or_absolute(target));
     let bc: Vec<Component> = b.components().collect();
     let tc: Vec<Component> = t.components().collect();
     let common = bc
         .iter()
         .zip(&tc)
-        .take_while(|(x, y)| same_path(Path::new(x.as_os_str()), Path::new(y.as_os_str())))
+        .take_while(|(x, y)| {
+            if exact {
+                x == y
+            } else {
+                same_path(Path::new(x.as_os_str()), Path::new(y.as_os_str()))
+            }
+        })
         .count();
     let rooted = |c: &[Component]| {
         c.iter()
@@ -400,6 +410,44 @@ pub(super) fn rewrite(
         n += 1;
     }
     (out, n)
+}
+
+/// Rebases actual Markdown destinations through a reviewed reverse mapping.
+pub(super) fn derive_legacy_return(
+    text: &str,
+    before: &Path,
+    after: &Path,
+    place: &dyn Fn(&Path) -> (PathBuf, bool),
+) -> Option<String> {
+    let mut found = undo_links(text, before);
+    found.sort_by_key(|link| link.start);
+    let mut end = text.len();
+    let mut restored = text.to_string();
+    for link in found.iter().rev() {
+        if link.end > end {
+            return None;
+        }
+        end = link.start;
+        let (target, mapped) = place(&link.target);
+        if !mapped && !link.target.is_file() {
+            continue;
+        }
+        let written = text.get(link.start..link.end)?;
+        let resolved = if let Some((relative, _)) = wikilink::relative_destination(written) {
+            resolve(after, &relative)?
+        } else {
+            PathBuf::from(wikilink::percent_decode(written))
+        };
+        if crate::paths::comparable(&resolved) == crate::paths::comparable(&target) {
+            continue;
+        }
+        let destination = relative_path(after, &target, true)?;
+        restored.replace_range(
+            link.start..link.end,
+            &spelled(&destination, written, link.angle),
+        );
+    }
+    Some(restored)
 }
 
 fn body(line: &str) -> &str {

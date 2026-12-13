@@ -33,6 +33,9 @@ use std::path::{Path, PathBuf};
 #[path = "moves_links.rs"]
 mod links;
 
+#[path = "moves_unsigned.rs"]
+mod unsigned;
+
 /// "Copy them in" (D-209): files copied into a group's folder, with the pictures they show.
 #[path = "moves_copy.rs"]
 pub mod copy_in;
@@ -1310,11 +1313,26 @@ struct Mapping {
     pairs: Vec<(usize, PathBuf, PathBuf)>,
     /// The library folder the files leave and the one they go to, for a `home:` line.
     dirs: Option<(PathBuf, PathBuf)>,
+    exact: bool,
 }
 
 impl Mapping {
+    fn same(&self, a: &Path, b: &Path) -> bool {
+        if self.exact {
+            crate::paths::comparable(a) == crate::paths::comparable(b)
+        } else {
+            same_path(a, b)
+        }
+    }
+
     fn path(&self, p: &Path) -> (PathBuf, Option<usize>) {
-        match self.pairs.iter().find(|(_, from, _)| same_path(from, p)) {
+        let found = if self.exact {
+            let target = canon(p);
+            self.pairs.iter().find(|(_, from, _)| from == &target)
+        } else {
+            self.pairs.iter().find(|(_, from, _)| same_path(from, p))
+        };
+        match found {
             Some((i, _, to)) => (to.clone(), Some(*i)),
             None => (p.to_path_buf(), None),
         }
@@ -1389,12 +1407,12 @@ fn plan_edits(
                     parsed
                         .entries
                         .iter()
-                        .any(|e| e.line == b.line && same_path(&e.path, &want))
+                        .any(|e| e.line == b.line && map.same(&e.path, &want))
                 })
             });
         if let Some(t) = old_words {
             new_text = t;
-        } else if !same_path(&a.path, &want) {
+        } else if !map.same(&a.path, &want) {
             new_text = library::set_note_path(&new_text, b.line, &written(base_after, &want))
                 .ok_or_else(|| {
                     format!(
@@ -1421,11 +1439,11 @@ fn plan_edits(
             })
             .filter(|t| {
                 library::parse_checked(t, base_after)
-                    .is_ok_and(|parsed| parsed.home.is_some_and(|h| same_path(&h, want)))
+                    .is_ok_and(|parsed| parsed.home.is_some_and(|h| map.same(&h, want)))
             });
         if let Some(t) = old_words {
             new_text = t;
-        } else if !same_path(now, want) {
+        } else if !map.same(now, want) {
             new_text = library::set_group_home(&new_text, &written(base_after, want))
                 .ok_or_else(|| "the group's folder line could not be rewritten".to_string())?;
         }
@@ -1895,6 +1913,7 @@ pub(crate) fn record_from_json(
                         | "reverse-edit"
                         | "forward-source"
                         | "forward-reviewed-source"
+                        | "legacy-resolved-path"
                         | "reverse-source"
                         | "forward-copy-owner"
                         | "reverse-copy-owner"
@@ -2056,6 +2075,10 @@ struct Proof {
 
 impl Proof {
     fn read(path: &Path) -> Option<Self> {
+        Self::read_bytes(path, DIGEST_MAX_BYTES).map(|(proof, _)| proof)
+    }
+
+    fn read_bytes(path: &Path, limit: u64) -> Option<(Self, Vec<u8>)> {
         use std::io::Read;
         #[cfg(test)]
         MOVE_PROOF_READ.with(|slot| {
@@ -2065,23 +2088,21 @@ impl Proof {
         });
         let mut file = crate::files::open_regular(path, false).ok()?;
         let owner = crate::files::identity(&file).ok()?;
-        if file.metadata().ok()?.len() > DIGEST_MAX_BYTES {
+        if file.metadata().ok()?.len() > limit {
             return None;
         }
         let mut bytes = Vec::new();
-        (&mut file)
-            .take(DIGEST_MAX_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.len() as u64 > DIGEST_MAX_BYTES
+        (&mut file).take(limit + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > limit
             || crate::files::identity(&crate::files::open_regular(path, false).ok()?).ok()? != owner
         {
             return None;
         }
-        Some(Self {
+        let proof = Self {
             owner,
             digest: crate::update::sha256_hex(&bytes),
-        })
+        };
+        Some((proof, bytes))
     }
 
     fn is_at(&self, path: &Path) -> bool {
@@ -2672,6 +2693,7 @@ fn run(
             .map(|&i| (i, rows[i].from.clone(), rows[i].to.clone()))
             .collect(),
         dirs: setup.dirs.clone(),
+        exact: unsigned::pins_paths(&journal.record),
     };
 
     // What each library file must say, worked out against where the files really are, and
@@ -4457,6 +4479,7 @@ fn preflight_files(
             .from_library
             .as_ref()
             .map(|from| (from.clone(), library.clone())),
+        exact: false,
     };
     let files = move_library_files(library, req.from_library.as_deref())?;
     if groups.is_some_and(|groups| groups.len() != files.len()) {
@@ -5497,7 +5520,7 @@ pub struct LegacyMoveReview {
     pub conflicts: Vec<(PathBuf, String)>,
 }
 
-/// Reviews a completed v1 move without changing its files or record.
+/// Reviews a signed v1 move without writing. Use the revision-bound review for unsigned moves.
 pub fn review_legacy_move(record: &Record, library: &Path) -> Result<LegacyMoveReview, String> {
     legacy_move(record, library).map(|(review, _)| review)
 }
@@ -5510,6 +5533,7 @@ pub struct LegacyMoveApproval {
     evidence: Vec<runs::Original>,
     parents: MoveParents,
     unsigned: bool,
+    return_root: Option<PathBuf>,
 }
 
 /// Reviews a v1 move and returns an approval token when every required file and edit can be
@@ -5520,17 +5544,51 @@ pub fn review_legacy_move_with_approval(
     revision: &runs::RecordRevision,
     library: &Path,
 ) -> Result<(LegacyMoveReview, Option<LegacyMoveApproval>), String> {
+    review_legacy_at_root(record, revision, library, None)
+}
+
+/// Reviews an unsigned v1 move for the return root the user chose independently of the journal.
+/// A whole-library move requires this entry point. Show the full resolved file pairs in the
+/// result and ask the user to confirm them before using the approval token.
+pub fn review_legacy_move_with_return_root(
+    record: &Record,
+    revision: &runs::RecordRevision,
+    library: &Path,
+    return_root: &Path,
+) -> Result<(LegacyMoveReview, Option<LegacyMoveApproval>), String> {
+    if !return_root.is_absolute() || has_parent_dir(return_root) {
+        return Err("Choose an absolute return folder.".into());
+    }
+    review_legacy_at_root(record, revision, library, Some(return_root))
+}
+
+fn review_legacy_at_root(
+    record: &Record,
+    revision: &runs::RecordRevision,
+    library: &Path,
+    return_root: Option<&Path>,
+) -> Result<(LegacyMoveReview, Option<LegacyMoveApproval>), String> {
     let unsigned = revision
         .legacy_move_is_unsigned(record, library)
         .map_err(|e| e.to_string())?;
-    let (review, ready) = legacy_move(record, library)?;
+    if !unsigned && return_root.is_some() {
+        return Err("The signed move already names its return library.".into());
+    }
+    let return_root = return_root.map(canon);
+    let (review, ready) = if unsigned {
+        unsigned::review(record, library, return_root.as_deref())
+    } else {
+        legacy_move(record, library)?
+    };
     let approval = if let Some(upgraded) = ready {
+        let parents = reach_of(&upgraded, library)?.parents;
         Some(LegacyMoveApproval {
             revision: revision.clone(),
             library: canon(library),
             evidence: upgraded.originals,
-            parents: reach_of(record, library)?.parents,
+            parents,
             unsigned,
+            return_root,
         })
     } else {
         None
@@ -5542,9 +5600,7 @@ fn legacy_move(
     record: &Record,
     library: &Path,
 ) -> Result<(LegacyMoveReview, Option<Record>), String> {
-    if let Some(why) = runs::move_refusal(record)
-        && why != runs::UNSIGNED_MOVE
-    {
+    if let Some(why) = runs::move_refusal(record) {
         return Err(why);
     }
     if record.kind != Kind::Move
@@ -5559,6 +5615,30 @@ fn legacy_move(
     }
     let UndoFiles { moved, stay, .. } = reach_of(record, library)?;
     let mut review = LegacyMoveReview::default();
+    let mut names = BTreeSet::new();
+    for file in moved.files.iter().filter(|file| file.done) {
+        for path in [&file.from, &file.to] {
+            if !names.insert(folded_link_name(&canon(path))) {
+                review.files = moved
+                    .files
+                    .iter()
+                    .filter(|file| file.done)
+                    .map(|file| LegacyMoveFile {
+                        from: file.from.clone(),
+                        to: file.to.clone(),
+                        expected_sha256: file.sha256.clone(),
+                        current_sha256: None,
+                    })
+                    .collect();
+                review.conflicts.push((
+                    path.clone(),
+                    "The journal proposes a duplicate resolved move path. Both paths are kept."
+                        .into(),
+                ));
+                return Ok((review, None));
+            }
+        }
+    }
     let mut upgraded = record.clone();
     upgraded.version = runs::RECORD_VERSION_MOVE_OWNERS;
     // V1 listed directories but never held ownership receipts for them.
@@ -5574,6 +5654,7 @@ fn legacy_move(
             bom: false,
         });
     };
+    let mut identities = BTreeSet::new();
     for (i, file) in moved.files.iter().enumerate().filter(|(_, file)| file.done) {
         let actual = Proof::read(&file.to);
         review.files.push(LegacyMoveFile {
@@ -5587,6 +5668,7 @@ fn legacy_move(
         }
         if let Some(proof) = actual.filter(|proof| proof.digest.eq_ignore_ascii_case(&file.sha256))
             && missing(&file.from)
+            && identities.insert(proof.owner.clone())
         {
             remember(&file.to, "forward-source", &proof.owner, &proof.digest, 0);
         } else {
@@ -5681,6 +5763,15 @@ fn legacy_move(
 }
 
 fn plan_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFiles>) {
+    if let Some(why) = runs::move_refusal(record) {
+        return (
+            UndoPlan {
+                refusal: Some(why),
+                ..UndoPlan::default()
+            },
+            None,
+        );
+    }
     if record.version == runs::RECORD_VERSION {
         return match legacy_move(record, library) {
             Ok((_, Some(upgraded))) => {
@@ -5702,15 +5793,6 @@ fn plan_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFiles>) {
             ),
         };
     }
-    if let Some(why) = runs::move_refusal(record) {
-        return (
-            UndoPlan {
-                refusal: Some(why),
-                ..UndoPlan::default()
-            },
-            None,
-        );
-    }
     plan_owned_undo(record, library, &mut UndoProofs::default())
 }
 
@@ -5720,6 +5802,11 @@ fn plan_owned_undo(
     proofs: &mut UndoProofs,
 ) -> (UndoPlan, Option<UndoFiles>) {
     let mut plan = UndoPlan::default();
+    if let Some(failure) = unsigned::changed_path(record) {
+        plan.refusal = Some(failure.why.clone());
+        plan.kept.push((failure.path, failure.why));
+        return (plan, None);
+    }
     if record.state == State::Undone {
         plan.refusal = Some("This run is undone already.".to_string());
         return (plan, None);
@@ -6475,6 +6562,7 @@ fn undo_preflight(
             .map(|(i, r)| (i, r.from.clone(), r.to.clone()))
             .collect(),
         dirs: setup.dirs.clone(),
+        exact: unsigned::pins_paths(record),
     };
     let mut reviewed = Vec::new();
     let mut planned_groups = Vec::new();
@@ -6539,21 +6627,12 @@ fn folded_link_name(path: &Path) -> String {
 fn missing_link_ignores_case(path: &Path) -> Option<bool> {
     #[cfg(any(windows, target_os = "macos"))]
     {
-        for parent in path.parent()?.ancestors() {
-            match parent.symlink_metadata() {
-                Ok(meta) if meta.is_dir() => {
-                    return crate::files::move_directory_ignores_case(parent);
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                _ => return None,
-            }
-        }
-        None
+        crate::files::move_directory_ignores_case(path.parent()?)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = path;
-        Some(false)
+        None
     }
 }
 
@@ -6576,12 +6655,10 @@ fn review_undo_links(
             for (path, original) in original.chain(file.done.then_some((&file.to, false))) {
                 let path = canon(path);
                 let claim = Some((file, original));
-                if crate::paths::NAMES_IGNORE_CASE {
-                    folded_targets
-                        .entry(folded_link_name(&path))
-                        .and_modify(|binding| *binding = None)
-                        .or_insert(claim);
-                }
+                folded_targets
+                    .entry(folded_link_name(&path))
+                    .and_modify(|binding| *binding = None)
+                    .or_insert(claim);
                 kept_targets
                     .entry(path)
                     .and_modify(|match_| *match_ = None)
@@ -6627,19 +6704,36 @@ fn review_undo_links(
         {
             for link in links::undo_links(&restored, base) {
                 let target = canon(&link.target);
-                let binding = kept_targets.get(&target).copied().or_else(|| {
+                let binding = if let Some(binding) = kept_targets.get(&target) {
+                    Some(*binding)
+                } else if missing(&link.target)
+                    && let Some(folded) = folded_targets.get(&folded_link_name(&target))
+                {
                     // Existing names have an exact resolution. Only a missing name has lost
                     // the filesystem's spelling, and even then the directory may care about case.
-                    if !crate::paths::NAMES_IGNORE_CASE || !missing(&link.target) {
-                        return None;
-                    }
-                    let folded = folded_targets.get(&folded_link_name(&target))?;
                     match missing_link_ignores_case(&target) {
-                        Some(true) => Some(*folded),
+                        Some(true) => match folded {
+                            Some((file, original)) => {
+                                let path = if *original { &file.from } else { &file.to };
+                                // Folding a leaf name says nothing about distinct parent directories.
+                                (canon(path).parent() == target.parent()).then_some(*folded)
+                            }
+                            None => Some(None),
+                        },
                         Some(false) => None,
-                        None => Some(None),
+                        None => {
+                            return Err(fail(
+                                current,
+                                format!(
+                                    "A restored link to {} is ambiguous because its own directory's case behavior cannot be verified.",
+                                    link.target.display(),
+                                ),
+                            ));
+                        }
                     }
-                });
+                } else {
+                    None
+                };
                 let Some(binding) = binding else {
                     continue;
                 };
@@ -6801,10 +6895,26 @@ fn undo_reviewed(
         return report;
     }
     let record = &disk;
+    if let Some(failure) = unsigned::changed_path(record) {
+        Journal::refuse_undo_preflight(failure, &mut report, record);
+        return report;
+    }
     let mut adopt_unsigned = false;
     if let UndoApproval::Legacy(approval) = approval {
         match revision.legacy_move_is_unsigned(record, library) {
             Ok(unsigned) if unsigned == approval.unsigned && canon(library) == approval.library => {
+                if unsigned
+                    && approval
+                        .return_root
+                        .as_ref()
+                        .is_some_and(|root| canon(root) != *root)
+                {
+                    report.start_error = Some(
+                        "The chosen return folder no longer resolves to the approved location."
+                            .into(),
+                    );
+                    return report;
+                }
                 adopt_unsigned = unsigned;
             }
             Ok(_) => {
@@ -6818,7 +6928,8 @@ fn undo_reviewed(
             }
         }
     }
-    if record.version == runs::RECORD_VERSION
+    if !adopt_unsigned
+        && record.version == runs::RECORD_VERSION
         && let Some(review) = legacy_case_review(record, library)
     {
         report.start_error = review.conflicts.first().map(|(_, why)| why.clone());
@@ -6826,10 +6937,18 @@ fn undo_reviewed(
         report.record = Some(disk);
         return report;
     }
-    let other = record
-        .moved
-        .as_ref()
-        .and_then(|m| m.library_from.as_deref());
+    let other = record.moved.as_ref().and_then(|moved| {
+        if adopt_unsigned {
+            match approval {
+                UndoApproval::Legacy(approved) if moved.start == Start::Library => {
+                    approved.return_root.as_deref()
+                }
+                _ => None,
+            }
+        } else {
+            moved.library_from.as_deref()
+        }
+    });
     if let Some(missing) = std::iter::once(library)
         .chain(other)
         .find(|dir| !dir.is_dir())
@@ -6858,7 +6977,16 @@ fn undo_reviewed(
                 Some("This older move needs the file proofs from its review.".into());
             return report;
         };
-        match legacy_move(record, library) {
+        let review = if adopt_unsigned {
+            Ok(unsigned::review(
+                record,
+                library,
+                approval.return_root.as_deref(),
+            ))
+        } else {
+            legacy_move(record, library)
+        };
+        match review {
             Ok((_, Some(upgraded))) if upgraded.originals == approval.evidence => Some(upgraded),
             Ok((_, Some(_))) => {
                 report.start_error = Some(

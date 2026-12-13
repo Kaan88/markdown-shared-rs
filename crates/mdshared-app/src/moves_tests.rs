@@ -2147,27 +2147,45 @@ fn a_signed_completed_v1_move_can_be_reviewed_then_undone() {
 
 #[test]
 fn an_unsigned_released_v1_move_can_be_reviewed_and_resumed_after_signing() {
-    let w = world("unsigned-v1-move-upgrade");
-    let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
-    let path = report.record_path.unwrap();
-    let mut old = report.record.unwrap();
-    old.version = runs::RECORD_VERSION;
-    old.originals.clear();
-    // The released writer closed a move with plain Record::to_json, without a signature.
-    let unsigned = old.to_json(&w.library);
-    put(&path, &unsigned);
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (w, path) = released_v1_group("unsigned-v1-move-upgrade");
+    let unsigned = text(&path);
     let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
     assert_eq!(runs::standing(&record), runs::Standing::Unsigned);
     let mut disk = flaky();
     let direct = undo(&path, &record, &w.library, &mut gate(), &mut disk);
     assert!(direct.start_error.is_some());
     assert_eq!(disk.renames, 0);
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    let observed = Rc::clone(&reads);
+    MOVE_PROOF_READ.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |path| {
+            observed.borrow_mut().push(path.to_path_buf())
+        }))
+    });
+    let plan = prepare(&record, &w.library);
+    let after_prepare = reads.borrow().len();
     let (review, approval) =
         review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
+    MOVE_PROOF_READ.with(|slot| *slot.borrow_mut() = None);
+    assert!(!plan.acts());
+    assert_eq!(after_prepare, 0);
+    let expected = BTreeSet::from([
+        w.file.clone(),
+        w.work.join("Tokyo/a.md"),
+        w.work.join("Food/b.md"),
+    ]);
+    assert_eq!(reads.borrow().len(), expected.len());
+    assert_eq!(
+        reads.borrow().iter().cloned().collect::<BTreeSet<_>>(),
+        expected
+    );
     let approval = approval.unwrap();
     assert_eq!(review.files.len(), 2);
     assert!(review.conflicts.is_empty());
-    assert!(prepare(&record, &w.library).acts());
+    assert!(!prepare(&record, &w.library).acts());
     assert_eq!(text(&path), unsigned);
 
     let no_key = runs::with_no_run_key(|| {
@@ -2224,6 +2242,228 @@ fn an_unsigned_released_v1_move_can_be_reviewed_and_resumed_after_signing() {
     assert_eq!(text(&w.file), w.original);
 }
 
+fn released_v1_group(tag: &str) -> (World, PathBuf) {
+    let dir = scratch(tag);
+    let library = dir.join("library");
+    let work = library.join("NewHome");
+    let file = library.join("Work.md");
+    let original =
+        "# Work\n\nhome: NewHome\n\n- [A](Work/Tokyo/a.md)\n- [B](Work/b.md)\n".to_string();
+    put(
+        &file,
+        &original
+            .replace("Work/Tokyo/a.md", "NewHome/Tokyo/a.md")
+            .replace("Work/b.md", "NewHome/Food/b.md"),
+    );
+    put(&work.join("Tokyo/a.md"), "# A\n");
+    put(&work.join("Food/b.md"), "# B\n");
+    put(
+        &library.join("Work/Tokyo/keep.txt"),
+        "The original folder is still there.\n",
+    );
+    let a = crate::update::sha256_hex(b"# A\n");
+    let b = crate::update::sha256_hex(b"# B\n");
+    let path = library
+        .join(runs::RUNS_DIR)
+        .join("2026-12-01T00-00-00Z-move.json");
+    // The standalone v1 record_json layout from toolkit 7613c966. The disk and
+    // journal are already in the released writer's completed state.
+    put(
+        &path,
+        &format!(
+            r#"{{
+  "version": 1,
+  "kind": "move",
+  "started": "2026-12-01T00:00:00Z",
+  "state": "done",
+  "instruction": "the notes of Work",
+  "group": {{"name": "Work", "file": "Work.md", "home": "NewHome"}},
+  "folders": [],
+  "move": {{
+    "start": "group",
+    "library_from": null,
+    "files": [
+      {{"kind": "note", "from": "Work/Tokyo/a.md", "to": "NewHome/Tokyo/a.md", "done": true, "len": 4, "sha256": "{a}", "outside": false, "sections": []}},
+      {{"kind": "note", "from": "Work/b.md", "to": "NewHome/Food/b.md", "done": true, "len": 4, "sha256": "{b}", "outside": false, "sections": []}}
+    ],
+    "changes": [
+      {{"file": "Work.md", "kind": "note", "sections": [], "before": "- [A](Work/Tokyo/a.md)", "after": "- [A](NewHome/Tokyo/a.md)", "row": 0}},
+      {{"file": "Work.md", "kind": "note", "sections": [], "before": "- [B](Work/b.md)", "after": "- [B](NewHome/Food/b.md)", "row": 1}}
+    ],
+    "emptied": []
+  }}
+}}
+"#
+        ),
+    );
+    (
+        World {
+            dir,
+            library,
+            work,
+            file,
+            original,
+        },
+        path,
+    )
+}
+
+#[test]
+fn unsigned_note_links_are_derived_and_claimed_prose_cannot_be_adopted() {
+    for forged in [false, true] {
+        let (w, path) = released_v1_group("unsigned-note-edit");
+        let note = w.work.join("Tokyo/a.md");
+        let current = "Read [B](../Food/b.md) before editing.";
+        let restored = "Read [B](../b.md) before editing.";
+        put(&note, &format!("{current}\n"));
+        let mut record = runs::load(&path, &w.library).unwrap();
+        let moved = record.moved.as_mut().unwrap();
+        moved.files[0].sha256 = runs::digest_of(&note).unwrap();
+        moved.files[0].links = true;
+        moved.changes.push(Change {
+            file: note.clone(),
+            row: Some(0),
+            edit: Edit {
+                kind: ChangeKind::Link,
+                sections: Vec::new(),
+                after: current.into(),
+                before: if forged {
+                    "Replace this prose [B](../b.md)."
+                } else {
+                    restored
+                }
+                .into(),
+            },
+        });
+        put(&path, &record.to_json(&w.library));
+        let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+        let saved = text(&path);
+        let (review, approval) =
+            review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
+        if forged {
+            assert!(approval.is_none());
+            assert!(review.conflicts[0].1.contains("do not match"));
+            assert_eq!(text(&note), format!("{current}\n"));
+            assert_eq!(text(&path), saved);
+        } else {
+            let back = undo_legacy_with_approval(
+                &path,
+                &record,
+                &approval.unwrap(),
+                &w.library,
+                &mut gate(),
+                &mut flaky(),
+                GateLocking::Toolkit,
+            );
+            assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+            assert_eq!(
+                text(&w.library.join("Work/Tokyo/a.md")),
+                format!("{restored}\n")
+            );
+        }
+    }
+}
+
+#[test]
+fn unsigned_review_rejects_duplicate_paths_and_ordinary_prepare_reads_no_file_proofs() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    for duplicate_return in [false, true] {
+        let (w, path) = released_v1_group("unsigned-duplicate-path");
+        let mut record = runs::load(&path, &w.library).unwrap();
+        let moved = record.moved.as_mut().unwrap();
+        let mut duplicate = moved.files[0].clone();
+        if duplicate_return {
+            duplicate.to = w.work.join("duplicate/a.md");
+            put(&duplicate.to, "# A\n");
+        } else {
+            duplicate.from = w.library.join("duplicate/a.md");
+        }
+        moved.files.push(duplicate);
+        put(&path, &record.to_json(&w.library));
+        let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+        let reads = Rc::new(Cell::new(0));
+        let observed = Rc::clone(&reads);
+        MOVE_PROOF_READ.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |_| observed.set(observed.get() + 1)))
+        });
+        let plan = prepare(&record, &w.library);
+        let after_prepare = reads.get();
+        let (review, approval) =
+            review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
+        MOVE_PROOF_READ.with(|slot| *slot.borrow_mut() = None);
+        assert!(!plan.acts());
+        assert_eq!(after_prepare, 0);
+        assert_eq!(reads.get(), 0);
+        assert!(approval.is_none() && review.conflicts[0].1.contains("duplicate resolved"));
+    }
+}
+
+#[test]
+fn unsigned_review_checks_the_journal_location_before_reading_mapped_files() {
+    let (w, path) = released_v1_group("unsigned-review-location");
+    let elsewhere = w.dir.join("elsewhere.json");
+    put(&elsewhere, &text(&path));
+    let (record, revision) = runs::load_with_revision(&elsewhere, &w.library).unwrap();
+    MOVE_PROOF_READ.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(|_| {
+            panic!("untrusted location caused a file digest read")
+        }))
+    });
+    let review = review_legacy_move_with_approval(&record, &revision, &w.library);
+    MOVE_PROOF_READ.with(|slot| *slot.borrow_mut() = None);
+    assert!(matches!(review, Err(why) if why.contains("run folder")));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn a_restarted_unsigned_adoption_refuses_a_redirected_approved_directory() {
+    let (w, path) = released_v1_group("unsigned-pinned-resume");
+    let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    let (_, approval) = review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = Some(Box::new(|_| false)));
+    let stopped = undo_legacy_with_approval(
+        &path,
+        &record,
+        &approval.unwrap(),
+        &w.library,
+        &mut gate(),
+        &mut flaky(),
+        GateLocking::Toolkit,
+    );
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(stopped.close_error.is_some(), "{stopped:?}");
+    runs::require_signed_move(&path).unwrap();
+    let foreign = w.library.join("foreign");
+    std::fs::create_dir(&foreign).unwrap();
+    redirect_test_directory(
+        &w.library.join("Work/Tokyo"),
+        &w.dir.join("saved"),
+        &foreign,
+    );
+    let snapshot = text(&path);
+    let (pending, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    let mut disk = flaky();
+    let back = undo_with_revision(
+        &path,
+        &pending,
+        &revision,
+        &w.library,
+        &mut gate(),
+        &mut disk,
+        GateLocking::Toolkit,
+    );
+    assert!(
+        back.start_error
+            .as_deref()
+            .is_some_and(|why| why.contains("location approved")),
+        "{back:?}"
+    );
+    assert_eq!(disk.renames, 0);
+    assert_eq!(text(&path), snapshot);
+    assert!(!foreign.join("a.md").exists() && w.work.join("Tokyo/a.md").exists());
+}
+
 #[test]
 fn a_v1_record_with_an_unverifiable_signature_cannot_be_adopted_as_unsigned() {
     let w = world("uncertain-v1-signature");
@@ -2246,7 +2486,15 @@ fn a_v1_record_with_an_unverifiable_signature_cannot_be_adopted_as_unsigned() {
 
 #[test]
 fn an_unchanged_unsigned_v1_library_move_returns_to_its_reviewed_root() {
-    let (_dir, old, new) = old_library("unsigned-v1-library-move");
+    let (dir, old, new) = old_library("unsigned-v1-library-move");
+    let group = old.join("Work.md");
+    put(
+        &group,
+        &text(&group).replace(
+            &format!("<{}>", slashes(&old.join("Work/Tokyo/t.md"))),
+            "Work/Tokyo/t.md",
+        ),
+    );
     let group_before = text(&old.join("Work.md"));
     let mut request = plan_library(&old, &new).request();
     request.rows.retain(|row| row.kind != FileKind::Record);
@@ -2256,9 +2504,44 @@ fn an_unchanged_unsigned_v1_library_move_returns_to_its_reviewed_root() {
     let mut record = moved.record.unwrap();
     record.version = runs::RECORD_VERSION;
     record.originals.clear();
+    let foreign = dir.join("foreign");
+    std::fs::create_dir(&foreign).unwrap();
+    let mut forged = record.clone();
+    let forged_move = forged.moved.as_mut().unwrap();
+    forged_move.library_from = Some(foreign.clone());
+    for file in &mut forged_move.files {
+        file.from = foreign.join(file.from.strip_prefix(&old).unwrap());
+    }
+    put(&path, &forged.to_json(&new));
+    let (forged, forged_revision) = runs::load_with_revision(&path, &new).unwrap();
+    let (rejected, token) =
+        review_legacy_move_with_return_root(&forged, &forged_revision, &new, &old).unwrap();
+    assert!(
+        token.is_none()
+            && rejected.conflicts[0]
+                .1
+                .contains("confirm the actual return library")
+    );
+    assert!(!foreign.join("Work/a.md").exists());
     put(&path, &record.to_json(&new));
     let (record, revision) = runs::load_with_revision(&path, &new).unwrap();
-    let (review, approval) = review_legacy_move_with_approval(&record, &revision, &new).unwrap();
+    let (manual, none) = review_legacy_move_with_approval(&record, &revision, &new).unwrap();
+    assert!(
+        none.is_none()
+            && manual.conflicts[0]
+                .1
+                .contains("confirm the actual return library")
+    );
+    let (manual, none) =
+        review_legacy_move_with_return_root(&record, &revision, &new, &new).unwrap();
+    assert!(
+        none.is_none()
+            && manual.conflicts[0]
+                .1
+                .contains("confirm the actual return library")
+    );
+    let (review, approval) =
+        review_legacy_move_with_return_root(&record, &revision, &new, &old).unwrap();
     assert!(
         review
             .files
@@ -2780,6 +3063,30 @@ fn a_restored_link_with_another_case_still_checks_the_missing_import() {
     assert_eq!(disk.renames, 0);
     assert_eq!(text(&path), journal);
     assert!(moved_a.exists() && w.work.join("Food/B.md").exists() && !original.exists());
+}
+
+#[test]
+fn a_missing_case_variant_with_no_governing_directory_is_ambiguous() {
+    let (w, original) = world_with_imported_target("missing-case-directory", "B.md");
+    let moved = do_write(&move_with_imports(&w), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    if original.parent().unwrap().is_dir() {
+        std::fs::remove_dir(original.parent().unwrap()).unwrap();
+    }
+    let path = moved.record_path.unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    let snapshot = text(&path);
+    let mut disk = flaky();
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut disk);
+    assert!(
+        back.kept
+            .iter()
+            .any(|(path, why)| path == &w.work.join("Tokyo/a.md")
+                && why.contains("own directory's case behavior")),
+        "{back:?}"
+    );
+    assert_eq!(disk.renames, 0);
+    assert_eq!(text(&path), snapshot);
 }
 
 #[cfg(any(windows, unix))]
