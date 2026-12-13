@@ -62,7 +62,7 @@ fn read_with(path: &Path, flags: u32) -> Option<FileId> {
     of_file(&file)
 }
 
-pub(super) fn of_file(file: &File) -> Option<FileId> {
+pub(crate) fn of_file(file: &File) -> Option<FileId> {
     match extended_id(file) {
         Ok(id) => id,
         Err(error) if unsupported(&error) => legacy_id(file),

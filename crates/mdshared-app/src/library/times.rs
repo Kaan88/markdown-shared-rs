@@ -179,23 +179,33 @@ impl Times {
 /// already holds a later open of the note, the later one is kept, and the log stays newest first.
 /// A `when` before 1970 is written as 1970.
 pub fn record_open(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> {
+    let lock = open_log_lock(dir);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    write_open(dir, note, when)
+}
+
+fn open_log_lock(dir: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
     let key = norm(&paths::canonical_or_absolute(dir));
-    let lock = LOCKS
+    LOCKS
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .entry(key)
         .or_default()
-        .clone();
-    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-    write_open(dir, note, when)
+        .clone()
 }
 
 /// Records an open under the shared library lock. On [`io::ErrorKind::WouldBlock`],
 /// keep the original timestamp and retry from the caller's worker or event loop.
 pub fn record_open_coordinated(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> {
     let _lock = super::LibraryLock::for_update(dir)?;
+    let lock = open_log_lock(dir);
+    let _held = match lock.try_lock() {
+        Ok(held) => held,
+        Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Err(io::ErrorKind::WouldBlock.into()),
+    };
     write_open(dir, note, when)
 }
 

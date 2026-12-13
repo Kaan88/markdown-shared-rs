@@ -448,10 +448,19 @@ impl Folder {
         max: u64,
         accept: &dyn Fn(&[u8]) -> bool,
     ) -> io::Result<bool> {
+        self.remove_checked_handle(name, max, &|_, bytes| accept(bytes))
+    }
+
+    pub(super) fn remove_checked_handle(
+        &self,
+        name: &OsStr,
+        max: u64,
+        accept: &dyn Fn(&File, &[u8]) -> bool,
+    ) -> io::Result<bool> {
         let mut file = self.open_plain(name, FILE_READ_DATA | DELETE, FILE_SHARE_READ)?;
         let bytes = read_at_most(&mut file, max)?;
         super::before_removing();
-        if !accept(&bytes) {
+        if !accept(&file, &bytes) {
             return Ok(false);
         }
         remove_on_close(&file)?;

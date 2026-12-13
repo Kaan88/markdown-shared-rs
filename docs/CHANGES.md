@@ -125,6 +125,12 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- **`mdshared-app`** uses signed version 3 move journals with file ownership evidence and room
+  for both directions. A conflict keeps files when the surviving copy or an interrupted edit
+  cannot be proved. **[opt-in: `moves::write_with_locking`, `moves::undo_with_revision`,
+  staged move gate publication, and `files::replace_coordinated`]**
+  [Library and run writes](features/release-library-run-writes.md).
+
 - **`mdshared-app`** keeps the last library reference check and note disposal under the
   same lock, protects listings through aliases, and checks staged rewrites, restores and parts
   receipts before publication. Move and Undo keep durable transfer progress and rewrite digests.

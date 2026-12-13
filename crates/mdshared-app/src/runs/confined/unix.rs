@@ -201,12 +201,21 @@ impl Folder {
         max: u64,
         accept: &dyn Fn(&[u8]) -> bool,
     ) -> io::Result<bool> {
+        self.remove_checked_handle(name, max, &|_, bytes| accept(bytes))
+    }
+
+    pub(super) fn remove_checked_handle(
+        &self,
+        name: &OsStr,
+        max: u64,
+        accept: &dyn Fn(&File, &[u8]) -> bool,
+    ) -> io::Result<bool> {
         let mut file = self.open_plain(name)?;
         let before = file.metadata()?;
         let bytes = read_at_most(&mut file, max)?;
         super::before_removing();
         let after = file.metadata()?;
-        if !accept(&bytes) || !unchanged(&before, &after) {
+        if !accept(&file, &bytes) || !unchanged(&before, &after) {
             return Ok(false);
         }
         let now = self.open_plain(name)?.metadata()?;

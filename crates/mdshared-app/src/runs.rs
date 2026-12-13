@@ -65,6 +65,9 @@ pub const RECORD_VERSION: u32 = 1;
 /// only for [`Kind::Parts`].
 pub const RECORD_VERSION_NEW_NOTES: u32 = 2;
 
+/// Move records with persisted ownership evidence. Older readers leave them alone.
+pub const RECORD_VERSION_MOVE_OWNERS: u32 = 3;
+
 /// The most of one file undo reads to compare it with its recorded digest, whatever the record
 /// says about it. A note or a source of more is not checked, so it is not removed and undo is not
 /// run against it: a path in a record is not allowed to make the window read without end.
@@ -238,8 +241,17 @@ impl RunLock {
         if let Some(before_lock) = BEFORE_RUN_LOCK.with(|hook| hook.borrow_mut().take()) {
             before_lock();
         }
-        let runs = std::fs::canonicalize(path.parent().ok_or_else(record_changed)?)?;
-        let library = runs.parent().ok_or_else(record_changed)?;
+        let folder = path.parent().ok_or_else(record_changed)?;
+        let library = match std::fs::canonicalize(folder) {
+            Ok(runs) => runs.parent().ok_or_else(record_changed)?.to_path_buf(),
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && folder.file_name().is_some_and(|name| name == RUNS_DIR) =>
+            {
+                std::fs::canonicalize(folder.parent().ok_or_else(record_changed)?)?
+            }
+            Err(error) => return Err(error),
+        };
         let name = path.file_name().ok_or_else(record_changed)?;
         let dir = library.join(".run-locks");
         match std::fs::create_dir(&dir) {
@@ -1133,11 +1145,8 @@ impl Record {
     pub fn from_json(text: &str, library: &Path) -> Option<Record> {
         let json = parse_json(text)?;
         let version = u32::try_from(json.get("version")?.uint()?).ok()?;
-        if version > RECORD_VERSION && version != RECORD_VERSION_NEW_NOTES {
-            return None;
-        }
         let kind = Kind::parse(json.get("kind")?.str()?)?;
-        if version == RECORD_VERSION_NEW_NOTES && kind != Kind::Parts {
+        if !record_version_supported(u64::from(version), Some(kind)) {
             return None;
         }
         let started = json.get("started")?.str()?.to_string();
@@ -1433,7 +1442,11 @@ impl Record {
         let dir = library.join(RUNS_DIR);
         std::fs::create_dir_all(&dir)?;
         let stem = stamp(self.started_secs, self.kind);
-        let text = seal::for_new(self, library, self.to_json(library));
+        let text = if self.version == RECORD_VERSION_MOVE_OWNERS {
+            seal::move_checkpoint(self.to_json(library))?
+        } else {
+            seal::for_new(self, library, self.to_json(library))
+        };
         for n in highest_number(&dir, &stem)?.saturating_add(1)..=RECORD_NUMBERS {
             let path = dir.join(record_name(&stem, n));
             let lock = match RunLock::acquire(&path) {
@@ -1523,12 +1536,6 @@ impl Record {
         lock: &RunLock,
     ) -> io::Result<RecordRevision> {
         expected.check(path, lock)?;
-        if self.to_json(library).len() as u64 + seal::SIGNATURE > RECORD_MAX {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                "The checkpoint exceeds the run record limit.",
-            ));
-        }
         let text = self.write_closed(path, library, lock)?;
         Ok(RecordRevision::of(path, &text))
     }
@@ -1545,8 +1552,28 @@ impl Record {
     fn write_closed(&self, path: &Path, library: &Path, _lock: &RunLock) -> io::Result<String> {
         let base = record_library(library);
         let library = base.as_ref();
-        let text = seal::for_close(self, path, library, self.to_json(library));
+        let json = self.to_json(library);
+        if json.len() as u64 > RECORD_MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "The checkpoint exceeds the run record limit.",
+            ));
+        }
+        let text = if self.version == RECORD_VERSION_MOVE_OWNERS {
+            require_signed_move(path)?;
+            seal::move_checkpoint(json)?
+        } else {
+            seal::for_close(self, path, library, json)
+        };
         crate::settings::write_atomic(path, &text)?;
+        if self.version == RECORD_VERSION_MOVE_OWNERS
+            && close_revision(path)?.as_deref() != Some(&text)
+        {
+            return Err(record_changed());
+        }
+        if self.version == RECORD_VERSION_MOVE_OWNERS {
+            seal::after_read(path, &text, self);
+        }
         Ok(text)
     }
 
@@ -2571,20 +2598,67 @@ pub struct RecordRevision {
 }
 
 impl RecordRevision {
-    fn of(path: &Path, text: &str) -> Self {
+    pub(crate) fn of(path: &Path, text: &str) -> Self {
         Self {
             path: crate::paths::canonical_or_absolute(path),
             digest: crate::update::sha256_hex(text.as_bytes()),
         }
     }
 
-    fn check(&self, path: &Path, _lock: &RunLock) -> io::Result<()> {
+    pub(crate) fn check(&self, path: &Path, _lock: &RunLock) -> io::Result<()> {
         if close_revision(path)?.is_some_and(|text| Self::of(path, &text) == *self) {
             Ok(())
         } else {
             Err(record_changed())
         }
     }
+}
+
+pub(crate) fn require_signed_move(path: &Path) -> io::Result<()> {
+    if close_revision(path)?.is_some_and(|text| seal::verified_move_checkpoint(&text)) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "The move journal's signature could not be verified on disk.",
+        ))
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn with_no_run_key<T>(action: impl FnOnce() -> T) -> T {
+    key::FORCED.with(|forced| {
+        let previous = forced.replace(Some(None));
+        let result = action();
+        forced.set(previous);
+        result
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn sign_test_run(text: &str) -> String {
+    seal::signed_with(text, &key::key().unwrap())
+}
+
+#[cfg(test)]
+pub(crate) fn before_test_run_lock(hook: impl FnOnce() + 'static) {
+    BEFORE_RUN_LOCK.with(|before| *before.borrow_mut() = Some(Box::new(hook)));
+}
+
+pub(crate) fn target_lock_folder() -> Option<PathBuf> {
+    #[cfg(test)]
+    let root =
+        Some(std::env::temp_dir().join(format!("mdshared-target-locks-{}", std::process::id())));
+    #[cfg(not(test))]
+    let root = key::folder_from(|name| std::env::var_os(name));
+    root.map(|dir| dir.join("target-locks"))
+}
+
+pub(crate) fn remove_move_file(
+    path: &Path,
+    accept: &dyn Fn(&std::fs::File, &[u8]) -> bool,
+) -> io::Result<()> {
+    confined::remove_checked_handle(path, DIGEST_MAX_BYTES, accept)
 }
 
 /// Loads a run and captures the exact bytes that supplied the parsed record, including
@@ -2601,7 +2675,7 @@ pub fn remove_if_revision(path: &Path, expected: &RecordRevision) -> io::Result<
     remove_locked(path, lock)
 }
 
-fn check_written_record(
+pub(crate) fn check_written_record(
     path: &Path,
     library: &Path,
     expected: &Record,
@@ -2705,25 +2779,28 @@ fn claims_whole(text: &str, record: &Record) -> bool {
 /// Whether a text that is not a record of this version is one of a later version: valid JSON
 /// whose version is past [`RECORD_VERSION`] (and is not a record of parts at
 /// [`RECORD_VERSION_NEW_NOTES`]), or whose kind or state this version has no word for.
+fn record_version_supported(version: u64, kind: Option<Kind>) -> bool {
+    version <= u64::from(RECORD_VERSION)
+        || (version == u64::from(RECORD_VERSION_NEW_NOTES) && kind == Some(Kind::Parts))
+        || (version == u64::from(RECORD_VERSION_MOVE_OWNERS) && kind == Some(Kind::Move))
+}
+
 fn written_by_newer(text: &str) -> bool {
     let Some(json) = parse_json(text) else {
         return false;
     };
     let version = json.get("version").and_then(Json::uint);
-    let parts = json.get("kind").and_then(Json::str) == Some(Kind::Parts.as_str());
-    version.is_some_and(|v| {
-        v > u64::from(RECORD_VERSION_NEW_NOTES)
-            || (v > u64::from(RECORD_VERSION)
-                && !(v == u64::from(RECORD_VERSION_NEW_NOTES) && parts))
-    }) || (version.is_some()
-        && (json
-            .get("kind")
-            .and_then(Json::str)
-            .is_some_and(|k| Kind::parse(k).is_none())
-            || json
-                .get("state")
+    let kind = json.get("kind").and_then(Json::str).and_then(Kind::parse);
+    version.is_some_and(|v| !record_version_supported(v, kind))
+        || (version.is_some()
+            && (json
+                .get("kind")
                 .and_then(Json::str)
-                .is_some_and(|s| State::parse(s).is_none())))
+                .is_some_and(|k| Kind::parse(k).is_none())
+                || json
+                    .get("state")
+                    .and_then(Json::str)
+                    .is_some_and(|s| State::parse(s).is_none())))
 }
 
 /// The time a record's file name holds: `2026-11-21T14-03-11Z-split.json`, as an ISO stamp.
@@ -4851,6 +4928,15 @@ fn listed_from(
     entries: impl IntoIterator<Item = io::Result<PathBuf>>,
     is_file: impl Fn(&Path) -> io::Result<bool>,
 ) -> Listed {
+    listed_with_budget(library, entries, is_file, 16 * library::MAX_FILE_BYTES)
+}
+
+fn listed_with_budget(
+    library: &Path,
+    entries: impl IntoIterator<Item = io::Result<PathBuf>>,
+    is_file: impl Fn(&Path) -> io::Result<bool>,
+    mut budget: usize,
+) -> Listed {
     let mut listed = Listed {
         complete: true,
         entries: Vec::new(),
@@ -4865,17 +4951,17 @@ fn listed_from(
             continue;
         }
         match is_file(&path) {
-            Ok(true) => files.push(path),
+            Ok(true) if files.len() < LISTING_MAX_FILES => files.push(path),
+            Ok(true) => {
+                listed.complete = false;
+                break;
+            }
             Ok(false) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => listed.complete = false,
         }
     }
     files.sort();
-    if files.len() > LISTING_MAX_FILES {
-        listed.complete = false;
-        files.truncate(LISTING_MAX_FILES);
-    }
     for file in files {
         let too_large =
             std::fs::metadata(&file).is_ok_and(|m| m.len() > library::MAX_FILE_BYTES as u64);
@@ -4894,12 +4980,23 @@ fn listed_from(
             continue;
         };
         for e in parsed.entries {
+            let line = lines
+                .get(e.line.saturating_sub(1))
+                .copied()
+                .unwrap_or_default();
+            let cost = [file.as_os_str().len(), e.path.as_os_str().len(), line.len()]
+                .into_iter()
+                .fold(std::mem::size_of::<Listing>(), usize::saturating_add);
+            let cost = e.sections.iter().fold(cost, |sum, section| {
+                sum.saturating_add(section.len() + std::mem::size_of::<String>())
+            });
+            let Some(left) = budget.checked_sub(cost) else {
+                listed.complete = false;
+                return listed;
+            };
+            budget = left;
             listed.entries.push(Listing {
-                line: lines
-                    .get(e.line.saturating_sub(1))
-                    .copied()
-                    .unwrap_or_default()
-                    .to_string(),
+                line: line.to_string(),
                 file: file.clone(),
                 path: e.path,
                 sections: e.sections,
@@ -6530,6 +6627,13 @@ fn undo_parts_making(
         ));
         return work.finish(plan, report);
     };
+    let _source_lock = match crate::files::TargetLock::try_acquire(&source.path) {
+        Ok(lock) => lock,
+        Err(error) => {
+            report.refusal = Some(parts_refusal(record, &error.to_string()));
+            return work.finish(plan, report);
+        }
+    };
     match parts_source_needs_restore(source) {
         Ok(false) => {}
         Ok(true)
@@ -6540,7 +6644,15 @@ fn undo_parts_making(
         {
             let result = checked_original(source)
                 .ok_or_else(|| io::Error::other("The record does not hold the original text."))
-                .and_then(|bytes| work.writes.restore(&source.path, &bytes, &source.written));
+                .and_then(|bytes| {
+                    work.writes.restore_guarded(
+                        &source.path,
+                        &bytes,
+                        &source.written,
+                        &_source_lock,
+                        || Ok(()),
+                    )
+                });
             if let Err(error) = result {
                 report
                     .failures
@@ -6591,7 +6703,19 @@ fn undo_parts_making(
     {
         made.run(record, source, &plan, &mut report, &mut work);
     }
+    #[cfg(test)]
+    AFTER_PARTS_DISPOSAL.with(|hook| {
+        if let Some(check) = hook.borrow_mut().take() {
+            check();
+        }
+    });
     work.finish(plan, report)
+}
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_PARTS_DISPOSAL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn parts_source_still_whole(source: &Original, report: &mut UndoReport) -> bool {

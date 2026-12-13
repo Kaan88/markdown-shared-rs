@@ -378,7 +378,20 @@ impl<'a> Writes<'a> {
         check: impl FnOnce() -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         let _lock = crate::library::LibraryLock::try_acquire(self.library)?;
+        let target = crate::files::TargetLock::try_acquire(path)?;
+        self.restore_guarded(path, bytes, digest, &target, check)
+    }
+
+    pub(super) fn restore_guarded(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        digest: &str,
+        target: &crate::files::TargetLock,
+        check: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
         let accept = |current: &[u8]| {
+            target.check_current(path)?;
             if crate::update::sha256_hex(current).eq_ignore_ascii_case(digest) {
                 check()
             } else {
@@ -396,13 +409,19 @@ impl<'a> Writes<'a> {
                 super::DIGEST_MAX_BYTES,
                 accept,
             ),
-            None => crate::files::replace_checked(path, bytes, |target| {
-                accept(&crate::files::read_bounded_with(
-                    target,
-                    super::DIGEST_MAX_BYTES as usize,
-                    false,
-                )?)
-            }),
+            None => crate::files::replace_guarded(
+                path,
+                bytes,
+                target,
+                |resolved| {
+                    accept(&crate::files::read_bounded_with(
+                        resolved,
+                        super::DIGEST_MAX_BYTES as usize,
+                        false,
+                    )?)
+                },
+                |_| Ok(()),
+            ),
         }
     }
 }
@@ -836,6 +855,17 @@ fn sign(record: &Record, library: &Path, text: String) -> String {
     key.and_then(|key| with_signature(&text, &key))
         .filter(|signed| signed.len() as u64 <= RECORD_MAX)
         .unwrap_or(text)
+}
+
+pub(super) fn move_checkpoint(text: String) -> std::io::Result<String> {
+    key::key()
+        .and_then(|key| with_signature(&text, &key))
+        .filter(|signed| signed.len() as u64 <= RECORD_MAX)
+        .ok_or_else(|| std::io::Error::other("A signed move checkpoint could not be written."))
+}
+
+pub(super) fn verified_move_checkpoint(text: &str) -> bool {
+    checked(text) == Checked::Ours
 }
 
 /// Whether `text`, the file at `path` now, is a genuine record, and none that was not was read

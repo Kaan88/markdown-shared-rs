@@ -768,6 +768,96 @@ fn separate_rewrite_runs_cannot_publish_the_same_reviewed_note() {
 }
 
 #[test]
+fn an_external_target_is_shared_across_libraries_and_standalone_writers() {
+    let m = Making::new();
+    let different = Making::new();
+    let (path, mut first) = start_rewrite(&m.library, "First", None, &m.source.path).unwrap();
+    let (other, mut second) =
+        start_rewrite(&different.library, "Second", None, &m.source.path).unwrap();
+    let file = m.source.clone();
+    let second_library = different.library.clone();
+    crate::files::BEFORE_CHECKED_PUBLISH.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| {
+            assert_eq!(
+                crate::files::replace_coordinated(&file.path, b"independent")
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::WouldBlock
+            );
+            assert!(rewrite_into(&other, &mut second, &second_library, &file).is_err());
+            assert!(load(&other, &second_library).unwrap().originals.is_empty());
+        }));
+    });
+    rewrite_into(&path, &mut first, &m.library, &m.source).unwrap();
+    assert_eq!(read(&m.source.path), m.source.after);
+}
+
+#[test]
+fn parts_source_is_still_coordinated_after_the_last_disposal() {
+    for outside_toolkit in [false, true] {
+        let m = Making::new();
+        let path = m.complete();
+        let original = load(&path, &m.library).unwrap();
+        let source = m.source.clone();
+        AFTER_PARTS_DISPOSAL.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                if outside_toolkit {
+                    write_file(&source.path, &source.after);
+                } else {
+                    assert_eq!(
+                        crate::files::replace_coordinated(&source.path, source.after.as_bytes())
+                            .unwrap_err()
+                            .kind(),
+                        io::ErrorKind::WouldBlock
+                    );
+                }
+            }))
+        });
+        let report = m.undo(&path);
+        assert_eq!(report.removed_notes.len(), m.new.len(), "{report:?}");
+        let latest = load(&path, &m.library).unwrap();
+        if outside_toolkit {
+            assert_eq!(latest.state, State::UndoPending);
+            assert_eq!(latest.originals[0].written, original.originals[0].written);
+        } else {
+            assert_eq!(latest.state, State::Undone);
+        }
+    }
+}
+
+#[test]
+fn an_exact_close_that_would_exceed_the_record_limit_keeps_the_previous_checkpoint() {
+    let m = Making::new();
+    let (path, expected) = start_rewrite(&m.library, "Rewrite", None, &m.source.path).unwrap();
+    let before = read(&path);
+    let mut next = expected.clone();
+    next.instruction = "x".repeat(RECORD_MAX as usize);
+    let error = next
+        .close_if_current(&path, &m.library, &expected)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+    assert_eq!(read(&path), before);
+}
+
+#[test]
+fn the_listing_budget_is_shared_by_all_groups_in_a_destructive_scan() {
+    let dir = scratch("cumulative-listing");
+    let one = dir.join("One.md");
+    let two = dir.join("Two.md");
+    let base_cost = std::mem::size_of::<Listing>()
+        + one.as_os_str().len()
+        + dir.join("note.md").as_os_str().len()
+        + "- [Note](note.md)".len();
+    for group in [&one, &two] {
+        write_file(group, "# Group\n\n- [Note](note.md)\n");
+    }
+    let listed = listed_with_budget(&dir, [Ok(one), Ok(two)], |_| Ok(true), base_cost);
+    assert!(!listed.complete);
+    assert_eq!(listed.entries.len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_save_during_staging_survives_signed_and_confined_restores() {
     for unsigned in [false, true] {
         let m = Making::new();

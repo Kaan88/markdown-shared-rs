@@ -84,6 +84,19 @@ struct TestGate {
     fail_rewrite: bool,
 }
 
+impl TestGate {
+    fn check_edit(&mut self, file: &Path, restore: bool) -> Result<(), String> {
+        self.edits += 1;
+        if let Some(p) = &self.probe {
+            self.probe_seen.push(p.exists());
+        }
+        if (self.fail_restore && restore) || self.fail_edit == Some(self.edits) {
+            return Err("the library file could not be written".into());
+        }
+        self.free(file)
+    }
+}
+
 impl MoveGate for TestGate {
     fn rewrite(&mut self, file: &Path, before: &str, after: &str) -> Result<(), String> {
         if self.fail_rewrite {
@@ -110,20 +123,36 @@ impl MoveGate for TestGate {
         edits: &[Edit],
         expect: &Expected,
     ) -> Result<(), String> {
-        self.edits += 1;
-        if let Some(p) = &self.probe {
-            self.probe_seen.push(p.exists());
-        }
-        if self.fail_restore && expect.exact.is_some() {
-            return Err("the library file could not be written".to_string());
-        }
-        if self.fail_edit == Some(self.edits) {
-            return Err("the library file could not be written".to_string());
-        }
-        self.free(file)?;
+        self.check_edit(file, expect.exact.is_some())?;
         let old = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
         let new = apply_edits(&old, edits, expect, base)?;
-        crate::settings::write_atomic(file, &new).map_err(|e| e.to_string())
+        crate::files::replace(file, new.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    fn edit_with_publication(
+        &mut self,
+        file: &Path,
+        _base: &Path,
+        _edits: &[Edit],
+        expect: &Expected,
+        publish: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.check_edit(file, expect.exact.is_some())?;
+        publish()
+    }
+
+    fn rewrite_with_publication(
+        &mut self,
+        file: &Path,
+        _before: &str,
+        _after: &str,
+        publish: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.fail_rewrite {
+            return Err("the note could not be written".into());
+        }
+        self.free(file)?;
+        publish()
     }
 }
 
@@ -215,11 +244,36 @@ impl Files for Flaky {
         self.disk.read(path)
     }
 
+    fn create_move_copy(
+        &mut self,
+        to: &Path,
+        bytes: &[u8],
+        checkpoint: &mut dyn FnMut(&std::fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.disk
+            .create_move_copy(to, self.corrupt.as_deref().unwrap_or(bytes), checkpoint)?;
+        if let Some((path, new)) = &self.change_after_copy {
+            put(path, new);
+        }
+        Ok(())
+    }
+
     fn remove_file(&mut self, path: &Path) -> io::Result<()> {
         if self.fail_remove.iter().any(|p| same_path(p, path)) {
             return Err(io::Error::other("the disk refused"));
         }
         self.disk.remove_file(path)
+    }
+
+    fn remove_move_copy(
+        &mut self,
+        path: &Path,
+        accept: &dyn Fn(&std::fs::File, &[u8]) -> bool,
+    ) -> io::Result<()> {
+        if self.fail_remove.iter().any(|p| same_path(p, path)) {
+            return Err(io::Error::other("the disk refused"));
+        }
+        self.disk.remove_move_copy(path, accept)
     }
 
     fn create_dir_all(&mut self, path: &Path) -> io::Result<()> {
@@ -254,7 +308,7 @@ fn records(library: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-fn do_write(req: &Request, gate: &mut TestGate, files: &mut Flaky) -> Report {
+fn do_write(req: &Request, gate: &mut dyn MoveGate, files: &mut Flaky) -> Report {
     write_at(req, gate, files, 1_800_000_000, "2027-01-15T08:00:00Z")
 }
 
@@ -762,6 +816,423 @@ fn a_second_undo_finishes_after_the_first_returns_one_file_before_a_checkpoint_f
 }
 
 #[test]
+fn an_intent_and_an_identical_empty_copy_do_not_authorize_undo() {
+    let w = world("identical-alien-copy");
+    let original = w.library.join("Work/Tokyo/a.md");
+    let alien = w.work.join("Tokyo/a.md");
+    put(&original, "");
+    MOVE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|record| {
+            !record
+                .originals
+                .iter()
+                .any(|step| step.text == "forward-copy-owner")
+        }))
+    });
+    let mut disk = flaky();
+    disk.cross = true;
+    let stopped = do_write(&group_plan(&w).request(), &mut gate(), &mut disk);
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(stopped.close_error.is_some());
+    let path = stopped.record_path.unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    assert!(move_progress(&record, &alien, "forward").is_some());
+    assert!(move_progress(&record, &alien, "forward-copy-owner").is_none());
+    put(&alien, "");
+    let report = undo(&path, &record, &w.library, &mut gate(), &mut disk);
+    assert_eq!(report.state(), Some(State::UndoPending), "{report:?}");
+    assert!(report.kept.iter().any(|(file, _)| same_path(file, &alien)));
+    assert!(original.exists() && alien.exists());
+    assert!(move_progress(&report.record.unwrap(), &alien, "conflict").is_some());
+}
+
+#[test]
+fn cleanup_rechecks_both_copies_after_the_checkpoint() {
+    for remove_survivor in [false, true] {
+        let w = world(if remove_survivor {
+            "survivor-vanished"
+        } else {
+            "source-replaced"
+        });
+        let original = w.library.join("Work/Tokyo/a.md");
+        let copy = w.work.join("Tokyo/a.md");
+        let cleanup = copy.clone();
+        let source = original.clone();
+        let replaced = original.with_extension("saved");
+        let displaced = replaced.clone();
+        MOVE_CHECKPOINT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |record| {
+                if move_progress(record, &cleanup, "forward-cleanup").is_some()
+                    && cleanup.exists()
+                    && !displaced.exists()
+                {
+                    if remove_survivor {
+                        std::fs::remove_file(&cleanup).unwrap();
+                    } else {
+                        std::fs::rename(&source, &displaced).unwrap();
+                        put(&source, "# A\n");
+                    }
+                }
+                true
+            }))
+        });
+        let mut disk = flaky();
+        disk.cross = true;
+        let report = do_write(&group_plan(&w).request(), &mut gate(), &mut disk);
+        MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+        assert!(
+            report
+                .leftovers
+                .iter()
+                .any(|f| same_path(&f.path, &original))
+        );
+        assert_eq!(text(&original), "# A\n");
+        assert_eq!(copy.exists(), !remove_survivor);
+        assert_eq!(replaced.exists(), !remove_survivor);
+        assert_eq!(report.state(), Some(State::LinksPending));
+    }
+}
+
+#[test]
+fn undo_preserves_the_relative_links_of_a_group_that_was_never_rewritten() {
+    let (_dir, old, new) = old_library("before-forward-edit");
+    let group = old.join("Work.md");
+    let original = format!("{}\n- [Kept](Work/kept.md)\n", text(&group));
+    put(&group, &original);
+    put(&old.join("Work/kept.md"), "# Kept\n");
+    let mut req = plan_library(&old, &new).request();
+    req.rows.retain(|row| !row.from.ends_with("kept.md"));
+    MOVE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|record| {
+            !record
+                .originals
+                .iter()
+                .any(|step| step.text == "forward-edit")
+        }))
+    });
+    let stopped = do_write(&req, &mut gate(), &mut flaky());
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(stopped.close_error.is_some());
+    assert_eq!(text(&new.join("Work.md")), original);
+    let path = stopped.record_path.unwrap();
+    let record = runs::load(&path, &new).unwrap();
+    let back = undo(&path, &record, &new, &mut gate(), &mut flaky());
+    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert_eq!(text(&old.join("Work.md")), original);
+    assert_eq!(text(&old.join("Work/kept.md")), "# Kept\n");
+}
+
+#[test]
+fn interrupted_reverse_copy_rewrites_a_returning_group_once() {
+    let (_dir, old, new) = old_library("reverse-group-copy");
+    let original = text(&old.join("Work.md"));
+    let report = do_write(
+        &plan_library(&old, &new).request(),
+        &mut gate(),
+        &mut flaky(),
+    );
+    let path = report.record_path.unwrap();
+    let record = report.record.unwrap();
+    let watched = old.join("Work.md");
+    MOVE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |record| {
+            move_progress(record, &watched, "reverse-copied").is_none()
+        }))
+    });
+    let mut disk = flaky();
+    disk.cross = true;
+    let stopped = undo(&path, &record, &new, &mut gate(), &mut disk);
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(stopped.close_error.is_some());
+    assert!(old.join("Work.md").exists() && new.join("Work.md").exists());
+    let record = runs::load(&path, &new).unwrap();
+    let mut gate = gate();
+    let completed = undo(&path, &record, &new, &mut gate, &mut disk);
+    assert_eq!(completed.state(), Some(State::Undone), "{completed:?}");
+    assert_eq!(gate.edits, 1);
+    assert_eq!(text(&old.join("Work.md")), original);
+    assert!(!new.join("Work.md").exists());
+}
+
+#[test]
+fn a_move_that_cannot_reserve_reverse_progress_refuses_before_any_transfer() {
+    let w = world("move-record-cap");
+    let mut req = group_plan(&w).request();
+    req.label = "a".repeat(runs::RECORD_MAX as usize - 4096);
+    let mut disk = flaky();
+    let report = do_write(&req, &mut gate(), &mut disk);
+    assert!(
+        report
+            .start_error
+            .is_some_and(|error| error.contains("Undo checkpoints"))
+    );
+    assert_eq!(disk.renames, 0);
+    assert!(records(&w.library).is_empty());
+    assert!(w.library.join("Work/Tokyo/a.md").exists());
+}
+
+#[test]
+fn final_membership_refusal_can_roll_back_only_the_proved_transfers() {
+    let w = world("final-membership");
+    let late = w.library.join("Late.md");
+    let old = w.library.join("Work/Tokyo/a.md");
+    let at = w.work.join("Tokyo/a.md");
+    let changed = at.clone();
+    BEFORE_FINAL_MOVE_MEMBERSHIP.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            put(&late, "# Late\n");
+            put(&changed, "# Edited meanwhile\n");
+        }))
+    });
+    let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    assert!(report.rolled_back.is_some());
+    assert!(
+        report
+            .not_put_back
+            .iter()
+            .any(|failure| same_path(&failure.path, &at))
+    );
+    assert!(!old.exists());
+    let record = report.record.unwrap();
+    assert!(record.originals.iter().any(|step| step.text == "conflict"));
+    let row = record
+        .moved
+        .unwrap()
+        .files
+        .into_iter()
+        .find(|row| same_path(&row.to, &at))
+        .unwrap();
+    assert_ne!(row.sha256, runs::digest_of(&at).unwrap());
+}
+
+#[test]
+fn legacy_expected_exact_compares_the_raw_bom() {
+    let base = Path::new(".");
+    let text = "\u{feff}# Group\n";
+    let mut expect = Expected {
+        entries: Vec::new(),
+        home: None,
+        exact: Some(text.into()),
+    };
+    assert_eq!(apply_edits(text, &[], &expect, base).unwrap(), text);
+    expect.exact = Some("# Group\n".into());
+    assert!(apply_edits(text, &[], &expect, base).is_err());
+    assert_eq!(
+        apply_edits_body("# Group\n", &[], &expect, base).unwrap(),
+        "# Group\n"
+    );
+}
+
+#[test]
+fn ownership_journals_use_a_version_the_previous_reader_skips() {
+    let w = world("new-move-version");
+    let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    let path = report.record_path.unwrap();
+    let raw = text(&path);
+    let json = runs::parse_json(&raw).unwrap();
+    let version = json.get("version").unwrap().uint().unwrap();
+    // The reader at 669c29a9 refused all versions above one except parts at two.
+    let old_reader_accepts = version <= 1
+        || (version == 2 && json.get("kind").and_then(|kind| kind.str()) == Some("parts"));
+    assert!(!old_reader_accepts);
+    assert_eq!(version, u64::from(runs::RECORD_VERSION_MOVE_OWNERS));
+    assert!(runs::load(&path, &w.library).is_some());
+}
+
+#[test]
+fn a_missing_signing_key_refuses_the_move_before_any_transfer() {
+    let w = world("missing-move-key");
+    let mut disk = flaky();
+    let report =
+        runs::with_no_run_key(|| do_write(&group_plan(&w).request(), &mut gate(), &mut disk));
+    assert!(
+        report
+            .start_error
+            .is_some_and(|error| error.contains("signed move"))
+    );
+    assert!(records(&w.library).is_empty());
+    assert_eq!(disk.renames, 0);
+}
+
+#[test]
+fn move_undo_uses_the_exact_reviewed_bytes_instead_of_a_fresh_token() {
+    let w = world("move-reviewed-token");
+    let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    let path = report.record_path.unwrap();
+    let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    let canonical = record.to_json(&w.library);
+    let new = runs::sign_test_run(&canonical.replacen("{\n", "{\n\n", 1));
+    put(&path, &new);
+    let (same, latest) = runs::load_with_revision(&path, &w.library).unwrap();
+    assert_eq!(same, record);
+    assert_ne!(latest, revision);
+    let refused = undo_with_revision(
+        &path,
+        &record,
+        &revision,
+        &w.library,
+        &mut gate(),
+        &mut flaky(),
+        GateLocking::Toolkit,
+    );
+    assert!(refused.start_error.is_some());
+    assert_eq!(text(&path), new);
+    assert!(w.work.join("Tokyo/a.md").is_file());
+}
+
+#[test]
+fn a_history_with_an_active_lock_or_undo_intent_does_not_move() {
+    let (_dir, old, new) = old_library("history-lock");
+    let previous = old
+        .join(runs::RUNS_DIR)
+        .join("2026-01-01T00-00-00Z-split.json");
+    let req = plan_library(&old, &new).request();
+    let mut disk = flaky();
+    let lock = runs::RunLock::for_write(&previous).unwrap();
+    let active = do_write(&req, &mut gate(), &mut disk);
+    assert!(
+        active
+            .start_error
+            .is_some_and(|error| error.contains("Could not lock"))
+    );
+    drop(lock);
+    let intent = previous.with_extension("undo-intent");
+    put(&intent, "unfinished undo");
+    let pending = do_write(&req, &mut gate(), &mut disk);
+    assert!(
+        pending
+            .start_error
+            .is_some_and(|error| error.contains("undo intent"))
+    );
+    assert_eq!(disk.renames, 0);
+    assert!(previous.is_file() && previous.with_extension("done").is_file() && intent.is_file());
+}
+
+#[test]
+fn the_legacy_move_gate_can_take_its_own_library_lock() {
+    struct OwnGate<'a>(&'a Path, TestGate);
+    impl MoveGate for OwnGate<'_> {
+        fn free(&mut self, file: &Path) -> Result<(), String> {
+            self.1.free(file)
+        }
+        fn edit(
+            &mut self,
+            file: &Path,
+            base: &Path,
+            edits: &[Edit],
+            expect: &Expected,
+        ) -> Result<(), String> {
+            let _lock =
+                library::LibraryLock::try_acquire(self.0).map_err(|error| error.to_string())?;
+            self.1.edit(file, base, edits, expect)
+        }
+    }
+    let w = world("legacy-gate-lock");
+    let req = group_plan(&w).request();
+    let report = do_write(&req, &mut OwnGate(&w.library, gate()), &mut flaky());
+    assert_eq!(report.state(), Some(State::Done), "{report:?}");
+    assert_eq!(text(&w.work.join("Tokyo/a.md")), "# A\n");
+}
+
+#[test]
+fn a_same_volume_transfer_rechecks_the_source_after_its_intent() {
+    let w = world("same-volume-source");
+    let source = w.library.join("Work/Tokyo/a.md");
+    let saved = source.with_extension("saved");
+    let target = w.work.join("Tokyo/a.md");
+    let source_for_hook = source.clone();
+    let saved_for_hook = saved.clone();
+    let target_for_hook = target.clone();
+    MOVE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |record| {
+            if move_progress(record, &target_for_hook, "forward").is_some()
+                && !saved_for_hook.exists()
+            {
+                std::fs::rename(&source_for_hook, &saved_for_hook).unwrap();
+                put(&source_for_hook, "# A\n");
+            }
+            true
+        }))
+    });
+    let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(
+        report
+            .failed
+            .iter()
+            .any(|failure| same_path(&failure.path, &source))
+    );
+    assert!(!target.exists());
+    assert_eq!(text(&source), "# A\n");
+    assert_eq!(text(&saved), "# A\n");
+}
+
+#[test]
+fn the_locked_undo_plan_sees_a_listing_added_while_the_run_lock_is_taken() {
+    let w = world("undo-listing-before-lock");
+    let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    let path = report.record_path.unwrap();
+    let record = report.record.unwrap();
+    let file = w.work.join("Tokyo/a.md");
+    let old = w.library.join("Work/Tokyo/a.md");
+    assert!(prepare(&record, &w.library).acts());
+    let second = w.library.join("Second.md");
+    let line = library::link_line("Reference", &library::tree::link_path(&w.library, &file));
+    runs::before_test_run_lock(move || put(&second, &format!("# Another group\n\n{line}\n")));
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert!(
+        back.kept.iter().any(|(path, _)| same_path(path, &file)),
+        "{back:?}"
+    );
+    assert!(file.exists() && !old.exists());
+}
+
+#[test]
+fn a_legacy_gate_cannot_assert_ownership_of_an_unobserved_replacement() {
+    struct ForeignGate;
+    impl MoveGate for ForeignGate {
+        fn free(&mut self, _file: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn edit(
+            &mut self,
+            file: &Path,
+            base: &Path,
+            edits: &[Edit],
+            expect: &Expected,
+        ) -> Result<(), String> {
+            let replacement = apply_edits(&text(file), edits, expect, base)?;
+            let foreign = file.with_extension("external");
+            put(&foreign, &replacement);
+            std::fs::rename(&foreign, file).map_err(|error| error.to_string())
+        }
+    }
+    let w = world("unobserved-move-edit");
+    let report = do_write(&group_plan(&w).request(), &mut ForeignGate, &mut flaky());
+    assert_eq!(report.state(), Some(State::LinksPending));
+    assert!(
+        report
+            .not_put_back
+            .iter()
+            .any(|failure| same_path(&failure.path, &w.file))
+    );
+    assert!(w.work.join("Tokyo/a.md").is_file());
+    let record = report.record.unwrap();
+    assert!(move_progress(&record, &w.file, "forward-edit-owner").is_none());
+    assert!(move_progress(&record, &w.file, "conflict").is_some());
+}
+
+#[test]
+fn move_review_inputs_and_the_disk_adapter_can_be_sent_to_a_worker() {
+    fn assert_send<T: Send>() {}
+    assert_send::<Request>();
+    assert_send::<Record>();
+    assert_send::<runs::RecordRevision>();
+    assert_send::<CheckedGroup<'static>>();
+    assert_send::<Disk>();
+}
+
+#[test]
 fn an_oversized_group_added_after_review_refuses_the_whole_move() {
     let w = world("oversized-listing");
     let req = group_plan(&w).request();
@@ -1052,7 +1523,7 @@ fn across_a_volume_the_copy_is_read_back_and_the_source_goes_only_after_the_line
 }
 
 #[test]
-fn a_copy_that_does_not_read_back_the_same_is_removed_and_the_source_never_touched() {
+fn a_copy_that_does_not_read_back_the_same_is_kept_with_the_untouched_source() {
     let w = world("corrupt");
     let plan = group_plan(&w);
     let mut files = flaky();
@@ -1060,10 +1531,15 @@ fn a_copy_that_does_not_read_back_the_same_is_removed_and_the_source_never_touch
     files.corrupt = Some(b"# damaged\n".to_vec());
     let report = do_write(&plan.request(), &mut gate(), &mut files);
     assert_eq!(report.failed.len(), 2, "{report:?}");
-    assert!(report.failed[0].why.contains("does not read back the same"));
+    assert!(report.failed[0].why.contains("could not be verified"));
+    assert_eq!(text(&w.work.join("Tokyo/a.md")), "# damaged\n");
     assert!(
-        !w.work.join("Tokyo/a.md").exists(),
-        "the damaged copy was removed"
+        report
+            .record
+            .unwrap()
+            .originals
+            .iter()
+            .any(|step| step.text == "conflict")
     );
     assert_eq!(text(&w.library.join("Work/Tokyo/a.md")), "# A\n");
     assert_eq!(
@@ -1186,7 +1662,7 @@ fn old_library(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
     put(
         &old.join(runs::RUNS_DIR)
             .join("2026-01-01T00-00-00Z-split.json"),
-        "{}",
+        &sample_record(&old).to_json(&old),
     );
     put(
         &old.join(runs::RUNS_DIR)

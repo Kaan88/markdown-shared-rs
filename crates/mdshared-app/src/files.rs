@@ -255,6 +255,14 @@ const TEMP_TRIES: u32 = 8;
 /// The folder is not made: a missing parent is [`io::ErrorKind::NotFound`]. The bytes are
 /// written as given, with no BOM added and no line ending changed.
 pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    create_new_checked(path, bytes, |_| Ok(()))
+}
+
+pub(crate) fn create_new_checked(
+    path: &Path,
+    bytes: &[u8],
+    before_publish: impl FnOnce(&std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     use std::io::Write;
     // Refuse before writing anything, so a taken name costs no temporary file at all.
     match std::fs::symlink_metadata(path) {
@@ -266,7 +274,8 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let written = file
         .write_all(bytes)
         .and_then(|()| file.flush())
-        .and_then(|()| file.sync_all());
+        .and_then(|()| file.sync_all())
+        .and_then(|()| before_publish(&file));
     drop(file);
     if let Err(e) = written {
         let _ = std::fs::remove_file(&temp);
@@ -496,7 +505,211 @@ fn no_hard_links(e: &io::Error) -> bool {
 /// rename (the other name keeps the old bytes); so are what a rename never carries, a Windows
 /// file's own access list and its alternate streams.
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_inner(path, bytes, true, || Ok(()))
+    replace_inner(path, bytes, true, |_| Ok(()))
+}
+
+/// Replaces an existing file under the same nonblocking target locks as run publication.
+/// Returns `WouldBlock` when another toolkit writer owns the target. The file itself stays
+/// available to readers and to independent editors while the lock is held.
+#[cfg(feature = "full")]
+pub fn replace_coordinated(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_checked(path, bytes, |_| Ok(()))
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn identity(file: &std::fs::File) -> io::Result<String> {
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata()?;
+        format!(
+            "unix:{}:{}:{:?}",
+            meta.dev(),
+            meta.ino(),
+            meta.created().ok()
+        )
+    };
+    #[cfg(windows)]
+    let id = format!(
+        "windows:{:?}",
+        crate::runs::file_id_windows::of_file(file)
+            .ok_or_else(|| io::Error::other("The filesystem did not supply a file identity."))?
+    );
+    #[cfg(not(any(unix, windows)))]
+    let id = return Err(io::ErrorKind::Unsupported.into());
+    Ok(crate::update::sha256_hex(id.as_bytes()))
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn directory_identity(path: &Path) -> io::Result<String> {
+    if !path.symlink_metadata()?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(unix)]
+    set_regular_open_flags(&mut options, false);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    identity(&file)
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn pin_surviving_copy(path: &Path) -> io::Result<std::fs::File> {
+    #[cfg(not(windows))]
+    {
+        open_regular(path, false)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        if !path.symlink_metadata()?.is_file() {
+            return Err(not_a_file(path));
+        }
+        let file = std::fs::File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        if file.metadata()?.is_file() {
+            Ok(file)
+        } else {
+            Err(not_a_file(path))
+        }
+    }
+}
+
+/// Locks the resolved pathname and the current file identity, in that order. The name
+/// remains protected across replacement and the identity also covers hard-link aliases.
+#[cfg(feature = "full")]
+#[must_use = "hold the target lock until publication and its bookkeeping finish"]
+pub struct TargetLock {
+    target: std::path::PathBuf,
+    identity: String,
+    descriptors: Vec<std::fs::File>,
+}
+
+#[cfg(feature = "full")]
+impl Drop for TargetLock {
+    fn drop(&mut self) {
+        for lock in &self.descriptors {
+            let _ = lock.unlock();
+        }
+    }
+}
+
+#[cfg(feature = "full")]
+impl TargetLock {
+    /// Tries to lock an existing regular file without waiting. Hold the returned
+    /// guard across checks, staging and rename. A competing writer gives
+    /// [`io::ErrorKind::WouldBlock`].
+    pub fn try_acquire(path: &Path) -> io::Result<Self> {
+        let target = std::fs::canonicalize(path)?;
+        let dir = crate::runs::target_lock_folder().ok_or(io::ErrorKind::NotFound)?;
+        std::fs::create_dir_all(&dir)?;
+        let locked = |namespace: &str, key: &str| -> io::Result<std::fs::File> {
+            let name = dir.join(format!("{namespace}-{key}.lock"));
+            let mut options = std::fs::File::options();
+            options.create(true).read(true).write(true).truncate(false);
+            set_regular_open_flags(&mut options, false);
+            let lock = options.open(name)?;
+            if !lock.metadata()?.is_file() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            lock.try_lock().map_err(io::Error::from)?;
+            Ok(lock)
+        };
+        let spelling = target.to_string_lossy();
+        let spelling = if cfg!(windows) {
+            spelling.to_lowercase()
+        } else {
+            spelling.into_owned()
+        };
+        let name_lock = locked("name", &crate::update::sha256_hex(spelling.as_bytes()))?;
+        let identity = identity(&open_regular(&target, false)?)?;
+        let id_lock = locked("file", &identity)?;
+        let lock = Self {
+            target,
+            identity,
+            descriptors: vec![name_lock, id_lock],
+        };
+        lock.check_current(path)?;
+        Ok(lock)
+    }
+
+    /// The canonical name to use when staging and publishing a replacement.
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+
+    /// Checks immediately before publication that the caller's name still resolves
+    /// to the locked file. An independent save can still race a subsequent rename.
+    pub fn check_current(&self, path: &Path) -> io::Result<()> {
+        if std::fs::canonicalize(path)? == self.target
+            && identity(&open_regular(&self.target, false)?)? == self.identity
+        {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The replacement target changed.",
+            ))
+        }
+    }
+}
+
+/// A legacy gate may still publish through `replace`. Observe the staged handle in
+/// that call so its success can be checkpointed without deciding ownership by path.
+#[cfg(feature = "full")]
+struct ReplaceReceipt {
+    path: std::path::PathBuf,
+    digest: String,
+    published: Option<String>,
+}
+
+#[cfg(feature = "full")]
+thread_local! {
+    static REPLACE_RECEIPT: std::cell::RefCell<Option<ReplaceReceipt>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn with_replace_receipt<T>(
+    path: &Path,
+    digest: &str,
+    action: impl FnOnce() -> T,
+) -> (T, Option<String>) {
+    struct Scope(Option<ReplaceReceipt>);
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            REPLACE_RECEIPT.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let _scope = Scope(REPLACE_RECEIPT.with(|slot| {
+        slot.replace(Some(ReplaceReceipt {
+            path: crate::paths::canonical_or_absolute(path),
+            digest: digest.to_string(),
+            published: None,
+        }))
+    }));
+    let result = action();
+    let id =
+        REPLACE_RECEIPT.with(|slot| slot.borrow_mut().as_mut().and_then(|r| r.published.take()));
+    (result, id)
 }
 
 /// Stages the replacement in full before asking whether it can still be published. On
@@ -508,17 +721,24 @@ pub(crate) fn replace_checked(
     bytes: &[u8],
     check: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    let target = std::fs::canonicalize(path)?;
-    replace_inner(&target, bytes, false, || {
+    let lock = TargetLock::try_acquire(path)?;
+    replace_guarded(path, bytes, &lock, check, |_| Ok(()))
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn replace_guarded(
+    path: &Path,
+    bytes: &[u8],
+    lock: &TargetLock,
+    check: impl FnOnce(&Path) -> io::Result<()>,
+    staged: impl FnOnce(&std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    replace_inner(lock.target(), bytes, false, |temp| {
+        staged(temp)?;
         before_checked_publish(path);
-        check(&target)?;
-        if std::fs::canonicalize(path)? != target || !target.symlink_metadata()?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("the replacement path changed: {}", path.display()),
-            ));
-        }
-        Ok(())
+        lock.check_current(path)?;
+        check(lock.target())?;
+        lock.check_current(path)
     })
 }
 
@@ -526,7 +746,7 @@ fn replace_inner(
     path: &Path,
     bytes: &[u8],
     follow: bool,
-    check: impl FnOnce() -> io::Result<()>,
+    check: impl FnOnce(&std::fs::File) -> io::Result<()>,
 ) -> io::Result<()> {
     use std::io::Write;
     let target = match std::fs::symlink_metadata(path) {
@@ -549,21 +769,38 @@ fn replace_inner(
         ));
     }
     let (mut file, temp) = create_temporary(&target, old.as_ref())?;
+    #[cfg(feature = "full")]
+    let staged_receipt = REPLACE_RECEIPT.with(|slot| {
+        slot.borrow().as_ref().and_then(|receipt| {
+            (crate::paths::same_path(&receipt.path, &crate::paths::canonical_or_absolute(&target))
+                && receipt.digest == crate::update::sha256_hex(bytes))
+            .then(|| identity(&file).ok())
+            .flatten()
+        })
+    });
     let written = file
         .write_all(bytes)
         .and_then(|()| file.flush())
         .and_then(|()| file.sync_all());
-    drop(file);
     let done = written
         .and_then(|()| match old {
             Some(permissions) => std::fs::set_permissions(&temp, permissions),
             None => Ok(()),
         })
-        .and_then(|()| check())
-        .and_then(|()| std::fs::rename(&temp, &target));
+        .and_then(|()| check(&file));
+    drop(file);
+    let done = done.and_then(|()| std::fs::rename(&temp, &target));
     if let Err(e) = done {
         let _ = std::fs::remove_file(&temp);
         return Err(e);
+    }
+    #[cfg(feature = "full")]
+    if let Some(id) = staged_receipt {
+        REPLACE_RECEIPT.with(|slot| {
+            if let Some(receipt) = slot.borrow_mut().as_mut() {
+                receipt.published = Some(id);
+            }
+        });
     }
     // The rename itself, on systems where a folder can be synced.
     #[cfg(unix)]

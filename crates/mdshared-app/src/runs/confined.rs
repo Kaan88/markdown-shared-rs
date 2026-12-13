@@ -194,6 +194,14 @@ pub(super) fn remove_checked_at(
     max: u64,
     accept: &dyn Fn(&[u8]) -> bool,
 ) -> io::Result<()> {
+    remove_checked_handle(path, max, &|_, bytes| accept(bytes))
+}
+
+pub(super) fn remove_checked_handle(
+    path: &Path,
+    max: u64,
+    accept: &dyn Fn(&std::fs::File, &[u8]) -> bool,
+) -> io::Result<()> {
     let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -205,7 +213,7 @@ pub(super) fn remove_checked_at(
     } else {
         parent
     };
-    match Folder::at(parent)?.remove_checked(name, max, accept)? {
+    match Folder::at(parent)?.remove_checked_handle(name, max, accept)? {
         true => Ok(()),
         false => Err(changed(path)),
     }
@@ -329,6 +337,14 @@ impl Folder {
         _name: &std::ffi::OsStr,
         _max: u64,
         _accept: &dyn Fn(&[u8]) -> bool,
+    ) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn remove_checked_handle(
+        &self,
+        _name: &std::ffi::OsStr,
+        _max: u64,
+        _accept: &dyn Fn(&std::fs::File, &[u8]) -> bool,
     ) -> io::Result<bool> {
         Err(io::ErrorKind::Unsupported.into())
     }
