@@ -711,14 +711,13 @@ pub(crate) fn sync_move_directory(path: &Path) -> io::Result<()> {
         (|| -> io::Result<()> {
             let directory = open_directory(&std::fs::canonicalize(path)?)?;
             #[cfg(test)]
-            let directory =
-                if FAIL_MOVE_DIR_SYNC.with(|slot| slot.borrow().as_deref() == Some(path)) {
-                    // fsync on this descriptor fails at the real syscall.
-                    let (socket, _) = std::os::unix::net::UnixStream::pair()?;
-                    std::fs::File::from(std::os::fd::OwnedFd::from(socket))
-                } else {
-                    directory
-                };
+            let directory = if fail_move_dir_sync(path) {
+                // fsync on this descriptor fails at the real syscall.
+                let (socket, _) = std::os::unix::net::UnixStream::pair()?;
+                std::fs::File::from(std::os::fd::OwnedFd::from(socket))
+            } else {
+                directory
+            };
             sync_move_directory_handle(directory)
         })()
         .map_err(|error| move_directory_sync_error(path, error))
@@ -726,7 +725,7 @@ pub(crate) fn sync_move_directory(path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     {
         #[cfg(test)]
-        if FAIL_MOVE_DIR_SYNC.with(|slot| slot.borrow().as_deref() == Some(path)) {
+        if fail_move_dir_sync(path) {
             // FlushFileBuffers on a handle opened with read access alone fails.
             return open_directory(path)
                 .and_then(sync_move_directory_handle)
@@ -737,6 +736,16 @@ pub(crate) fn sync_move_directory(path: &Path) -> io::Result<()> {
         let _ = path;
         Ok(())
     }
+}
+
+#[cfg(all(test, feature = "full"))]
+fn fail_move_dir_sync(path: &Path) -> bool {
+    FAIL_MOVE_DIR_SYNC.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|expected| {
+            crate::paths::canonical_or_absolute(expected)
+                == crate::paths::canonical_or_absolute(path)
+        })
+    })
 }
 
 #[cfg(all(feature = "full", any(unix, test)))]
@@ -977,20 +986,24 @@ impl MoveTargets {
     }
 
     pub(crate) fn check_parents(&self, from: &Path, to: &Path) -> io::Result<()> {
-        for path in [from, to] {
-            let (_, parent) = self
-                .resolutions
-                .get(path)
-                .ok_or(io::ErrorKind::InvalidInput)?;
-            let current = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-            if crate::paths::canonical_parent_join(current)? != *parent {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "A reserved move parent changed.",
-                ));
-            }
-        }
+        self.checked_parent(from)?;
+        self.checked_parent(to)?;
         Ok(())
+    }
+
+    pub(crate) fn checked_parent(&self, path: &Path) -> io::Result<&Path> {
+        let (_, parent) = self
+            .resolutions
+            .get(path)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let current = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        if crate::paths::canonical_parent_join(current)? != *parent {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "A reserved move parent changed.",
+            ));
+        }
+        Ok(parent)
     }
 
     pub(crate) fn replace(

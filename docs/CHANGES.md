@@ -125,6 +125,12 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `<merge>` **mdshared-app** proves the original names of untouched imports during Undo,
+  reserves only import paths needed for link checks, and detects missing mixed-case targets.
+  Folder-only Undo can remove a proved empty folder while keeping unowned ones. A legacy
+  copy retry syncs the survivor's physical ancestry, and signed v1 case-only moves receive a
+  manual-recovery report. [Library and run writes](features/release-library-run-writes.md).
+
 - `<merge>` **mdshared-app** preserves never-started forward rows across an interrupted
   Undo and returns proved files from unowned directories while keeping the directories.
   Undo checks directory setup and links to and from imports before transferring files.

@@ -98,8 +98,9 @@ record. Move checkpoints require a successful directory sync on Unix before the 
 Windows uses `FlushFileBuffers` for the file and requests
 `MOVEFILE_WRITE_THROUGH` for move publications, including link rewrites and checkpoints.
 Microsoft documents the move flag's flush guarantee for copy-and-delete operations.
-Before a legacy disk adapter retires a cross-volume source, it also syncs the survivor's
-ancestors. The original directory hook supplies no receipt that distinguishes an established
+Before a legacy disk adapter retires a cross-volume source, it also syncs the ancestors of
+the survivor's reserved, resolved parent. A retry through an alias uses the same physical
+ancestry. The original directory hook supplies no receipt that distinguishes an established
 ancestor from one left by an earlier failed sync. A sync failure keeps both copies and is
 reported. Windows parent and ancestor persistence is best effort. [FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers), [MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw).
 
@@ -135,20 +136,28 @@ An interrupted Undo can still resume from proved files that are already home, wi
 reserved through completion. A failed rollback or a journal conflict remains visible for recovery.
 Its first checkpoint also records forward rows that never began. Directory preparation reports
 all known failures before returning any file. A destination folder with no ownership receipt
-is reported and kept while its proved files can return.
+is reported and kept while its proved files can return. Folder-only Undo can still remove
+proved empty folders in the same journal.
 
 Apps should show every blocking path in the report and offer a fresh review after the user
 clears the blockers. The existing review and confirmation calls still apply.
 
 The library policy still excludes writes to files brought in from outside the library's reach.
-With link carry, Undo reserves the imported paths used in review. It checks links from both
-surviving names to returning files, and checks that links restored in returning notes still
-resolve to a proved copy of the import. An unsafe link blocks the whole request. This replaces
-the partial-selection link planner with a refusal at preflight.
+Before the first transfer, the journal saves the reviewed identity of each selected import.
+Undo identifies untouched imports before reviewing links, so a note can return with a link
+to an import that is still at its proved original name. Undo reserves imported referrers and
+the import paths that supply target proofs, then rechecks them under the reservations. On
+platforms with case-insensitive path matching, a missing mixed-case name still triggers the
+import check. An unsafe link blocks the whole request.
 
 **2026-12-13.** Move and Undo refuse endpoints that differ only in case, including case-only
 library roots. This keeps the file mapping, listing verification and library locking in
 agreement on volumes where those spellings can name distinct paths.
+
+**2026-12-13.** Review of an existing signed version 1 case-only move reports both paths
+for manual recovery and issues no automatic Undo approval. The shared recovery code can
+fold those names during transfer and listing checks, so preserving the files is the safe
+outcome until those checks can distinguish the paths end to end.
 
 Override `MoveGate::edit_with_publication` and `rewrite_with_publication` to delegate the disk
 publication after buffer checks. The inherited whole-note writer can also use the move's
@@ -197,8 +206,8 @@ or work per keystroke or scroll frame.
 ## Verification
 
 On Windows with Rust 1.99.1, formatting and all five release Clippy configurations
-passed. The workspace passed 6,059 release tests with 155 ignored. The standalone
-`mdshared-app` suite passed 1,366 with 4 ignored. The combined UI feature filters passed
+passed. The workspace passed 6,066 release tests with 155 ignored. The standalone
+`mdshared-app` suite passed 1,373 with 4 ignored. The combined UI feature filters passed
 667 with 11 ignored. The host-only and preview-server suites passed 396 and 65 respectively.
 The renderer golden used Cargo's intermediate engine executable through `MDV_ENGINE`.
 The catalogue, unsafe-use and application-docs checks passed.
@@ -258,6 +267,11 @@ move, keeping an unowned directory, retrying a failed legacy parent sync, case-o
 and library roots, a restored link to a kept import, an identical-byte replacement at that
 import's old path, reservation of both import names, and a directory setup failure before the
 first reverse transfer.
+
+Round 11's nine reversion checks covered early classification and identity capture for an
+untouched import, signed v1 case-only review and Undo reporting, legacy directory sync through
+a junction, a missing mixed-case import link, folder-only cleanup, selective import
+reservations and fresh target proof after the Undo gate.
 
 Linux x86-64 and Intel macOS were type-checked on Windows, including Linux without default
 features. Native Unix behavior, actual power-loss recovery, and both applications at the
