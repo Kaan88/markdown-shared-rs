@@ -76,22 +76,23 @@ supply stable identity can cause a refusal. Reservation uses the resolved parent
 containment preflight, with exact canonical spellings even on Windows and macOS. Move and
 rollback recheck both parents immediately before transferring
 a file. Undo accounts for every recorded group edit
-before the first reverse transfer. On retry, a partial rewrite's receipt authenticates the
-group for the remaining listing edits. Undo checks the returned notes' listings before closing.
+before the first reverse transfer. On retry, either side of the latest rewrite checkpoint can
+authenticate the group for outstanding edits. Undo checks the returned notes' listings before
+closing, using the proved current location of each group.
 The Undo gate checks both copies of a resumed transfer
 when it will remove one. Undo checks current groups and listings before retiring a copy
-after a gate has released and reacquired its library locks. An outside note kept by library
-policy is a completed decision. `recoverable_move_folders` lists proved empty folders that
+after a gate has released and reacquired its library locks. `recoverable_move_folders` lists proved empty folders that
 can be cleaned up even without return rows. `prepare` and Undo report unproved directories and
 leftover directory staging paths as kept. Failed staging cleans up a directory when its
 creator identity can still be verified and reports the staging path when it remains.
 
-Before retiring a cross-volume source, the toolkit flushes the published survivor. Unix
-syncs the directory after publication and syncs the survivor's resolved ancestry through the
-filesystem root before source removal. This includes ancestors created while setting up
-the destination library lock or journal. A sync failure keeps both copies and appears in
-the report. Move setup persists the directories it creates and the first journal's own directory
-entry. If that last sync fails, the start error includes the published journal in
+Before retiring a cross-volume source, the toolkit flushes the published survivor and
+its containing directory. A newly published directory's parent entry is synced at creation.
+The directory carries a pending sync marker through publication. A retry finishes the sync
+before using that directory. Checking for pending markers past the destination needs only
+search permission on established ancestors. A sync failure keeps the source and appears in
+the report. Move setup also persists the first journal's directory entry. If that last
+sync fails, the start error includes the published journal in
 `Report::record_path` for review. A retry checks the journal directory before creating another
 record. Move checkpoints require a successful directory sync on Unix before the next mutation.
 Windows uses `FlushFileBuffers` for the file and requests
@@ -109,13 +110,34 @@ changed file even when its digest still matches. Version 3 records the line numb
 of changed note links and checks the reconstructed original digest. If a rewrite grew
 past the normal note limit, Undo reads up to the signed length and verifies the digest
 before parsing. Signed v1 review can verify an expanded note within the same recovery bound
-and carries its verified length into the upgraded record. For moves with link carry,
-Undo keeps a referring note when an original target cannot return, and keeps a target
-that is still linked from a note that stays. If a resumed note is already back with a
-pending link edit, its kept result names its actual location. Present conflicts for
-explicit resolution. Version 1 directories stay in place.
+and carries its verified length into the upgraded record. If a resumed note is already
+back with a pending link edit, its kept result names its actual location. Version 1
+directories stay in place.
 
 Version 3 journals from unpublished pins of this branch are unsupported.
+
+## Decision: Undo returns the complete selection
+
+**2026-12-13.** Deliberate partial Undo made each group and note link depend on a changing
+subset of returned files. A retry could see a rewritten group at its old path, a note at both
+paths, or a valid receipt for just some of the desired listing edits. Treating those results as
+completion made it possible for a group or a remaining note to name a vacated path.
+
+Undo now checks the complete selection before transferring anything. An occupied name, a file
+that the gate or OS cannot release, or a missing or ambiguous copy blocks the request. The
+report includes the occupied destination path so the user can free it and retry the complete
+Undo. If a transfer is refused after preflight, the toolkit attempts to roll back the transfers
+from this attempt before editing group listings.
+An interrupted Undo can still resume from proved files that are already home, with their targets
+reserved through completion. A failed rollback or a journal conflict remains visible for recovery.
+
+Apps should show every blocking path in the report and offer a fresh review after the user
+clears the blockers. The existing review and confirmation calls still apply.
+
+The library policy still excludes writes to files brought in from outside the library's reach.
+For an excluded note with link carry, Undo checks both surviving names for links to files it
+would return. Such a link blocks the whole request. This replaces the partial-selection link
+planner with a refusal at preflight.
 
 Override `MoveGate::edit_with_publication` and `rewrite_with_publication` to delegate the disk
 publication after buffer checks. The inherited whole-note writer can also use the move's
@@ -164,14 +186,13 @@ or work per keystroke or scroll frame.
 ## Verification
 
 On Windows with Rust 1.99.1, formatting and all five release Clippy configurations
-passed. The release workspace rerun passed 5,974 tests with 155 ignored. The first run
-had one failure in the updater's threaded installation test. The prescribed
-combined UI feature filters passed 667 tests with 11 ignored. The host-only and preview-server
-suites passed 396 and 43 tests respectively. The renderer golden used Cargo's
-intermediate engine executable through `MDV_ENGINE`. The catalogue, unsafe-use and
-application-docs checks passed.
+passed. The merged workspace passed 6,051 release tests with 155 ignored. The standalone
+`mdshared-app` suite passed 1,358 with 4 ignored. The combined UI feature filters passed
+667 with 11 ignored. The host-only and preview-server suites passed 396 and 65 respectively.
+The renderer golden used Cargo's intermediate engine executable through `MDV_ENGINE`.
+The catalogue, unsafe-use and application-docs checks passed.
 
-An additional unfiltered UI run with `layers` reached the painter coverage assertion
+An earlier unfiltered UI run with `layers` reached the painter coverage assertion
 for `stroke_control_path` and `soft_shadow_tinted`. The assertion and both methods
 are unchanged from `266b436f`.
 
@@ -214,6 +235,13 @@ notes, the actual path and pending edit of a resumed note, paired history, link-
 proof reuse and revalidation, setup directory sync and published-journal reporting, and
 exact resolved containment.
 
+Round 9's seventeen reversion checks covered the default gate's new receipt, the visible side of
+an interrupted rewrite, listings in a returned group, exact roots and source admission, initial
+and retried directory sync, refusal of a partial Undo, the occupied destination path, rollback
+on a late transfer refusal, a Windows handle without delete sharing, both copies of an excluded
+import, reservation of an already-returned target, bounded survivor sync, and the final Undone
+checkpoint.
+
 Linux x86-64 and Intel macOS were type-checked on Windows, including Linux without default
-features. Native Unix behavior and both applications at the new pin still need runtime
-verification.
+features. Native Unix behavior, actual power-loss recovery, and both applications at the
+new pin still need runtime verification.

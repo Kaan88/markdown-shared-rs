@@ -853,11 +853,13 @@ fn an_intent_and_an_identical_empty_copy_do_not_authorize_undo() {
     assert!(move_progress(&record, &alien, "forward").is_some());
     assert!(move_progress(&record, &alien, "forward-copy-owner").is_none());
     put(&alien, "");
+    let journal = text(&path);
     let report = undo(&path, &record, &w.library, &mut gate(), &mut disk);
-    assert_eq!(report.state(), Some(State::UndoPending), "{report:?}");
+    assert_eq!(report.state(), Some(State::Writing), "{report:?}");
+    assert!(report.start_error.is_some());
     assert!(report.kept.iter().any(|(file, _)| same_path(file, &alien)));
     assert!(original.exists() && alien.exists());
-    assert!(move_progress(&report.record.unwrap(), &alien, "conflict").is_some());
+    assert_eq!(text(&path), journal);
 }
 
 #[test]
@@ -908,12 +910,12 @@ fn cleanup_rechecks_both_copies_after_the_checkpoint() {
 }
 
 #[test]
-fn cleanup_requires_a_sync_of_the_parent_of_each_new_destination_directory() {
+fn cleanup_requires_a_sync_of_the_surviving_copys_directory() {
     let w = world("copy-directory-sync");
     let original = w.library.join("Work/Tokyo/a.md");
     let copy = w.work.join("Tokyo/a.md");
     let watched = copy.clone();
-    let enclosing = w.dir.clone();
+    let enclosing = copy.parent().unwrap().to_path_buf();
     MOVE_CHECKPOINT.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move |record| {
             if move_progress(record, &watched, "forward-cleanup").is_some() {
@@ -936,10 +938,31 @@ fn cleanup_requires_a_sync_of_the_parent_of_each_new_destination_directory() {
 }
 
 #[test]
-fn copied_sources_are_kept_if_the_new_library_ancestry_cannot_be_synced() {
+fn a_new_library_parent_sync_failure_stops_move_setup_before_transfer() {
     let (dir, old, _) = old_library("new-library-sync");
     let new = dir.join("New Parent/New Library");
     let original = old.join("Work/a.md");
+    let copy = new.join("Work/a.md");
+    crate::files::FAIL_MOVE_DIR_SYNC.with(|slot| *slot.borrow_mut() = Some(dir));
+    let mut disk = flaky();
+    disk.cross = true;
+    let report = do_write(&plan_library(&old, &new).request(), &mut gate(), &mut disk);
+    crate::files::FAIL_MOVE_DIR_SYNC.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(text(&original), "# A\n");
+    assert!(!copy.exists());
+    assert!(report.record_path.is_none());
+    assert!(
+        report
+            .start_error
+            .is_some_and(|why| why.contains("Could not sync directory"))
+    );
+    assert_eq!(disk.renames, 0);
+}
+
+#[test]
+fn copy_retirement_does_not_open_an_established_destination_ancestor() {
+    let (dir, old, _) = old_library("copy-search-only-ancestor");
+    let new = dir.join("New Parent/New Library");
     let copy = new.join("Work/a.md");
     let watched = copy.clone();
     MOVE_CHECKPOINT.with(|hook| {
@@ -956,14 +979,9 @@ fn copied_sources_are_kept_if_the_new_library_ancestry_cannot_be_synced() {
     let report = do_write(&plan_library(&old, &new).request(), &mut gate(), &mut disk);
     MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
     crate::files::FAIL_MOVE_DIR_SYNC.with(|slot| *slot.borrow_mut() = None);
-    assert_eq!(text(&original), "# A\n");
+    assert_eq!(report.state(), Some(State::Done), "{report:?}");
+    assert!(!old.join("Work/a.md").exists());
     assert_eq!(text(&copy), "# A\n");
-    assert!(
-        report.leftovers.iter().any(|failure| {
-            failure.path == original && failure.why.contains("Could not sync directory")
-        }),
-        "{report:?}"
-    );
 }
 
 #[test]
@@ -1028,6 +1046,71 @@ fn a_post_publication_sync_error_reports_its_journal_and_retry_creates_no_extra_
     assert!(retry.record_path.is_none());
     assert_eq!(records(&w.library), vec![path]);
     assert_eq!(disk.renames, 0);
+}
+
+#[test]
+fn retry_requires_the_new_runs_directory_entry_to_be_synced() {
+    let w = world("runs-entry-sync-retry");
+    drop(library::LibraryLock::try_acquire(&w.library).unwrap());
+    let request = group_plan(&w).request();
+    crate::files::FAIL_MOVE_DIR_SYNC.with(|slot| *slot.borrow_mut() = Some(w.library.clone()));
+    let mut disk = flaky();
+    let first = do_write(&request, &mut gate(), &mut disk);
+    assert!(w.library.join(runs::RUNS_DIR).is_dir());
+    let retry = do_write(&request, &mut gate(), &mut disk);
+    crate::files::FAIL_MOVE_DIR_SYNC.with(|slot| *slot.borrow_mut() = None);
+    for result in [first, retry] {
+        assert!(
+            result
+                .start_error
+                .is_some_and(|why| why.contains("Could not sync directory"))
+        );
+        assert!(result.record_path.is_none());
+    }
+    assert_eq!(disk.renames, 0);
+    assert!(records(&w.library).is_empty());
+    let ready = do_write(&request, &mut gate(), &mut disk);
+    assert_eq!(ready.state(), Some(State::Done), "{ready:?}");
+}
+
+#[test]
+fn preflight_refuses_a_source_that_is_now_outside_the_reviewed_roots() {
+    let w = world("source-containment");
+    let mut request = group_plan(&w).request();
+    let foreign = w.dir.join("work-archive/a.md");
+    put(&foreign, "# A\n");
+    request.rows[0].from = foreign.clone();
+    assert!(!request.rows[0].outside);
+    let mut disk = flaky();
+    let refused = do_write(&request, &mut gate(), &mut disk);
+    assert!(
+        refused
+            .start_error
+            .is_some_and(|why| why.contains("outside the move's source folders"))
+    );
+    assert!(refused.record_path.is_none() && foreign.exists());
+    assert_eq!(disk.renames, 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn group_planning_classifies_a_case_distinct_source_as_an_explicit_import() {
+    let w = world("case-distinct-source");
+    let home = w.dir.join("Work");
+    let sibling = w.dir.join("work/archive/a.md");
+    std::fs::create_dir(&home).unwrap();
+    put(&sibling, "# A\n");
+    put(
+        &w.file,
+        &format!(
+            "# Work\n\nhome: {}\n\n- [A](<{}>)\n",
+            slashes(&home),
+            slashes(&sibling)
+        ),
+    );
+    let plan = group_plan(&w);
+    let row = plan.rows.first().unwrap();
+    assert!(row.outside && !row.ticked);
 }
 
 #[cfg(windows)]
@@ -1453,6 +1536,7 @@ fn a_group_whose_edit_proof_changed_refuses_undo_before_any_note_returns() {
     let moved = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
     let path = moved.record_path.unwrap();
     let record = moved.record.unwrap();
+    let journal = text(&path);
     let edited = text(&w.file) + "\n## Unrelated heading\n";
     put(&w.file, &edited);
     let mut files = flaky();
@@ -1462,9 +1546,8 @@ fn a_group_whose_edit_proof_changed_refuses_undo_before_any_note_returns() {
     assert_eq!(text(&w.file), edited);
     assert!(w.work.join("Tokyo/a.md").is_file());
     assert!(!w.library.join("Work/Tokyo/a.md").exists());
-    let pending = runs::load(&path, &w.library).unwrap();
-    assert_eq!(pending.state, State::UndoPending);
-    assert!(move_progress(&pending, &w.file, "conflict").is_some());
+    assert_eq!(text(&path), journal);
+    assert_eq!(result.state(), Some(State::Done));
 }
 
 #[test]
@@ -2030,7 +2113,7 @@ fn signed_v1_adopts_a_verified_note_expanded_past_the_forward_limit() {
 }
 
 #[test]
-fn undo_keeps_a_target_still_linked_from_an_edited_note() {
+fn undo_refuses_every_row_when_a_referring_note_was_edited() {
     let w = world_with(
         "link-in-kept-note",
         "[B](../b.md)\n\nOriginal paragraph.\n",
@@ -2047,13 +2130,15 @@ fn undo_keeps_a_target_still_linked_from_an_edited_note() {
     );
     let path = moved.record_path.unwrap();
     let record = runs::load(&path, &w.library).unwrap();
+    let journal = text(&path);
     let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
-    assert_eq!(back.state(), Some(State::UndoPending), "{back:?}");
+    assert_eq!(back.state(), Some(State::Done), "{back:?}");
     assert!(
         back.kept
             .iter()
-            .any(|(path, why)| path == &b && why.contains("still links"))
+            .any(|(path, why)| path == &a && why.contains("changed since"))
     );
+    assert_eq!(text(&path), journal);
     assert!(a.exists() && b.exists() && !w.library.join("Work/b.md").exists());
 }
 
@@ -2091,18 +2176,75 @@ fn undo_reports_the_actual_home_path_of_a_kept_note_with_pending_link_edits() {
 }
 
 #[test]
-fn undo_without_link_carry_returns_notes_independently_of_their_links() {
-    let w = world_with("legacy-no-link-policy", "[B](../b.md)\n", &[]);
-    let moved = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
-    assert_eq!(moved.state(), Some(State::Done));
-    let b = w.work.join("Food/b.md");
-    put(&b, "Edited after the move\n");
+fn undo_without_link_carry_does_not_consult_an_imported_notes_links() {
+    let (w, original) = world_with_imported_referrer("legacy-no-link-policy");
+    let mut plan = group_plan(&w);
+    for row in &mut plan.rows {
+        if row.outside {
+            row.ticked = true;
+        }
+    }
+    let moved = do_write(&plan.request(), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
     let path = moved.record_path.unwrap();
     let record = runs::load(&path, &w.library).unwrap();
     let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
-    assert_eq!(back.state(), Some(State::UndoPending));
-    assert_eq!(text(&w.library.join("Work/Tokyo/a.md")), "[B](../b.md)\n");
-    assert!(b.exists());
+    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert_eq!(text(&w.library.join("Work/b.md")), "# B\n");
+    assert!(!original.exists() && w.work.join("Tokyo/a.md").exists());
+}
+
+fn world_with_imported_referrer(tag: &str) -> (World, PathBuf) {
+    let w = world(tag);
+    let original = w.dir.join("Imported/a.md");
+    put(
+        &original,
+        &format!("[B](<{}>)\n", slashes(&w.work.join("Food/b.md"))),
+    );
+    put(
+        &w.file,
+        &w.original
+            .replace("Work/Tokyo/a.md", &format!("<{}>", slashes(&original))),
+    );
+    (w, original)
+}
+
+#[test]
+fn undo_checks_both_copies_of_an_imported_note_before_returning_its_target() {
+    for links_in_home in [true, false] {
+        let (w, original) = world_with_imported_referrer("two-imported-copies");
+        let mut plan = carried_plan(&w);
+        for row in &mut plan.rows {
+            if row.outside {
+                row.ticked = true;
+            }
+        }
+        let mut disk = flaky();
+        disk.cross = true;
+        disk.fail_remove.push(original.clone());
+        let moved = do_write(&plan.request(), &mut gate(), &mut disk);
+        assert_eq!(moved.state(), Some(State::LinksPending), "{moved:?}");
+        let forward = w.work.join("Tokyo/a.md");
+        let linked_copy = if links_in_home {
+            put(&forward, "Something else\n");
+            original.clone()
+        } else {
+            put(&original, "Something else\n");
+            forward.clone()
+        };
+        let path = moved.record_path.unwrap();
+        let record = runs::load(&path, &w.library).unwrap();
+        let journal = text(&path);
+        let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+        assert!(
+            back.kept
+                .iter()
+                .any(|(path, why)| path == &linked_copy && why.contains("may still link"))
+        );
+        assert!(w.work.join("Food/b.md").exists() && !w.library.join("Work/b.md").exists());
+        assert!(original.exists() && forward.exists());
+        assert_eq!(text(&path), journal);
+    }
 }
 
 #[test]
@@ -2190,17 +2332,12 @@ fn undo_rechecks_a_cached_target_at_home_before_moving_its_referrer() {
 
     let w = world_with("rechecked-home-target", "[B](../b.md)\n", &[]);
     let target = w.library.join("Work/b.md");
-    let forward_target = w.work.join("Food/b.md");
     let referrer = w.work.join("Tokyo/a.md");
     let mut disk = flaky();
     disk.cross = true;
     disk.fail_remove.push(target.clone());
     let moved = do_write(&carried_plan(&w).request(), &mut gate(), &mut disk);
     assert_eq!(moved.state(), Some(State::LinksPending));
-    put(
-        &w.library.join("Another.md"),
-        &format!("# Another\n\n- [B]({})\n", slashes(&forward_target)),
-    );
     let path = moved.record_path.unwrap();
     let record = runs::load(&path, &w.library).unwrap();
     let mut gate = ChangeTarget {
@@ -2210,7 +2347,7 @@ fn undo_rechecks_a_cached_target_at_home_before_moving_its_referrer() {
     let back = undo(&path, &record, &w.library, &mut gate, &mut flaky());
     assert!(
         back.start_error
-            .is_some_and(|why| why.contains("restored link target changed"))
+            .is_some_and(|why| why.contains("returned file no longer matches its receipt"))
     );
     assert!(referrer.exists() && !w.library.join("Work/Tokyo/a.md").exists());
 }
@@ -2227,11 +2364,12 @@ fn undo_keeps_a_referring_note_when_its_restored_link_target_cannot_return() {
     let path = moved.record_path.unwrap();
     let record = runs::load(&path, &w.library).unwrap();
     let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
-    assert_eq!(back.state(), Some(State::UndoPending), "{back:?}");
+    assert_eq!(back.state(), Some(State::Done), "{back:?}");
+    assert!(back.start_error.is_some());
     assert!(
         back.kept
             .iter()
-            .any(|(path, why)| { path == &a && why.contains("target of its restored links") })
+            .any(|(path, why)| path == &b && why.contains("changed since"))
     );
     assert!(a.exists() && b.exists() && !w.library.join("Work/Tokyo/a.md").exists());
 }
@@ -2248,13 +2386,85 @@ fn undo_rolls_back_a_referring_note_when_a_link_target_fails_to_transfer() {
     let mut disk = flaky();
     disk.race = Some(("b.md".into(), "An unrelated file\n".into()));
     let back = undo(&path, &record, &w.library, &mut gate(), &mut disk);
-    assert!(
-        back.rolled_back
-            .is_some_and(|failure| failure.why.contains("restored links"))
-    );
+    assert!(back.rolled_back.is_some_and(|failure| failure.path == b));
     assert_eq!(text(&a), "[B](../Food/b.md)\n");
     assert!(b.exists() && !w.library.join("Work/Tokyo/a.md").exists());
     assert_eq!(text(&w.library.join("Work/b.md")), "An unrelated file\n");
+}
+
+#[test]
+fn a_transfer_time_refusal_rolls_back_the_target_before_changing_its_listing() {
+    let w = world_with("refused-referrer-return", "[B](../b.md)\n", &[]);
+    // Return B first, so a failure returning A leaves a working link only if B is rolled back.
+    let mut plan = carried_plan(&w);
+    plan.rows.swap(0, 1);
+    let moved = do_write(&plan.request(), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done));
+    let path = moved.record_path.unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    let a = w.work.join("Tokyo/a.md");
+    let b = w.work.join("Food/b.md");
+    let group = text(&w.file);
+    let mut disk = flaky();
+    disk.race = Some(("a.md".into(), "An unrelated file\n".into()));
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut disk);
+    assert!(back.rolled_back.is_some(), "{back:?}");
+    assert_eq!(text(&b), "# B\n");
+    assert_eq!(text(&a), "[B](../Food/b.md)\n");
+    assert!(!w.library.join("Work/b.md").exists());
+    assert_eq!(text(&w.file), group);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_file_open_without_delete_sharing_blocks_every_undo_row() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let w = world("open-without-delete-sharing");
+    let moved = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    let path = moved.record_path.unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    let blocked = w.work.join("Food/b.md");
+    let _open = std::fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&blocked)
+        .unwrap();
+    let mut disk = flaky();
+    let journal = text(&path);
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut disk);
+    assert!(
+        back.start_error
+            .is_some_and(|why| why.contains("cannot be renamed or removed"))
+    );
+    assert!(back.kept.iter().any(|(path, _)| *path == blocked));
+    assert_eq!(disk.renames, 0);
+    assert_eq!(text(&path), journal);
+}
+
+#[test]
+fn undo_reserves_a_proved_target_already_at_home() {
+    let w = world_with("reserved-target-already-home", "[B](../b.md)\n", &[]);
+    let moved = do_write(&carried_plan(&w).request(), &mut gate(), &mut flaky());
+    let path = moved.record_path.unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    let home = w.library.join("Work/b.md");
+    let forward = w.work.join("Food/b.md");
+    std::fs::create_dir_all(home.parent().unwrap()).unwrap();
+    std::fs::rename(&forward, &home).unwrap();
+    let target = crate::files::TargetLock::try_acquire(&home).unwrap();
+    let mut disk = flaky();
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut disk);
+    assert!(
+        back.start_error
+            .is_some_and(|why| why.contains("reserve the move"))
+    );
+    assert_eq!(disk.renames, 0);
+    drop(target);
+    let ready = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert_eq!(ready.state(), Some(State::Undone), "{ready:?}");
+    assert_eq!(text(&w.library.join("Work/Tokyo/a.md")), "[B](../b.md)\n");
 }
 
 #[test]
@@ -2595,7 +2805,8 @@ fn undo_reports_a_directory_created_before_its_receipt_checkpoint() {
             .iter()
             .any(|(path, why)| path == &w.work && why.contains("no ownership receipt"))
     );
-    assert_eq!(back.state(), Some(State::UndoPending));
+    assert_eq!(back.state(), Some(record.state));
+    assert!(back.start_error.is_some());
     assert!(w.work.is_dir());
 }
 
@@ -2790,7 +3001,8 @@ fn the_original_move_entry_points_use_legacy_cross_volume_hooks() {
         &mut gate(),
         &mut disk,
     );
-    assert_eq!(back.state(), Some(State::UndoPending), "{back:?}");
+    assert_eq!(back.state(), Some(State::Done), "{back:?}");
+    assert!(back.start_error.is_some());
     assert_eq!((disk.copies, disk.removals), (2, 2));
     assert!(
         back.kept
@@ -3709,7 +3921,7 @@ fn a_signed_move_changed_by_hand_is_refused_and_nothing_moves() {
 }
 
 #[test]
-fn undo_keeps_a_note_changed_since_with_its_line_and_puts_the_rest_back() {
+fn an_edited_note_blocks_the_whole_undo_and_leaves_the_group_unchanged() {
     let w = world("undochanged");
     let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
     let path = report.record_path.expect("record");
@@ -3719,41 +3931,208 @@ fn undo_keeps_a_note_changed_since_with_its_line_and_puts_the_rest_back() {
     );
     let record = runs::load(&path, &w.library).expect("record");
     let question = prepare(&record, &w.library);
-    assert_eq!(question.rows.len(), 1);
+    assert!(question.rows.is_empty() && question.refusal.is_some());
     assert!(question.kept[0].1.contains("changed since"));
+    let group = text(&w.file);
+    let journal = text(&path);
     let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
     assert_eq!(
         text(&w.work.join("Tokyo/a.md")),
         "# A, which I have written more in\n"
     );
-    assert_eq!(text(&w.library.join("Work/b.md")), "# B\n");
-    let lib = text(&w.file);
-    assert!(
-        lib.contains(&slashes(&w.work.join("Tokyo/a.md"))),
-        "its line still leads to it: {lib}"
-    );
-    assert!(lib.contains("(Work/b.md)"), "{lib}");
+    assert!(back.start_error.is_some() && back.moved.is_empty());
+    assert_eq!(text(&w.work.join("Food/b.md")), "# B\n");
+    assert!(!w.library.join("Work/b.md").exists());
+    assert_eq!(text(&w.file), group);
+    assert_eq!(text(&path), journal);
     assert!(back.kept.iter().any(|(p, _)| p.ends_with("a.md")));
 }
 
 #[test]
-fn retry_undo_rewrites_the_remaining_listing_in_a_partly_restored_group() {
+fn retry_after_freeing_an_occupied_name_returns_the_whole_move() {
     let w = world("partial-group-retry");
     let moved = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
     let path = moved.record_path.unwrap();
     let record = runs::load(&path, &w.library).unwrap();
     let occupied = w.library.join("Work/b.md");
     put(&occupied, "An occupied name\n");
+    let group = text(&w.file);
+    let journal = text(&path);
     let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
-    assert_eq!(back.state(), Some(State::UndoPending), "{back:?}");
-    assert_eq!(text(&w.library.join("Work/Tokyo/a.md")), "# A\n");
-    assert!(text(&w.file).contains(&slashes(&w.work.join("Food/b.md"))));
+    assert_eq!(back.state(), Some(State::Done), "{back:?}");
+    assert!(back.start_error.is_some());
+    assert!(
+        back.kept
+            .iter()
+            .any(|(_, why)| why.replace('\\', "/").contains(&slashes(&occupied))),
+        "{:?}",
+        back.kept
+    );
+    assert_eq!(text(&w.work.join("Tokyo/a.md")), "# A\n");
+    assert_eq!(text(&w.file), group);
+    assert_eq!(text(&path), journal);
     std::fs::remove_file(&occupied).unwrap();
     let record = runs::load(&path, &w.library).unwrap();
     let retry = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
     assert_eq!(retry.state(), Some(State::Undone), "{retry:?}");
+    assert_eq!(text(&w.library.join("Work/Tokyo/a.md")), "# A\n");
     assert_eq!(text(&occupied), "# B\n");
     assert_eq!(text(&w.file), w.original);
+}
+
+fn mark_reverse_receipt(record: &mut Record, path: &Path, step: &str, proof: &Proof) {
+    record.originals.push(runs::Original {
+        path: path.to_path_buf(),
+        sha256: proof.owner.clone(),
+        written: proof.digest.clone(),
+        text: step.into(),
+        len: 0,
+        bom: false,
+    });
+}
+
+fn return_before_restart(record: &mut Record, from: &Path, to: &Path) {
+    let proof = Proof::read(from).unwrap();
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::rename(from, to).unwrap();
+    record.state = State::UndoPending;
+    mark_reverse_receipt(record, to, "reverse-source", &proof);
+}
+
+fn interrupted_partial_group(tag: &str) -> (World, PathBuf, Record, Proof) {
+    let w = world(tag);
+    let moved = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done));
+    let path = moved.record_path.unwrap();
+    let mut record = moved.record.unwrap();
+    let home = w.library.join("Work/Tokyo/a.md");
+    let forward = w.work.join("Tokyo/a.md");
+    return_before_restart(&mut record, &forward, &home);
+    let change = record
+        .moved
+        .as_ref()
+        .unwrap()
+        .changes
+        .iter()
+        .find(|change| change.edit.before.contains("Work/Tokyo/a.md"))
+        .unwrap();
+    let before = Proof::read(&w.file).unwrap();
+    let partial = text(&w.file).replace(&change.edit.after, &change.edit.before);
+    put(&w.file, &partial);
+    let after = Proof::read(&w.file).unwrap();
+    assert_ne!(before.digest, after.digest);
+    mark_reverse_receipt(&mut record, &w.file, "reverse-edit-before-owner", &before);
+    mark_reverse_receipt(&mut record, &w.file, "reverse-edit-owner", &after);
+    record.close(&path, &w.library).unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    (w, path, record, after)
+}
+
+#[test]
+fn a_default_gate_rewrite_uses_the_new_group_receipt_after_restart() {
+    let (w, path, record, _) = interrupted_partial_group("default-group-receipt");
+    let result = undo(
+        &path,
+        &record,
+        &w.library,
+        &mut InheritedRewriteGate(gate()),
+        &mut flaky(),
+    );
+    assert_eq!(result.state(), Some(State::Undone), "{result:?}");
+    assert_eq!(text(&w.file), w.original);
+}
+
+#[test]
+fn retry_authenticates_the_group_visible_before_a_staged_reverse_rewrite() {
+    let (w, path, record, prior) = interrupted_partial_group("before-reverse-rewrite");
+    STOP_AFTER_MOVE_EDIT_CHECKPOINT.with(|slot| *slot.borrow_mut() = Some(w.file.clone()));
+    let interrupted = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    STOP_AFTER_MOVE_EDIT_CHECKPOINT.with(|slot| *slot.borrow_mut() = None);
+    assert!(interrupted.close_error.is_some());
+    assert!(prior.is_at(&w.file));
+    let record = runs::load(&path, &w.library).unwrap();
+    assert_ne!(
+        recorded_proof(&record, &w.file, "reverse-edit-owner"),
+        Some(prior.clone())
+    );
+    assert_eq!(
+        recorded_proof(&record, &w.file, "reverse-edit-before-owner"),
+        Some(prior)
+    );
+    let result = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert_eq!(result.state(), Some(State::Undone), "{result:?}");
+    assert_eq!(text(&w.file), w.original);
+}
+
+#[test]
+fn an_already_returned_group_can_still_list_its_notes_at_the_forward_paths() {
+    let (_dir, old, new) = old_library("group-listings-at-returned-path");
+    let moved = do_write(
+        &plan_library(&old, &new).request(),
+        &mut gate(),
+        &mut flaky(),
+    );
+    assert_eq!(moved.state(), Some(State::Done));
+    let path = moved.record_path.unwrap();
+    let mut record = moved.record.unwrap();
+    let group = old.join("Work.md");
+    return_before_restart(&mut record, &new.join("Work.md"), &group);
+    let partial = text(&group)
+        .replace(
+            "(Work/a.md)",
+            &format!("(<{}>)", slashes(&new.join("Work/a.md"))),
+        )
+        .replace(
+            "(Work/Tokyo/t.md)",
+            &format!("(<{}>)", slashes(&new.join("Work/Tokyo/t.md"))),
+        );
+    put(&group, &partial);
+    mark_reverse_receipt(
+        &mut record,
+        &group,
+        "reverse-edit-owner",
+        &Proof::read(&group).unwrap(),
+    );
+    record.close(&path, &new).unwrap();
+    let record = runs::load(&path, &new).unwrap();
+    let result = undo(&path, &record, &new, &mut gate(), &mut flaky());
+    assert_eq!(result.state(), Some(State::Undone), "{result:?}");
+    let listing = library::parse_checked(&text(&group), &old).unwrap();
+    assert_eq!(
+        listing
+            .entries
+            .iter()
+            .map(|entry| &entry.path)
+            .collect::<Vec<_>>(),
+        [&old.join("Work/a.md"), &old.join("Work/Tokyo/t.md")]
+    );
+    assert_eq!(text(&old.join("Work/a.md")), "# A\n");
+}
+
+#[test]
+fn undo_leaves_an_unchanged_relative_group_in_place_if_a_note_cannot_return() {
+    let (_dir, old, new) = old_library("relative-group-refusal");
+    let moved = do_write(
+        &plan_library(&old, &new).request(),
+        &mut gate(),
+        &mut flaky(),
+    );
+    assert_eq!(moved.state(), Some(State::Done));
+    let path = moved.record_path.unwrap();
+    let record = moved.record.unwrap();
+    let group = new.join("Home.md");
+    let edited_note = new.join("Home/h.md");
+    assert!(move_progress(&record, &group, "forward-edit").is_none());
+    put(&edited_note, "# H with new changes\n");
+    let group_text = text(&group);
+    let journal = text(&path);
+    let mut disk = flaky();
+    let refused = undo(&path, &record, &new, &mut gate(), &mut disk);
+    assert!(refused.start_error.is_some());
+    assert_eq!(disk.renames, 0);
+    assert!(!old.join("Home.md").exists() && edited_note.is_file());
+    assert_eq!(text(&group), group_text);
+    assert_eq!(text(&path), journal);
 }
 
 #[test]
@@ -3762,13 +4141,14 @@ fn final_undo_check_refuses_a_proved_group_whose_listing_still_names_the_forward
     let moved = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
     assert_eq!(moved.state(), Some(State::Done));
     let path = moved.record_path.unwrap();
-    let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    let (mut record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
     let forward = w.work.join("Food/b.md");
     let home = w.library.join("Work/b.md");
     std::fs::create_dir_all(home.parent().unwrap()).unwrap();
     std::fs::rename(&forward, &home).unwrap();
     let targets = crate::files::MoveTargets::acquire([], &Default::default()).unwrap();
-    let journal = Journal {
+    record.state = State::Undone;
+    let mut journal = Journal {
         lock: runs::RunLock::for_write(&path).unwrap(),
         record,
         path,
@@ -3777,15 +4157,23 @@ fn final_undo_check_refuses_a_proved_group_whose_listing_still_names_the_forward
         undo: true,
         legacy_hooks: false,
         targets: &targets,
-        final_groups: None,
+        final_groups: Some(vec![(w.file.clone(), Proof::read(&w.file).unwrap())]),
     };
-    let checked = [(w.file.clone(), Proof::read(&w.file).unwrap())];
-    let report = Report {
+    let mut report = Report {
         moved: vec![(forward, home.clone())],
         ..Report::default()
     };
-    let problem = journal.check_final_groups(&checked, &report).unwrap_err();
-    assert_eq!(problem.path, home);
+    assert!(journal.flush(&mut report));
+    assert_eq!(
+        runs::load(&journal.path, &journal.library).unwrap().state,
+        State::UndoPending
+    );
+    assert!(
+        report
+            .not_put_back
+            .iter()
+            .any(|failure| failure.path == home)
+    );
 }
 
 #[test]

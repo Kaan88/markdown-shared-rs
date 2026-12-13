@@ -602,6 +602,23 @@ pub(crate) fn move_directory_staging(path: &Path) -> Option<PathBuf> {
 /// Identifies a privately created directory before publishing its final name.
 #[cfg(feature = "full")]
 pub(crate) fn create_move_directory(path: &Path) -> io::Result<String> {
+    publish_move_directory(path, |_staging| {
+        #[cfg(test)]
+        if let Some(hook) = MOVE_DIRECTORY_STAGED.with(|slot| slot.borrow_mut().take()) {
+            hook(_staging)?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(feature = "full")]
+const MOVE_DIR_PENDING: &str = ".mdshared-move-directory-sync";
+
+#[cfg(feature = "full")]
+fn publish_move_directory(
+    path: &Path,
+    staged: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<String> {
     let target = move_directory_staging(path).ok_or(io::ErrorKind::InvalidInput)?;
     let kept = |error: io::Error| {
         if target.symlink_metadata().is_ok() {
@@ -617,15 +634,23 @@ pub(crate) fn create_move_directory(path: &Path) -> io::Result<String> {
         }
     };
     std::fs::create_dir(&target).map_err(kept)?;
-    #[cfg(test)]
-    if let Some(hook) = MOVE_DIRECTORY_STAGED.with(|slot| slot.borrow_mut().take()) {
-        hook(&target).map_err(kept)?;
-    }
+    staged(&target).map_err(kept)?;
     let opened = open_directory(&target).map_err(kept)?;
     let owner = identity(&opened).map_err(kept)?;
+    let marker = target.join(MOVE_DIR_PENDING);
+    // Publish the retry marker with the directory, so a failed parent sync cannot
+    // leave a new name that the next move takes for an established directory.
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::create_new(&marker).map_err(kept)?;
+        file.write_all(owner.as_bytes()).map_err(kept)?;
+        file.sync_all().map_err(kept)?;
+    }
+    sync_move_directory(&target).map_err(kept)?;
     if let Err(error) = no_replace::rename(&target, path) {
         return Err(
             if directory_identity(&target).is_ok_and(|found| found == owner)
+                && std::fs::remove_file(&marker).is_ok()
                 && std::fs::remove_dir(&target).is_ok()
             {
                 error
@@ -634,8 +659,38 @@ pub(crate) fn create_move_directory(path: &Path) -> io::Result<String> {
             },
         );
     }
-    sync_move_directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    finish_move_directory(path)?;
     Ok(owner)
+}
+
+#[cfg(feature = "full")]
+fn finish_move_directory(path: &Path) -> io::Result<()> {
+    let marker = path.join(MOVE_DIR_PENDING);
+    match marker.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+        Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidData.into()),
+        Ok(_) => {}
+    }
+    let owner = directory_identity(path)?;
+    if read_bounded(&marker, owner.len())? != owner.as_bytes() {
+        return Err(io::Error::other(
+            "The move directory's pending sync marker has changed.",
+        ));
+    }
+    sync_move_directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    std::fs::remove_file(marker)
+}
+
+/// Retries outstanding parent syncs. Looking for a marker requires only search
+/// permission on an ancestor. An established ancestor is never opened for sync.
+#[cfg(feature = "full")]
+pub(crate) fn finish_move_parents(dir: &Path) -> io::Result<()> {
+    let ancestors: Vec<_> = dir.ancestors().collect();
+    for path in ancestors.into_iter().rev() {
+        finish_move_directory(path)?;
+    }
+    Ok(())
 }
 
 #[cfg(all(test, feature = "full"))]
@@ -700,6 +755,7 @@ fn move_directory_sync_error(path: &Path, error: io::Error) -> io::Error {
 /// Makes a move's setup directories and persists the entries this call creates.
 #[cfg(feature = "full")]
 pub(crate) fn create_move_parents(dir: &Path) -> io::Result<()> {
+    finish_move_parents(dir)?;
     let mut missing = Vec::new();
     for path in dir.ancestors() {
         match std::fs::metadata(path) {
@@ -710,24 +766,13 @@ pub(crate) fn create_move_parents(dir: &Path) -> io::Result<()> {
         }
     }
     for path in missing.into_iter().rev() {
-        match std::fs::create_dir(path) {
-            Ok(()) => sync_move_directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
+        match publish_move_directory(path, |_| Ok(())) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {
+                finish_move_directory(path)?;
+            }
             Err(error) => return Err(error),
         }
-    }
-    Ok(())
-}
-
-/// Persists the namespace from a move's published path to the filesystem root.
-/// Locking can create directories before there is a journal to name them.
-#[cfg(feature = "full")]
-pub(crate) fn sync_move_ancestry(path: &Path) -> io::Result<()> {
-    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    #[cfg(unix)]
-    let parent = std::fs::canonicalize(parent)?;
-    for directory in parent.ancestors() {
-        sync_move_directory(directory)?;
     }
     Ok(())
 }
@@ -753,7 +798,21 @@ pub(crate) fn sync_move_copy(file: &std::fs::File, path: &Path) -> io::Result<()
             format!("Could not flush {}: {error}", path.display()),
         )
     })?;
-    sync_move_ancestry(path)
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    finish_move_parents(parent)?;
+    sync_move_directory(parent)
+}
+
+/// Detects a Windows handle that denies deletion or renaming before Undo starts.
+#[cfg(all(feature = "full", windows))]
+pub(crate) fn check_move_delete_sharing(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT};
+    std::fs::File::options()
+        .access_mode(DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map(drop)
 }
 
 #[cfg(feature = "full")]
