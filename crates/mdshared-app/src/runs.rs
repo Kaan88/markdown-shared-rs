@@ -214,8 +214,58 @@ fn number_of(name: &str, stem: &str) -> Option<u32> {
 /// empty lock file stays in place so no two writers can lock different files for one run.
 pub(crate) struct RunLock {
     _file: std::fs::File,
+    _history: RunHistoryLock,
     /// The lock file, for [`prune`] to remove with the record it belongs to.
     file_path: PathBuf,
+}
+
+/// Shared by ordinary run writers. A move with many histories takes it
+/// exclusively so it can reserve the histories without opening every run lock.
+#[derive(Clone)]
+pub(crate) struct RunHistoryLock {
+    _guard: std::sync::Arc<crate::files::LockedTargetFile>,
+    exclusive: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HISTORY_ADMISSION_SCOPE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+impl RunHistoryLock {
+    fn acquire(exclusive: bool) -> io::Result<Self> {
+        #[cfg(test)]
+        let scope = HISTORY_ADMISSION_SCOPE.with(|value| value.borrow().clone());
+        #[cfg(not(test))]
+        let scope: Option<String> = None;
+        let guard = crate::files::lock_target_file_mode(
+            "history",
+            scope.as_deref().unwrap_or("account"),
+            !exclusive,
+        )?;
+        Ok(Self {
+            _guard: std::sync::Arc::new(guard),
+            exclusive,
+        })
+    }
+
+    pub(crate) fn for_move(histories: usize) -> io::Result<Self> {
+        Self::acquire(histories.saturating_mul(2) > crate::files::MOVE_LOCK_BUDGET - 2)
+    }
+
+    pub(crate) fn is_exclusive(&self) -> bool {
+        self.exclusive
+    }
+
+    pub(crate) fn handles_for_move(&self, histories: usize) -> usize {
+        // Admission, the move's own record lock, and both names of each individually held history.
+        if self.exclusive {
+            2
+        } else {
+            histories.saturating_mul(2).saturating_add(2)
+        }
+    }
 }
 
 impl Drop for RunLock {
@@ -248,6 +298,10 @@ fn lock_error(error: std::fs::TryLockError) -> io::Error {
 
 impl RunLock {
     fn acquire(path: &Path) -> io::Result<Self> {
+        Self::acquire_admitted(path, &RunHistoryLock::acquire(false)?)
+    }
+
+    fn acquire_admitted(path: &Path, history: &RunHistoryLock) -> io::Result<Self> {
         #[cfg(test)]
         if let Some(before_lock) = BEFORE_RUN_LOCK.with(|hook| hook.borrow_mut().take()) {
             before_lock();
@@ -295,6 +349,7 @@ impl RunLock {
         }
         Ok(Self {
             _file: file,
+            _history: history.clone(),
             file_path: lock,
         })
     }
@@ -307,13 +362,24 @@ impl RunLock {
 
     pub(crate) fn for_write(path: &Path) -> io::Result<Self> {
         let lock = Self::acquire(path)?;
+        Self::check_for_write(path)?;
+        Ok(lock)
+    }
+
+    pub(crate) fn for_write_admitted(path: &Path, history: &RunHistoryLock) -> io::Result<Self> {
+        let lock = Self::acquire_admitted(path, history)?;
+        Self::check_for_write(path)?;
+        Ok(lock)
+    }
+
+    pub(crate) fn check_for_write(path: &Path) -> io::Result<()> {
         if let Some(recovery) = undo_recovery(path) {
             return Err(io::Error::other(format!(
                 "{UNCERTAIN_UNDO} {}",
                 recovery.marker.display()
             )));
         }
-        Ok(lock)
+        Ok(())
     }
 }
 
@@ -1449,13 +1515,14 @@ impl Record {
     }
 
     pub(crate) fn create_locked(&self, library: &Path) -> io::Result<(PathBuf, RunLock)> {
-        self.create_locked_reporting(library, &mut None)
+        self.create_locked_reporting(library, &mut None, &RunHistoryLock::acquire(false)?)
     }
 
     pub(crate) fn create_locked_reporting(
         &self,
         library: &Path,
         published: &mut Option<PathBuf>,
+        history: &RunHistoryLock,
     ) -> io::Result<(PathBuf, RunLock)> {
         let base = record_library(library);
         let library = base.as_ref();
@@ -1472,7 +1539,7 @@ impl Record {
         };
         for n in highest_number(&dir, &stem)?.saturating_add(1)..=RECORD_NUMBERS {
             let path = dir.join(record_name(&stem, n));
-            let lock = match RunLock::acquire(&path) {
+            let lock = match RunLock::acquire_admitted(&path, history) {
                 Ok(lock) => lock,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
                 Err(e) => return Err(e),

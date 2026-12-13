@@ -923,7 +923,7 @@ pub struct TargetLock {
 }
 
 #[cfg(feature = "full")]
-struct LockedTargetFile(std::fs::File);
+pub(crate) struct LockedTargetFile(std::fs::File);
 
 #[cfg(feature = "full")]
 impl Drop for LockedTargetFile {
@@ -942,7 +942,11 @@ fn lock_target_file(namespace: &str, key: &str) -> io::Result<LockedTargetFile> 
 }
 
 #[cfg(feature = "full")]
-fn lock_target_file_mode(namespace: &str, key: &str, shared: bool) -> io::Result<LockedTargetFile> {
+pub(crate) fn lock_target_file_mode(
+    namespace: &str,
+    key: &str,
+    shared: bool,
+) -> io::Result<LockedTargetFile> {
     let dir = crate::runs::target_lock_folder().ok_or(io::ErrorKind::NotFound)?;
     std::fs::create_dir_all(&dir)?;
     let name = dir.join(format!("{namespace}-{key}.lock"));
@@ -996,17 +1000,53 @@ pub(crate) struct MoveTargets {
     _guards: Vec<LockedTargetFile>,
 }
 
+/// Keep space for application and filesystem handles under a 256-descriptor limit.
+#[cfg(feature = "full")]
+pub(crate) const MOVE_LOCK_BUDGET: usize = 192;
+
+#[cfg(all(test, unix, feature = "full"))]
+pub(crate) fn test_at_low_descriptor_limit(name: &str) -> bool {
+    if std::env::var_os("MDSHARED_MOVE_LOW_FD_CHILD").is_some() {
+        return false;
+    }
+    // Set the soft limit in a child so concurrently running tests retain their limit.
+    let mut child = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "ulimit -Sn 256 && exec \"$@\"",
+            "move-descriptor-limit",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env("MDSHARED_MOVE_LOW_FD_CHILD", "1")
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("the limited-descriptor move test did not finish");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 #[cfg(feature = "full")]
 impl MoveTargets {
     pub(crate) fn acquire<'a>(
         paths: impl IntoIterator<Item = &'a Path>,
         reviewed: &std::collections::BTreeMap<PathBuf, PathBuf>,
+        history_handles: usize,
     ) -> io::Result<Self> {
         use std::collections::BTreeSet;
         let paths: Vec<_> = paths.into_iter().collect();
-        // Leave 63 descriptors for the app under a 256-descriptor soft limit.
-        const INDIVIDUAL_LOCK_LIMIT: usize = 192;
-        let individual_possible = paths.len() <= INDIVIDUAL_LOCK_LIMIT;
+        let target_budget = MOVE_LOCK_BUDGET.saturating_sub(history_handles);
+        let individual_possible = paths.len() <= target_budget;
         let mut admission = lock_move_admission(individual_possible)?;
         let mut names = BTreeSet::new();
         let mut identities = BTreeSet::new();
@@ -1055,8 +1095,7 @@ impl MoveTargets {
                 resolutions.insert(path.to_path_buf(), (target, parent.clone()));
             }
         }
-        let individual =
-            individual_possible && names.len() + identities.len() <= INDIVIDUAL_LOCK_LIMIT;
+        let individual = individual_possible && names.len() + identities.len() <= target_budget;
         if individual_possible && !individual {
             // Drop the shared admission before trying exclusive admission. The
             // resolutions below are rechecked after acquiring the new guard.
@@ -1554,7 +1593,7 @@ mod tests {
         let path = parent.join("note.md");
         let resolution = std::fs::canonicalize(&parent).unwrap();
         let reviewed = [(path.clone(), resolution.with_file_name("trip"))].into();
-        let refusal = MoveTargets::acquire([path.as_path()], &reviewed)
+        let refusal = MoveTargets::acquire([path.as_path()], &reviewed, 0)
             .err()
             .unwrap();
         assert!(
@@ -1585,7 +1624,7 @@ mod tests {
         let dir = scratch("move-write-through");
         let edit = dir.join("note.md");
         std::fs::write(&edit, "before").unwrap();
-        let targets = MoveTargets::acquire([edit.as_path()], &Default::default()).unwrap();
+        let targets = MoveTargets::acquire([edit.as_path()], &Default::default(), 0).unwrap();
         let expected = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
         no_replace::LAST_MOVE_FLAGS.set(0);
         targets
@@ -1751,28 +1790,10 @@ mod tests {
     #[test]
     fn a_ninety_note_move_reserves_one_handle_with_a_small_descriptor_budget() {
         #[cfg(unix)]
-        if std::env::var_os("MDSHARED_MOVE_LOW_FD_CHILD").is_none() {
-            // Set the soft limit in a child so concurrently running tests retain their limit.
-            let mut child = std::process::Command::new("sh")
-                .args(["-c", "ulimit -Sn 256 && exec \"$@\"", "move-descriptor-limit"])
-                .arg(std::env::current_exe().unwrap())
-                .args(["--exact", "files::tests::a_ninety_note_move_reserves_one_handle_with_a_small_descriptor_budget"])
-                .env("MDSHARED_MOVE_LOW_FD_CHILD", "1")
-                .spawn()
-                .unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            loop {
-                if let Some(status) = child.try_wait().unwrap() {
-                    assert!(status.success(), "{status}");
-                    return;
-                }
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    child.wait().unwrap();
-                    panic!("the limited-descriptor move test did not finish");
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
+        if test_at_low_descriptor_limit(
+            "files::tests::a_ninety_note_move_reserves_one_handle_with_a_small_descriptor_budget",
+        ) {
+            return;
         }
         let dir = scratch("mid-sized-move-targets");
         let endpoints: Vec<_> = (0..90)
@@ -1784,9 +1805,12 @@ mod tests {
             .collect();
         MOVE_ADMISSION_SCOPE
             .with(|slot| *slot.borrow_mut() = Some("mid-sized-move-targets".into()));
-        let held =
-            MoveTargets::acquire(endpoints.iter().map(PathBuf::as_path), &Default::default())
-                .unwrap();
+        let held = MoveTargets::acquire(
+            endpoints.iter().map(PathBuf::as_path),
+            &Default::default(),
+            0,
+        )
+        .unwrap();
         assert_eq!(held._guards.len(), 1);
         drop(held);
         MOVE_ADMISSION_SCOPE.with(|slot| *slot.borrow_mut() = None);
@@ -1805,8 +1829,8 @@ mod tests {
             })
             .collect();
         MOVE_ADMISSION_SCOPE.with(|slot| *slot.borrow_mut() = Some("bulk-move-targets".into()));
-        let held =
-            MoveTargets::acquire(paths.iter().map(PathBuf::as_path), &Default::default()).unwrap();
+        let held = MoveTargets::acquire(paths.iter().map(PathBuf::as_path), &Default::default(), 0)
+            .unwrap();
         assert_eq!(held._guards.len(), 1);
         assert_eq!(
             TargetLock::try_acquire(&paths[0]).err().unwrap().kind(),

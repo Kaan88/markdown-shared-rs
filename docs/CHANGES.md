@@ -125,6 +125,11 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `<merge>` **mdshared-app** verifies transferred copies against their destination receipts
+  and batches plain Undo transfers in groups with link edits. Signed v1 preview and Undo keep
+  link-dependent notes and return the independent ones. **[behaviour change: moving many run
+  histories can temporarily report busy to other run writers]** [Library and run writes](features/release-library-run-writes.md).
+
 - `<merge>` **mdshared-app** checkpoints ordinary same-volume Undo transfers in batches and
   keeps signed v1 notes in place if returning them would break a link to or from a kept note.
   Moves reserve the account lock before individual handles can exhaust a 256-descriptor limit.

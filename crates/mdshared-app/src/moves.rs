@@ -2490,11 +2490,25 @@ fn run(
     report: &mut Report,
     locks: &mut MoveLocks<'_>,
 ) {
-    let batch = journal.skip_oversized
-        && rows.len() >= 16
-        && rows
-            .iter()
-            .all(|row| !row.group && !row.history && !row.links && row.with.is_none());
+    let undo = journal.undo;
+    let edited: BTreeSet<_> = journal
+        .record
+        .originals
+        .iter()
+        .filter(|entry| undo && entry.text == "forward-edit")
+        .map(|entry| entry.path.clone())
+        .collect();
+    let plain = |row: &ExecRow| {
+        !row.group
+            && !row.history
+            && row.with.is_none()
+            && (!row.links
+                || (undo
+                    && !edited.contains(&row.from)
+                    && !edited.iter().any(|path| same_path(path, &row.from))))
+    };
+    let batch = journal.skip_oversized && rows.iter().filter(|row| plain(row)).count() >= 16;
+    let in_batch = |row: &ExecRow| batch && plain(row);
     if journal.undo {
         journal.record.state = State::UndoPending;
     }
@@ -2638,7 +2652,15 @@ fn run(
     // survives a crash keeps that identity at the destination. Unattempted rows still
     // have the same identity and bytes at home. Copies continue to journal their own stage.
     let batch_sources: Vec<_> = if batch {
-        rows.iter().map(|row| row.reviewed_source.clone()).collect()
+        rows.iter()
+            .map(|row| {
+                if in_batch(row) {
+                    row.reviewed_source.clone()
+                } else {
+                    None
+                }
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -2772,7 +2794,8 @@ fn run(
             }
             continue;
         }
-        let source = if batch {
+        let batched = in_batch(row);
+        let source = if batched {
             batch_sources[i].clone()
         } else {
             review_transfer_source(row)
@@ -2787,14 +2810,14 @@ fn run(
             continue;
         };
         let step = if journal.undo { "reverse" } else { "forward" };
-        if !batch {
+        if !batched {
             journal.remember(&row.to, step, &row.sha256, &row.sha256);
             journal.remember(&row.to, source_step, &source.owner, &source.digest);
             if !journal.flush(report) {
                 return;
             }
         }
-        match move_one(row, &source, files, journal, report, batch) {
+        match move_one(row, &source, files, journal, report, batched) {
             Ok(v) => {
                 via[i] = Some(v);
                 let step = match (journal.undo, v) {
@@ -2804,12 +2827,12 @@ fn run(
                     (false, Via::Renamed) => "forward-renamed",
                 };
                 let line = format!("moved {}", shown(&row.to));
-                if batch && v == Via::Renamed {
+                if batched && v == Via::Renamed {
                     batch_log.push(line);
                 } else {
                     journal.note(&line);
                 }
-                if !batch || v != Via::Renamed {
+                if !batched || v != Via::Renamed {
                     journal.remember(&row.to, step, &row.sha256, &row.sha256);
                     if !journal.flush(report) {
                         return;
@@ -2843,7 +2866,9 @@ fn run(
             .iter()
             .zip(&via)
             // Resumed rows were synced separately, which also handles removed directories.
-            .filter(|(row, via)| row.resumed.is_none() && **via == Some(Via::Renamed))
+            .filter(|(row, via)| {
+                in_batch(row) && row.resumed.is_none() && **via == Some(Via::Renamed)
+            })
             .flat_map(|(row, _)| [&row.to, &row.from])
             .filter_map(|path| Some((path.parent()?, path)))
             .collect();
@@ -2862,7 +2887,7 @@ fn run(
         let renamed: BTreeSet<_> = rows
             .iter()
             .zip(&via)
-            .filter(|(_, via)| **via == Some(Via::Renamed))
+            .filter(|(row, via)| in_batch(row) && **via == Some(Via::Renamed))
             .map(|(row, _)| &row.to)
             .collect();
         for entry in &mut journal.record.originals {
@@ -3051,6 +3076,9 @@ fn run(
                 .undo
                 .then(|| move_progress(&journal.record, &row.from, "forward-edit"))
                 .flatten();
+            if journal.undo && checkpoint.is_none() {
+                continue;
+            }
             let Some(text) = links::recovery_note_text(&row.to, checkpoint) else {
                 if checkpoint.is_some() {
                     failure = Some(Failure {
@@ -3436,6 +3464,9 @@ fn run(
     }
 
     // The old copy of what crossed a volume, now that the lines name the new one.
+    // Membership treats a retired source as gone. Verification still needs to know
+    // whether the surviving file has its original identity or a new copy receipt.
+    let mut membership = via.clone();
     for (i, row) in rows.iter().enumerate() {
         let digest_only = via[i] == Some(Via::DigestCopy);
         if via[i] != Some(Via::Copied) && !digest_only {
@@ -3446,7 +3477,7 @@ fn run(
             .as_ref()
             .is_some_and(|resume| resume.source.is_none())
         {
-            via[i] = Some(Via::Renamed);
+            membership[i] = Some(Via::Renamed);
             continue;
         }
         if digest_only && journal.undo {
@@ -3525,7 +3556,7 @@ fn run(
                 return;
             }
         } else {
-            via[i] = Some(Via::Renamed);
+            membership[i] = Some(Via::Renamed);
             group_revisions.retain(|(path, _)| !same_path(path, &row.from));
             if !journal.flush(report) {
                 return;
@@ -3587,7 +3618,7 @@ fn run(
     if !journal.undo {
         journal.moved().emptied.clone_from(&report.emptied);
     }
-    if let Err(failure) = move_membership(setup, rows, &via) {
+    if let Err(failure) = move_membership(setup, rows, &membership) {
         journal.conflict(&failure.path);
         report.not_put_back.push(failure);
     }
@@ -3595,7 +3626,7 @@ fn run(
         let row = &rows[i];
         let verified = match &row.resumed {
             Some(resume) if resume.original_copy => resume.back.is_at(&row.to),
-            None if batch && via[i] == Some(Via::Renamed) => batch_sources[i]
+            None if in_batch(row) && via[i] == Some(Via::Renamed) => batch_sources[i]
                 .as_ref()
                 .is_some_and(|proof| proof.is_at(&row.to)),
             _ => journal.live_transfer_proof(row).is_some(),
@@ -4355,26 +4386,14 @@ fn lock_move_libraries(
         .collect()
 }
 
-/// A .done log and its record travel together. Hold both assignments of the
-/// history's run lock so neither library can write the record while it is in flight.
+/// A .done log and its record travel together. Reserve both names of each
+/// history. Exclusive account admission already excludes all run writers.
 fn lock_histories<'a>(
     files: impl Iterator<Item = (&'a Path, &'a Path)>,
     proved_log_at_home: impl Fn(&Path) -> bool,
+    history: &runs::RunHistoryLock,
 ) -> Result<Vec<runs::RunLock>, String> {
     let files: Vec<_> = files.collect();
-    let mut names: Vec<_> = files
-        .iter()
-        .flat_map(|(from, to)| [from.with_extension("json"), to.with_extension("json")])
-        .collect();
-    names.sort();
-    names.dedup_by(|a, b| same_path(a, b));
-    let locks = names
-        .iter()
-        .map(|path| {
-            runs::RunLock::for_write(path)
-                .map_err(|error| format!("Could not lock {}: {error}", shown(path)))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     for (from, to) in files
         .iter()
         .filter(|(from, _)| has_extension(from, &["done"]))
@@ -4384,6 +4403,21 @@ fn lock_histories<'a>(
                 && same_path(dest, &to.with_extension("json"))
         }) {
             return Err(format!("{} must move with its run record.", shown(from)));
+        }
+    }
+    let mut names: Vec<_> = files
+        .iter()
+        .flat_map(|(from, to)| [from.with_extension("json"), to.with_extension("json")])
+        .collect();
+    names.sort();
+    names.dedup_by(|a, b| same_path(a, b));
+    let mut locks = Vec::new();
+    for path in &names {
+        let refused = |error| format!("Could not lock {}: {error}", shown(path));
+        if history.is_exclusive() {
+            runs::RunLock::check_for_write(path).map_err(refused)?;
+        } else {
+            locks.push(runs::RunLock::for_write_admitted(path, history).map_err(refused)?);
         }
     }
     for record in &names {
@@ -5081,12 +5115,14 @@ fn reserve_targets<'a>(
     rows: &'a [ExecRow],
     other_files: impl IntoIterator<Item = &'a Path>,
     parents: &MoveParents,
+    history_handles: usize,
 ) -> Result<crate::files::MoveTargets, String> {
     crate::files::MoveTargets::acquire(
         rows.iter()
             .flat_map(|row| [row.from.as_path(), row.to.as_path()])
             .chain(other_files),
         parents,
+        history_handles,
     )
     .map_err(|error| format!("Could not reserve the move's file targets. {error}"))
 }
@@ -5418,8 +5454,23 @@ fn write_at_groups(
             return report;
         }
     };
-    let targets = match reserve_targets(&rows, library_files.iter().map(PathBuf::as_path), &parents)
-    {
+    let history_count = rows
+        .iter()
+        .filter(|row| row.history && !row.is_history_log())
+        .count();
+    let history = match runs::RunHistoryLock::for_move(history_count) {
+        Ok(history) => history,
+        Err(error) => {
+            report.start_error = Some(error.to_string());
+            return report;
+        }
+    };
+    let targets = match reserve_targets(
+        &rows,
+        library_files.iter().map(PathBuf::as_path),
+        &parents,
+        history.handles_for_move(history_count),
+    ) {
         Ok(targets) => targets,
         Err(error) => {
             report.start_error = Some(error);
@@ -5464,6 +5515,7 @@ fn write_at_groups(
             .filter(|row| row.kind == FileKind::Record)
             .map(|row| (row.from.as_path(), row.to.as_path())),
         |_| false,
+        &history,
     ) {
         Ok(locks) => locks,
         Err(error) => {
@@ -5479,7 +5531,7 @@ fn write_at_groups(
         return report;
     }
     let (record_path, lock) =
-        match record.create_locked_reporting(&req.library, &mut report.record_path) {
+        match record.create_locked_reporting(&req.library, &mut report.record_path, &history) {
             Ok(created) => created,
             Err(e) => {
                 if let Some(path) = &report.record_path {
@@ -6533,33 +6585,7 @@ fn plan_owned_undo(
         plan.rows.push(i);
     }
     if legacy_selection {
-        let returning: BTreeSet<_> = plan.rows.iter().copied().collect();
-        plan.rows.retain(|&i| {
-            if m.files[i]
-                .with
-                .is_some_and(|owner| !returning.contains(&owner))
-            {
-                plan.kept.push((
-                    m.files[i].to.clone(),
-                    "the note it went with stays where it is".into(),
-                ));
-                false
-            } else {
-                true
-            }
-        });
-        // A signed v1 move can leave edited notes behind. Check links in both
-        // directions against their actual locations just as for kept imports.
-        let selected: BTreeSet<_> = plan.rows.iter().copied().collect();
-        for (i, file) in m.files.iter().enumerate() {
-            if file.done
-                && !selected.contains(&i)
-                && !reachable.stay.contains(&i)
-                && !missing(&file.to)
-            {
-                reachable.stay.push(i);
-            }
-        }
+        retain_independent_legacy_rows(record, m, &mut reachable.stay, &mut plan, proofs);
     }
     for folder in &record.folders {
         if !missing(folder) && recorded_proof(record, folder, "forward-folder-made").is_none() {
@@ -6601,7 +6627,10 @@ fn plan_owned_undo(
         plan.rows.clear();
         plan.refusal =
             Some("Undo requires every selected file. Resolve the listed paths and retry.".into());
-    } else if let Some(failure) = check_outside_note_links(m, &reachable.stay, &plan.rows) {
+    } else if !legacy_selection
+        && let Some((_, failure)) =
+            kept_referrer_conflict(m, &reachable.stay, &plan.rows, false, &mut BTreeMap::new())
+    {
         plan.rows.clear();
         plan.refusal = Some(failure.why.clone());
         plan.kept.push((failure.path, failure.why));
@@ -6682,10 +6711,14 @@ fn undo_kept(
     (file.from.clone(), why)
 }
 
-fn imported_referrer_paths(moved: &Moved, stay: &[usize]) -> BTreeSet<PathBuf> {
+fn staying_referrer_paths(
+    moved: &Moved,
+    stay: &[usize],
+    legacy_selection: bool,
+) -> BTreeSet<PathBuf> {
     stay.iter()
         .map(|&i| &moved.files[i])
-        .filter(|file| file.kind == FileKind::Note && file.links)
+        .filter(|file| file.kind == FileKind::Note && (legacy_selection || file.links))
         .flat_map(|file| std::iter::once(&file.from).chain(file.done.then_some(&file.to)))
         // A directory reusing a note's old name cannot contain Markdown links at that name.
         .filter(|path| !path.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
@@ -6693,41 +6726,115 @@ fn imported_referrer_paths(moved: &Moved, stay: &[usize]) -> BTreeSet<PathBuf> {
         .collect()
 }
 
-/// Imported notes are outside Undo's scope. When one opted into link carry, neither
-/// of its surviving copies may lose a working link to a file returned by this Undo.
-fn check_outside_note_links(moved: &Moved, stay: &[usize], rows: &[usize]) -> Option<Failure> {
+/// Neither surviving copy of a kept note may lose its link to a file being returned.
+/// Signed v1 notes may have been edited to add links since their carry flag was recorded.
+fn kept_referrer_conflict(
+    moved: &Moved,
+    stay: &[usize],
+    rows: &[usize],
+    legacy_selection: bool,
+    read: &mut BTreeMap<PathBuf, Option<Vec<PathBuf>>>,
+) -> Option<(usize, Failure)> {
     if rows.is_empty() {
         return None;
     }
-    let leaving: BTreeSet<_> = rows
+    let leaving: BTreeMap<_, _> = rows
         .iter()
-        .map(|&i| &moved.files[i].to)
-        .filter(|path| !missing(path))
-        .map(|path| canon(path))
+        .map(|&i| (&moved.files[i].to, i))
+        .filter(|(path, _)| !missing(path))
+        .map(|(path, i)| (canon(path), i))
         .collect();
     if leaving.is_empty() {
         return None;
     }
-    for path in imported_referrer_paths(moved, stay)
+    for path in staying_referrer_paths(moved, stay, legacy_selection)
         .into_iter()
         .filter(|path| !missing(path))
     {
-        let links_clear = path
-            .parent()
-            .zip(links::note_text_up_to(&path, links::RECOVERY_TEXT_MAX))
-            .is_some_and(|(base, text)| {
+        let links = read.entry(path.clone()).or_insert_with(|| {
+            let base = path.parent()?;
+            let text = links::note_text_up_to(&path, links::RECOVERY_TEXT_MAX)?;
+            Some(
                 links::undo_links(&text, base)
-                    .iter()
-                    .all(|link| !leaving.contains(&canon(&link.target)))
-            });
-        if !links_clear {
-            return Some(Failure {
-                path,
-                why: "A note staying in place may still link to a file Undo would return.".into(),
-            });
+                    .into_iter()
+                    .map(|link| canon(&link.target))
+                    .collect(),
+            )
+        });
+        let blocked = match links {
+            Some(links) => links.iter().find_map(|target| leaving.get(target).copied()),
+            None => leaving.values().next().copied(),
+        };
+        if let Some(i) = blocked {
+            return Some((
+                i,
+                Failure {
+                    path,
+                    why: "A note staying in place may still link to a file Undo would return."
+                        .into(),
+                },
+            ));
         }
     }
     None
+}
+
+fn retain_independent_legacy_rows(
+    record: &Record,
+    moved: &Moved,
+    stay: &mut Vec<usize>,
+    plan: &mut UndoPlan,
+    proofs: &mut UndoProofs,
+) {
+    let mut referrers = BTreeMap::new();
+    loop {
+        let returning: BTreeSet<_> = plan.rows.iter().copied().collect();
+        for (i, file) in moved.files.iter().enumerate() {
+            if file.done && !returning.contains(&i) && !stay.contains(&i) && !missing(&file.to) {
+                stay.push(i);
+            }
+        }
+        if plan.rows.is_empty() {
+            break;
+        }
+        let carried = plan.rows.iter().copied().find(|&i| {
+            moved.files[i]
+                .with
+                .is_some_and(|owner| !returning.contains(&owner))
+        });
+        let blocked = if let Some(i) = carried {
+            Some((i, "the note it went with stays where it is".into()))
+        } else if let Some((i, failure)) =
+            kept_referrer_conflict(moved, stay, &plan.rows, true, &mut referrers)
+        {
+            Some((
+                i,
+                format!("{} may still link to this file.", shown(&failure.path)),
+            ))
+        } else {
+            let rows = undo_rows(record, moved, &plan.rows, proofs);
+            review_undo_links(record, &rows, moved, stay)
+                .err()
+                .and_then(|failure| {
+                    plan.rows
+                        .iter()
+                        .copied()
+                        .find(|&i| {
+                            let file = &moved.files[i];
+                            failure.path == file.to || failure.path == file.from
+                        })
+                        .map(|i| (i, failure.why))
+                })
+        };
+        let Some((i, why)) = blocked else {
+            break;
+        };
+        plan.rows.retain(|&row| row != i);
+        if plan.rows.is_empty() {
+            plan.refusal = Some(why.clone());
+        }
+        plan.kept.push((moved.files[i].to.clone(), why));
+    }
 }
 fn missing_group_edit(record: &Record, moved: &Moved, proofs: &mut UndoProofs) -> Option<PathBuf> {
     for change in moved
@@ -7484,6 +7591,41 @@ enum UndoApproval<'a> {
     Legacy(&'a LegacyMoveApproval),
 }
 
+fn undo_rows(
+    record: &Record,
+    moved: &Moved,
+    selected: &[usize],
+    proofs: &mut UndoProofs,
+) -> Vec<ExecRow> {
+    selected
+        .iter()
+        .filter_map(|&i| {
+            let file = &moved.files[i];
+            let resumed = resumed_undo(record, file, proofs);
+            let source = match &resumed {
+                Some(resume) => resume.source.clone(),
+                None => Some(undo_move_proof(record, file, proofs)?),
+            };
+            Some(ExecRow {
+                from: file.to.clone(),
+                to: file.from.clone(),
+                sha256: source
+                    .as_ref()
+                    .map_or_else(String::new, |proof| proof.digest.clone()),
+                links: file.links,
+                with: file
+                    .with
+                    .and_then(|k| selected.iter().position(|&j| j == k)),
+                resumed,
+                reviewed_source: source,
+                history: file.kind == FileKind::Record,
+                paired_history: false,
+                group: file.kind == FileKind::Library,
+            })
+        })
+        .collect()
+}
+
 fn undo_reviewed(
     path: &Path,
     record: &Record,
@@ -7505,7 +7647,23 @@ fn undo_reviewed(
         report.start_error = Some(why);
         return report;
     }
-    let lock = match runs::RunLock::for_write(path).and_then(|lock| {
+    let history_count = record.moved.as_ref().map_or(0, |moved| {
+        moved
+            .files
+            .iter()
+            .filter(|file| {
+                file.done && file.kind == FileKind::Record && has_extension(&file.to, &["json"])
+            })
+            .count()
+    });
+    let history = match runs::RunHistoryLock::for_move(history_count) {
+        Ok(history) => history,
+        Err(error) => {
+            report.start_error = Some(error.to_string());
+            return report;
+        }
+    };
+    let lock = match runs::RunLock::for_write_admitted(path, &history).and_then(|lock| {
         if let Some(expected) = reviewed {
             expected.check(path, &lock)?;
         } else {
@@ -7713,34 +7871,7 @@ fn undo_reviewed(
         report.start_error = Some(error.to_string());
         return report;
     }
-    let mut rows: Vec<ExecRow> = plan
-        .rows
-        .iter()
-        .filter_map(|&i| {
-            let file = &m.files[i];
-            let resumed = resumed_undo(record, file, &mut proofs);
-            let source = match &resumed {
-                Some(resume) => resume.source.clone(),
-                None => Some(undo_move_proof(record, file, &mut proofs)?),
-            };
-            Some(ExecRow {
-                from: file.to.clone(),
-                to: file.from.clone(),
-                sha256: source
-                    .as_ref()
-                    .map_or_else(String::new, |proof| proof.digest.clone()),
-                links: file.links,
-                with: file
-                    .with
-                    .and_then(|k| plan.rows.iter().position(|&j| j == k)),
-                resumed,
-                reviewed_source: source,
-                history: file.kind == FileKind::Record,
-                paired_history: false,
-                group: file.kind == FileKind::Library,
-            })
-        })
-        .collect();
+    let mut rows = undo_rows(record, &m, &plan.rows, &mut proofs);
     if let Err(error) = check_legacy_edit_copies(&mut rows, files, reviewed.is_some()) {
         report.start_error = Some(error);
         return report;
@@ -7760,6 +7891,7 @@ fn undo_reviewed(
                         .is_some_and(|proof| proof.is_at(log))
             })
         },
+        &history,
     ) {
         Ok(locks) => locks,
         Err(error) => {
@@ -7797,7 +7929,7 @@ fn undo_reviewed(
     let referrers = if rows.is_empty() {
         BTreeSet::new()
     } else {
-        imported_referrer_paths(&m, &stay)
+        staying_referrer_paths(&m, &stay, legacy_selection)
     };
     let link_targets = match review_undo_links(record, &rows, &m, &stay) {
         Ok(paths) => paths,
@@ -7814,6 +7946,7 @@ fn undo_reviewed(
             .chain(&link_targets)
             .map(PathBuf::as_path),
         &parents,
+        history.handles_for_move(history_count),
     ) {
         Ok(targets) => targets,
         Err(error) => {
@@ -7899,7 +8032,9 @@ fn undo_reviewed(
     }
     if !stay.is_empty() && !rows.is_empty() {
         let checked = review_undo_links(record, &rows, &m, &stay).and_then(|paths| {
-            if paths == link_targets && imported_referrer_paths(&m, &stay) == referrers {
+            if paths == link_targets
+                && staying_referrer_paths(&m, &stay, legacy_selection) == referrers
+            {
                 Ok(())
             } else {
                 Err(Failure {

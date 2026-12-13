@@ -77,6 +77,7 @@ fn a_parts_source_cut_can_retry_after_another_library_releases_move_admission() 
     let moving = crate::files::MoveTargets::acquire(
         endpoints.iter().map(PathBuf::as_path),
         &Default::default(),
+        0,
     )
     .unwrap();
     let error = record

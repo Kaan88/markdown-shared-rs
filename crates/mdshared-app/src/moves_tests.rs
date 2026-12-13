@@ -54,6 +54,57 @@ fn timed_original_move_and_undo_of_two_hundred_notes() {
     println!("UNDO200 samples_ms={returned:?} median_ms={}", returned[2]);
 }
 
+#[test]
+#[ignore = "manual timing of Undo with one link-carry note among 200"]
+fn timed_original_mixed_undo_of_two_hundred_notes() {
+    let mut returned = Vec::new();
+    for _ in 0..5 {
+        let w = world("mixed-undo-bench");
+        put(&w.library.join("shared.png"), "a shared picture");
+        let mut group = format!("# Work\n\nhome: {}\n\n", slashes(&w.work));
+        for i in 0..200 {
+            let name = format!("note-{i:03}.md");
+            let text = if i == 0 {
+                "![](../shared.png)\n"
+            } else {
+                "# Note\n"
+            };
+            put(&w.library.join("Work").join(&name), text);
+            group.push_str(&format!("- [Note {i}](Work/{name})\n"));
+        }
+        put(&w.file, &group);
+        let request = carried_plan(&w).request();
+        assert_eq!(request.rows.len(), 200);
+        let mut disk = flaky();
+        let mut gate = gate();
+        let moved = write_at(
+            &request,
+            &mut gate,
+            &mut disk,
+            1_800_000_000,
+            "2027-01-15T08:00:00Z",
+        );
+        assert!(moved.closed && moved.moved.len() == 200, "{moved:?}");
+        assert_eq!(moved.rewritten.len(), 1);
+        let path = moved.record_path.unwrap();
+        let record = runs::load(&path, &w.library).unwrap();
+        assert_eq!(prepare(&record, &w.library).rows.len(), 200);
+        let start = std::time::Instant::now();
+        let undone = undo(&path, &record, &w.library, &mut gate, &mut disk);
+        returned.push(start.elapsed().as_millis());
+        assert!(undone.closed && undone.moved.len() == 200, "{undone:?}");
+        assert_eq!(
+            text(&w.library.join("Work/note-000.md")),
+            "![](../shared.png)\n"
+        );
+    }
+    returned.sort_unstable();
+    println!(
+        "MIXED_UNDO200 samples_ms={returned:?} median_ms={}",
+        returned[2]
+    );
+}
+
 fn scratch(tag: &str) -> PathBuf {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("mdshared-moves-{tag}-{}-{n}", std::process::id()));
@@ -559,6 +610,120 @@ fn interrupted_reverse_batch_resumes_returned_and_unattempted_notes() {
     assert_eq!(disk.renames, 16);
     assert!(files.iter().all(|f| f.from.is_file() && !f.to.exists()));
     assert_eq!(text(&w.file), group);
+}
+
+fn note_batch(tag: &str, linked: bool) -> (World, Request) {
+    let w = world(tag);
+    let mut group = format!("# Work\n\nhome: {}\n\n", slashes(&w.work));
+    if linked {
+        put(&w.library.join("shared.png"), "a shared picture");
+    }
+    for i in 0..20 {
+        let name = format!("note-{i:02}.md");
+        let body = if linked && i == 0 {
+            "![](../shared.png)\n"
+        } else {
+            "# Note\n"
+        };
+        put(&w.library.join("Work").join(&name), body);
+        group.push_str(&format!("- [Note {i}](Work/{name})\n"));
+    }
+    put(&w.file, &group);
+    let request = if linked {
+        carried_plan(&w)
+    } else {
+        group_plan(&w)
+    }
+    .request();
+    (w, request)
+}
+
+#[test]
+fn a_cross_volume_note_batch_finishes_using_the_copy_receipts() {
+    let (w, request) = note_batch("cross-volume-batch", false);
+    let mut disk = flaky();
+    disk.cross = true;
+    let moved = do_write(&request, &mut gate(), &mut disk);
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    assert_eq!(moved.moved.len(), 20);
+    for row in &request.rows {
+        assert!(!row.from.exists());
+        assert_eq!(text(&row.to), "# Note\n");
+        let copy = recorded_proof(
+            moved.record.as_ref().unwrap(),
+            &row.to,
+            "forward-copy-owner",
+        );
+        assert_eq!(copy, Proof::read(&row.to));
+    }
+    assert_eq!(group_of(&w).entries.len(), 20);
+}
+
+#[test]
+fn a_cross_volume_undo_batch_finishes_using_the_return_copy_receipts() {
+    let (w, request) = note_batch("cross-volume-undo-batch", false);
+    let mut disk = flaky();
+    disk.cross = true;
+    let moved = write_with_locking(&request, &mut gate(), &mut disk, None, GateLocking::Toolkit);
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    let undone = undo(
+        &moved.record_path.unwrap(),
+        &moved.record.unwrap(),
+        &w.library,
+        &mut gate(),
+        &mut disk,
+    );
+    assert_eq!(undone.state(), Some(State::Undone), "{undone:?}");
+    assert_eq!(undone.moved.len(), 20);
+    for row in &request.rows {
+        assert!(!row.to.exists());
+        assert_eq!(text(&row.from), "# Note\n");
+        let copy = recorded_proof(
+            undone.record.as_ref().unwrap(),
+            &row.from,
+            "reverse-copy-owner",
+        );
+        assert_eq!(copy, Proof::read(&row.from));
+    }
+    assert_eq!(group_of(&w).entries.len(), 20);
+}
+
+#[test]
+fn mixed_undo_batches_the_notes_without_a_recorded_link_edit() {
+    use std::{cell::Cell, rc::Rc};
+    let (w, request) = note_batch("mixed-undo-checkpoints", true);
+    assert!(request.rows.iter().all(|row| row.carry.is_some()));
+    let moved = do_write(&request, &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    assert_eq!(moved.rewritten.len(), 1);
+    let count = Rc::new(Cell::new(0));
+    let checkpoints = count.clone();
+    MOVE_CHECKPOINT.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |_| {
+            checkpoints.set(checkpoints.get() + 1);
+            true
+        }));
+    });
+    let undone = undo(
+        &moved.record_path.unwrap(),
+        &moved.record.unwrap(),
+        &w.library,
+        &mut gate(),
+        &mut flaky(),
+    );
+    MOVE_CHECKPOINT.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(undone.state(), Some(State::Undone), "{undone:?}");
+    assert_eq!(undone.moved.len(), 20);
+    assert_eq!(undone.rewritten.len(), 1);
+    assert_eq!(
+        text(&w.library.join("Work/note-00.md")),
+        "![](../shared.png)\n"
+    );
+    assert!(
+        count.get() < 24,
+        "{} checkpoints for one link edit",
+        count.get()
+    );
 }
 
 #[test]
@@ -4353,6 +4518,95 @@ fn signed_v1_partial_undo_keeps_a_note_whose_link_to_an_edited_note_would_break(
     assert!(!current_a.exists() && !home_b.exists());
 }
 
+fn signed_v1_linked_neighbours(
+    tag: &str,
+    notes: &[(&str, &str)],
+    carry_links: bool,
+) -> (World, PathBuf, Record) {
+    let w = world(tag);
+    let mut group = format!("# Work\n\nhome: {}\n\n", slashes(&w.work));
+    for (name, text) in notes {
+        put(&w.library.join(format!("Work/{name}.md")), text);
+        group.push_str(&format!("- [{name}](Work/{name}.md)\n"));
+    }
+    put(&w.file, &group);
+    let plan = if carry_links {
+        carried_plan(&w)
+    } else {
+        group_plan(&w)
+    };
+    let moved = do_write(&plan.request(), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    assert!(moved.rewritten.is_empty());
+    let (path, record, _) = old_move_revision(moved, &w.library);
+    (w, path, record)
+}
+
+#[test]
+fn an_edited_v1_note_can_add_a_link_without_having_opted_into_carry() {
+    let (w, path, record) = signed_v1_linked_neighbours(
+        "v1-edited-live-referrer",
+        &[("a", "# A\n"), ("b", "# B\n")],
+        false,
+    );
+    assert!(
+        record
+            .moved
+            .as_ref()
+            .unwrap()
+            .files
+            .iter()
+            .all(|file| !file.links)
+    );
+    put(&w.work.join("b.md"), "[A](a.md)\n");
+    let plan = prepare(&record, &w.library);
+    assert!(plan.rows.is_empty(), "{plan:?}");
+    assert!(plan.kept.iter().any(|(path, reason)| path == &w.work.join("a.md") && reason.contains("may still link")));
+    let report = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert!(report.moved.is_empty(), "{report:?}");
+    assert!(w.work.join("a.md").is_file());
+    assert_eq!(text(&w.work.join("b.md")), "[A](a.md)\n");
+}
+
+#[test]
+fn signed_v1_preview_and_undo_keep_chained_dependencies_and_return_the_independent_note() {
+    let (w, path, record) = signed_v1_linked_neighbours(
+        "v1-independent-undo",
+        &[
+            ("a", "[B](b.md)\n"),
+            ("b", "# B\n"),
+            ("c", "# C\n"),
+            ("d", "[A](a.md)\n"),
+        ],
+        true,
+    );
+    put(&w.work.join("b.md"), "# B\n\nAn edit after moving.\n");
+    let plan = prepare(&record, &w.library);
+    let files = &record.moved.as_ref().unwrap().files;
+    assert_eq!(
+        plan.rows
+            .iter()
+            .map(|&i| &files[i].from)
+            .collect::<Vec<_>>(),
+        [&w.library.join("Work/c.md")],
+        "{plan:?}"
+    );
+    for kept in ["a.md", "b.md", "d.md"] {
+        assert!(
+            plan.kept.iter().any(|(path, _)| path == &w.work.join(kept)),
+            "{plan:?}"
+        );
+    }
+    let report = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert_eq!(report.state(), Some(State::Undone), "{report:?}");
+    assert_eq!(
+        report.moved,
+        [(w.work.join("c.md"), w.library.join("Work/c.md"))]
+    );
+    assert_eq!(text(&w.work.join("a.md")), "[B](b.md)\n");
+    assert_eq!(text(&w.work.join("d.md")), "[A](a.md)\n");
+}
+
 #[test]
 fn signed_v1_uses_the_note_limit_for_its_reviewed_link_edit() {
     let original = format!(
@@ -5774,6 +6028,87 @@ fn old_library(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 #[test]
+fn moving_128_histories_excludes_run_writers_with_a_small_descriptor_budget() {
+    #[cfg(unix)]
+    if crate::files::test_at_low_descriptor_limit(
+        "moves::tests::moving_128_histories_excludes_run_writers_with_a_small_descriptor_budget",
+    ) {
+        return;
+    }
+    let (dir, old, new) = old_library("many-histories");
+    let unrelated = dir.join("unrelated");
+    let unrelated_record = sample_record(&unrelated).create(&unrelated).unwrap();
+    let text = sample_record(&old).to_json(&old);
+    for i in 1..128 {
+        let name = format!("2026-01-01T00-00-00Z-split-{i}.json");
+        put(&old.join(runs::RUNS_DIR).join(name), &text);
+    }
+    let request = plan_library(&old, &new).request();
+    assert_eq!(
+        request
+            .rows
+            .iter()
+            .filter(|row| row.kind == FileKind::Record && has_extension(&row.from, &["json"]))
+            .count(),
+        128
+    );
+    runs::HISTORY_ADMISSION_SCOPE.with(|slot| *slot.borrow_mut() = Some("many-histories".into()));
+    crate::files::MOVE_ADMISSION_SCOPE
+        .with(|slot| *slot.borrow_mut() = Some("many-histories".into()));
+
+    let busy = runs::RunLock::for_write(&unrelated_record).unwrap();
+    let refused = do_write(&request, &mut gate(), &mut flaky());
+    assert!(
+        refused.start_error.is_some() && refused.record_path.is_none(),
+        "{refused:?}"
+    );
+    assert!(
+        request
+            .rows
+            .iter()
+            .all(|row| row.from.is_file() && !row.to.exists())
+    );
+    drop(busy);
+
+    let competing = unrelated_record.clone();
+    MOVE_CHECKPOINT.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |_| {
+            assert_eq!(
+                runs::RunLock::for_write(&competing).err().map(|e| e.kind()),
+                Some(io::ErrorKind::WouldBlock),
+            );
+            true
+        }));
+    });
+    let moved = do_write(&request, &mut gate(), &mut flaky());
+    MOVE_CHECKPOINT.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    assert!(
+        request
+            .rows
+            .iter()
+            .all(|row| row.to.is_file() && !row.from.exists())
+    );
+    let undone = undo(
+        &moved.record_path.unwrap(),
+        &moved.record.unwrap(),
+        &new,
+        &mut gate(),
+        &mut flaky(),
+    );
+    assert_eq!(undone.state(), Some(State::Undone), "{undone:?}");
+    assert!(
+        request
+            .rows
+            .iter()
+            .all(|row| row.from.is_file() && !row.to.exists())
+    );
+    assert!(runs::RunLock::for_write(&unrelated_record).is_ok());
+    runs::HISTORY_ADMISSION_SCOPE.with(|slot| *slot.borrow_mut() = None);
+    crate::files::MOVE_ADMISSION_SCOPE.with(|slot| *slot.borrow_mut() = None);
+}
+
+#[test]
 fn the_library_plan_has_the_library_files_the_notes_inside_and_the_records_and_nothing_outside() {
     let (dir, old, new) = old_library("libplan");
     let outside = dir.join("Elsewhere/o.md");
@@ -6283,7 +6618,7 @@ fn final_undo_check_refuses_a_proved_group_whose_listing_still_names_the_forward
     let home = w.library.join("Work/b.md");
     std::fs::create_dir_all(home.parent().unwrap()).unwrap();
     std::fs::rename(&forward, &home).unwrap();
-    let targets = crate::files::MoveTargets::acquire([], &Default::default()).unwrap();
+    let targets = crate::files::MoveTargets::acquire([], &Default::default(), 0).unwrap();
     record.state = State::Undone;
     let mut journal = Journal {
         lock: runs::RunLock::for_write(&path).unwrap().into(),
