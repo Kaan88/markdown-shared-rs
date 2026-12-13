@@ -104,13 +104,17 @@ ancestry. The original directory hook supplies no receipt that distinguishes an 
 ancestor from one left by an earlier failed sync. A sync failure keeps both copies and is
 reported. Windows parent and ancestor persistence is best effort. [FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers), [MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw).
 
-`review_legacy_move` gives the full old and new paths, expected and observed digests, and recovery
-conflicts for a signed version 1 record. Use `review_legacy_move_with_approval` on a worker
+The original `prepare` and `undo` can recover signed version 1 records, including an interrupted
+move whose copied or renamed files and group text can be verified. For ordinary note moves,
+the older entry points can still return unaffected notes and leave a changed note where it is.
+Moves with dependent transfers require a complete selection. The explicit revision-bound entry
+point still uses `undo_legacy_with_approval` for version 1. `review_legacy_move` gives both
+paths, expected and observed digests, and recovery conflicts. Use `review_legacy_move_with_approval` on a worker
 with its exact record revision to retain the observed identities, digests and resolved paths
 in a token. Show the full reviewed paths and get the user's confirmation before
 `undo_legacy_with_approval`. That call checks the same evidence and persists a signed version 3
-checkpoint before returning files. The ordinary Undo calls require a separate review and
-confirmation for v1. Migrate both together at the pin move. Re-review a changed file even when
+checkpoint before returning files. Unsigned v1 requires a separate review and confirmation.
+Migrate both together at the pin move. Re-review a changed file even when
 its digest still matches. Version 3 records the line numbers
 of changed note links and checks the reconstructed original digest. If a rewrite grew
 past the normal note limit, Undo reads up to the signed length and verifies the digest
@@ -199,16 +203,26 @@ publication and can run on a worker. A custom disk adapter returns true from
 `create_move_copy` and `remove_move_copy`. Forward the `MoveDirectoryReceipt` from the disk
 after the adapter's own checks. The receipt identifies the staged directory before its
 exclusive publication. The checked entry points require these hooks for proof-aware
-directory or cross-volume work. The original `write` and `write_at` can still finish an
-initial cross-volume move that needs no group or note-link rewrite or paired history with the legacy
-hooks and their path-based checks. Use a receipt-capable adapter for cross-volume group
-moves, notes with link carry enabled, and paired history records and step logs. Read-back
-from those hooks records only the digest. Later Undo and rollback keep such copies
-because they lack creator proof. Folders made through the legacy hook are reported as kept.
+directory or cross-volume work. The original `write` and `write_at` keep calling the legacy
+disk hooks. An adapter that delegates `create_new` to the toolkit, as mdedit's `CheckedDisk`
+does, can still copy and verify a group, link-carry note, or paired history before retiring
+the source. The toolkit checkpoints the staged file's identity inside that call. An adapter
+that creates its own file can still finish a live forward copy after reading it back. Updates
+through a legacy gate that calls `files::replace` receive the same checkpoint before publication.
+Recovery keeps a digest-only copy without creator proof. Folders made through the legacy hook
+are reported as kept.
 History files travel under both libraries' run locks. A step log follows its proved
 record. If a move stops before the log transfers, Undo can return the record to a proved
 original log. Active histories and unresolved undo intents block transfer. Prune keeps
 pending move journals.
+
+Same-volume renames sync both affected directories on Unix before the completion checkpoint.
+Windows durability is best effort and uses the adapter's rename semantics. Move journals can
+reserve up to 32 MiB for the transfer and rewrite progress of a full 2,000-entry group. The
+original move APIs use the library reader's 1 MiB listing cutoff. Checked move APIs require
+the full listing scan. For an interactive note lookup, `tree::listing` filters by basename
+before probing the disk. Use `tree::listing_resolved` for ownership decisions that must find
+aliases with a different basename.
 
 ## Application changes
 
@@ -244,12 +258,13 @@ or work per keystroke or scroll frame.
 - On macOS, if a return filename and a required directory use composed and decomposed spellings of the same name, the collision can pass review and stop Undo when it tries to use both paths.
 - Review refuses an unchanged UTF-16 note from an unsigned move made with link carry off and sends it to manual recovery.
 - If a restored link has a missing target and an unrelated imported note in the same folder has a non-ASCII name, Undo can report an ambiguous spelling and send the move to manual recovery.
+- Account-level target-lock files persist after their locks are released, so coordinated saves can accumulate empty lock files.
 
 ## Verification
 
 On Windows with Rust 1.99.1, formatting and all five release Clippy configurations
-passed. The workspace passed 6,086 release tests with 155 ignored. The standalone
-`mdshared-app` suite passed 1,393 with 4 ignored. The combined UI feature filters passed
+passed. The workspace passed 6,096 release tests with 155 ignored. The standalone
+`mdshared-app` suite passed 1,403 with 4 ignored. The combined UI feature filters passed
 667 with 11 ignored. The host-only and preview-server suites passed 396 and 65 respectively.
 The renderer golden used Cargo's intermediate engine executable through `MDV_ENGINE`.
 The catalogue, unsafe-use and application-docs checks passed.
@@ -329,6 +344,11 @@ Round 14 replaced that fixture with the journal captured from the released `7613
 and writer. The thirteen reversion checks cover stationary groups, exact displayed and published bytes,
 swapped aliases, file-and-directory collisions, root-level notes, byte-preserving moves, Unicode
 ambiguity, link allocation and growth, and the review's actual content reads and reach checks.
+
+Round 16's eighteen reversion checks cover the original signed v1 Undo and interrupted edits,
+legacy gate publication before library lock reacquisition, syncs of both rename directories,
+identity probe counts, legacy cross-volume adapters, the oversized loose-note cutoff and the
+full-group checkpoint budget and reader.
 
 Linux x86-64 and Intel macOS were type-checked on Windows, including Linux without default
 features. Native Unix behavior, actual power-loss recovery, and both applications at the

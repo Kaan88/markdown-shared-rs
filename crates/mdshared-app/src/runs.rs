@@ -53,6 +53,8 @@ pub const KEEP_DAYS: u64 = 90;
 
 /// A record bigger than this is not one of ours.
 pub(crate) const RECORD_MAX: u64 = 4 * 1024 * 1024;
+/// Move journals store two directions of transfer and rewrite receipts for a full group.
+pub(crate) const MOVE_RECORD_MAX: u64 = 32 * 1024 * 1024;
 
 #[cfg(test)]
 type MoveRecordHook = Box<dyn FnOnce(&Path)>;
@@ -1586,7 +1588,12 @@ impl Record {
         let base = record_library(library);
         let library = base.as_ref();
         let json = self.to_json(library);
-        if json.len() as u64 > RECORD_MAX {
+        let limit = if self.version == RECORD_VERSION_MOVE_OWNERS {
+            MOVE_RECORD_MAX
+        } else {
+            RECORD_MAX
+        };
+        if json.len() as u64 > limit {
             return Err(io::Error::new(
                 io::ErrorKind::FileTooLarge,
                 "The checkpoint exceeds the run record limit.",
@@ -2635,14 +2642,37 @@ pub struct Unread {
 }
 
 fn close_revision(path: &Path) -> io::Result<Option<String>> {
-    match path.symlink_metadata() {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-        Ok(_) => read_regular(path, RECORD_MAX, false)
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .map(Some)
-            .ok_or_else(record_changed),
+    use std::io::Read;
+    let mut file = match crate::files::open_regular(path, false) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+        Ok(file) => file,
+    };
+    let len = file.metadata()?.len();
+    if len > MOVE_RECORD_MAX {
+        return Err(record_changed());
     }
+    let mut text = String::new();
+    let limit = if len > RECORD_MAX {
+        // Only this toolkit's move checkpoint format gets the larger budget.
+        let prefix =
+            format!("{{\n  \"version\": {RECORD_VERSION_MOVE_OWNERS},\n  \"kind\": \"move\",");
+        let mut first = vec![0; prefix.len()];
+        file.read_exact(&mut first)?;
+        if first != prefix.as_bytes() {
+            return Err(record_changed());
+        }
+        text = prefix;
+        MOVE_RECORD_MAX
+    } else {
+        RECORD_MAX
+    };
+    let rest = limit - text.len() as u64;
+    file.take(rest + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > limit {
+        return Err(record_changed());
+    }
+    Ok(Some(text))
 }
 
 /// The digest of the exact on-disk record at the path the caller reviewed.
@@ -2680,7 +2710,6 @@ impl RecordRevision {
         if Self::of(&self.path, &text) != *self
             || record.version != RECORD_VERSION
             || record.kind != Kind::Move
-            || record.state != State::Done
             || !record.originals.is_empty()
             || Record::from_json(&text, &library).as_ref() != Some(record)
         {
@@ -2688,6 +2717,9 @@ impl RecordRevision {
         }
         if seal::verified_move_checkpoint(&text) {
             return Ok(false);
+        }
+        if record.state != State::Done {
+            return Err(record_changed());
         }
         if parse_json(&text).is_none_or(|json| json.get("signature").is_some()) {
             return Err(io::Error::new(
@@ -4989,6 +5021,14 @@ pub(crate) struct Listed {
     /// what was not seen.
     pub(crate) complete: bool,
     pub(crate) entries: Vec<Listing>,
+    identities: std::cell::OnceCell<ListingIdentities>,
+}
+
+#[derive(Default)]
+struct ListingIdentities {
+    paths: std::collections::HashMap<PathBuf, Option<library::tree::FileIdentity>>,
+    entries: std::collections::HashMap<library::tree::FileIdentity, Vec<usize>>,
+    unknown: Vec<usize>,
 }
 
 /// Reads the library folder again: every `.md` file directly in it, as the reader takes them, a
@@ -5000,15 +5040,24 @@ pub(crate) struct Listed {
 /// any reason but its being gone, makes the listing not complete: what it hides may list a note
 /// (review of toolkit #371, finding 3). A name gone since the folder was read lists nothing.
 pub(crate) fn list_library(library: &Path) -> Listed {
+    list_library_with_size_policy(library, false)
+}
+
+/// The original move card and writer use the same size cutoff as the displayed library.
+pub(crate) fn list_library_with_size_policy(library: &Path, skip_oversized: bool) -> Listed {
     let base = record_library(library);
     let library = base.as_ref();
     match std::fs::read_dir(library) {
-        Ok(dir) => listed_from(library, dir.map(|e| e.map(|e| e.path())), |path| {
-            std::fs::metadata(path).map(|m| m.is_file())
-        }),
+        Ok(dir) => listed_from(
+            library,
+            dir.map(|e| e.map(|e| e.path())),
+            |path| std::fs::metadata(path).map(|m| m.is_file()),
+            skip_oversized,
+        ),
         Err(_) => Listed {
             complete: false,
             entries: Vec::new(),
+            identities: Default::default(),
         },
     }
 }
@@ -5019,8 +5068,15 @@ fn listed_from(
     library: &Path,
     entries: impl IntoIterator<Item = io::Result<PathBuf>>,
     is_file: impl Fn(&Path) -> io::Result<bool>,
+    skip_oversized: bool,
 ) -> Listed {
-    listed_with_budget(library, entries, is_file, 16 * library::MAX_FILE_BYTES)
+    listed_with_budget(
+        library,
+        entries,
+        is_file,
+        16 * library::MAX_FILE_BYTES,
+        skip_oversized,
+    )
 }
 
 fn listed_with_budget(
@@ -5028,10 +5084,12 @@ fn listed_with_budget(
     entries: impl IntoIterator<Item = io::Result<PathBuf>>,
     is_file: impl Fn(&Path) -> io::Result<bool>,
     mut budget: usize,
+    skip_oversized: bool,
 ) -> Listed {
     let mut listed = Listed {
         complete: true,
         entries: Vec::new(),
+        identities: Default::default(),
     };
     let mut files: Vec<PathBuf> = Vec::new();
     for entry in entries {
@@ -5058,7 +5116,7 @@ fn listed_with_budget(
         let too_large =
             std::fs::metadata(&file).is_ok_and(|m| m.len() > library::MAX_FILE_BYTES as u64);
         if too_large {
-            listed.complete = false;
+            listed.complete &= skip_oversized;
             continue;
         }
         let Some(bytes) = read_regular(&file, library::MAX_FILE_BYTES as u64, true) else {
@@ -5106,8 +5164,49 @@ pub(crate) fn lower_name(path: &Path) -> String {
 
 /// The lines of listed that name path.
 pub(crate) fn named_in<'a>(listed: &'a Listed, path: &Path) -> Vec<&'a Listing> {
-    let names = library::tree::resolved_match(path);
-    listed.entries.iter().filter(|l| names(&l.path)).collect()
+    use library::tree::file_identity;
+    let identities = listed.identities.get_or_init(|| {
+        let mut identities = ListingIdentities::default();
+        for (i, entry) in listed.entries.iter().enumerate() {
+            if let Some(id) = identities
+                .paths
+                .entry(entry.path.clone())
+                .or_insert_with(|| file_identity(&entry.path))
+            {
+                identities.entries.entry(id.clone()).or_default().push(i);
+            } else {
+                identities.unknown.push(i);
+            }
+        }
+        identities
+    });
+    let wanted = identities
+        .paths
+        .get(path)
+        .cloned()
+        .unwrap_or_else(|| file_identity(path));
+    let Some(wanted) = wanted else {
+        let names = library::tree::resolved_match(path);
+        return listed.entries.iter().filter(|l| names(&l.path)).collect();
+    };
+    let by_identity = identities
+        .entries
+        .get(&wanted)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut matches = by_identity.to_vec();
+    if !identities.unknown.is_empty() {
+        let names = library::tree::resolved_match(path);
+        matches.extend(
+            identities
+                .unknown
+                .iter()
+                .copied()
+                .filter(|&i| names(&listed.entries[i].path)),
+        );
+        matches.sort_unstable();
+    }
+    matches.into_iter().map(|i| &listed.entries[i]).collect()
 }
 
 /// Whether two paths name one file, including aliases with different names.

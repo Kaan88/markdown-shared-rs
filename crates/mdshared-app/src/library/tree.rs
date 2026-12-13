@@ -200,10 +200,23 @@ pub fn same_note(a: &Path, b: &Path) -> bool {
     same_path(&lexical(a), &lexical(b))
 }
 
-/// The note entry of any group that names the file `file`, and its group. The spellings of the
-/// path may differ. The text is folded first, then the files' resolved identities are compared,
-/// so a link with a different name still counts as a listing of its target.
+/// The note entry of any group that names `file`, and its group. Only entries with the same
+/// basename need a disk lookup, so opening an unlisted note does not probe unrelated files.
 pub fn listing<'a>(library: &'a Library, file: &Path) -> Option<(&'a Group, &'a Entry)> {
+    let name = file.file_name()?.to_string_lossy().to_lowercase();
+    let names = std::cell::OnceCell::new();
+    library.entries().find(|(_, entry)| {
+        same_note(&entry.path, file)
+            || entry.path.file_name().is_some_and(|name_at| {
+                name_at.to_string_lossy().to_lowercase() == name
+                    && names.get_or_init(|| resolved_match(file))(&entry.path)
+            })
+    })
+}
+
+/// Finds a listing by resolved identity even if a symlink or hard link has a different name.
+/// Use this for ownership decisions. It may inspect every entry in the library.
+pub fn listing_resolved<'a>(library: &'a Library, file: &Path) -> Option<(&'a Group, &'a Entry)> {
     file.file_name()?;
     library
         .entries()
@@ -212,6 +225,24 @@ pub fn listing<'a>(library: &'a Library, file: &Path) -> Option<(&'a Group, &'a 
             let names = resolved_match(file);
             library.entries().find(|(_, e)| names(&e.path))
         })
+}
+
+#[cfg(unix)]
+pub(crate) type FileIdentity = (u64, u64);
+#[cfg(windows)]
+pub(crate) type FileIdentity = crate::runs::file_id_windows::FileId;
+#[cfg(not(any(unix, windows)))]
+pub(crate) type FileIdentity = PathBuf;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static IDENTITY_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn file_identity(path: &Path) -> Option<FileIdentity> {
+    #[cfg(test)]
+    IDENTITY_PROBES.with(|count| count.set(count.get() + 1));
+    read_identity(path)
 }
 
 /// Compares candidates against one reference, including aliases with different names.
@@ -233,19 +264,19 @@ pub(crate) fn resolved_match(file: &Path) -> impl Fn(&Path) -> bool {
 }
 
 #[cfg(unix)]
-pub(super) fn file_identity(path: &Path) -> Option<(u64, u64)> {
+fn read_identity(path: &Path) -> Option<FileIdentity> {
     use std::os::unix::fs::MetadataExt;
     let meta = path.metadata().ok()?;
     Some((meta.dev(), meta.ino()))
 }
 
 #[cfg(windows)]
-pub(super) fn file_identity(path: &Path) -> Option<crate::runs::file_id_windows::FileId> {
+fn read_identity(path: &Path) -> Option<FileIdentity> {
     crate::runs::file_id_windows::read_following(path)
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) fn file_identity(path: &Path) -> Option<PathBuf> {
+fn read_identity(path: &Path) -> Option<FileIdentity> {
     std::fs::canonicalize(path).ok()
 }
 
@@ -270,7 +301,7 @@ pub fn without_notes(full: &Library) -> Library {
                                 .collect::<HashSet<_>>()
                         })
                         .contains(&id),
-                    None => listing(full, &group.file).is_some(),
+                    None => listing_resolved(full, &group.file).is_some(),
                 });
         if !hidden {
             groups.push(group.clone());
@@ -754,10 +785,20 @@ mod tests {
         )
         .unwrap();
         let full = super::super::read(&dir);
-        let (group, entry) = listing(&full, &work).unwrap();
+        let (group, entry) = listing_resolved(&full, &work).unwrap();
         assert_eq!(group.name, "Group");
         assert!(same_note(&entry.path, &alias));
         assert_eq!(without_notes(&full).groups.len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn looking_up_an_unlisted_note_does_not_probe_other_basenames() {
+        let full = written();
+        assert!(full.entries().next().is_some());
+        let note = full.dir.join("never-listed.md");
+        IDENTITY_PROBES.with(|count| count.set(0));
+        assert!(listing(&full, &note).is_none());
+        assert_eq!(IDENTITY_PROBES.with(std::cell::Cell::get), 0);
     }
 }

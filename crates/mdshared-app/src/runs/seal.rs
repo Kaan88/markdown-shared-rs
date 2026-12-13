@@ -861,7 +861,7 @@ fn sign(record: &Record, library: &Path, text: String) -> String {
 pub(super) fn move_checkpoint(text: String) -> std::io::Result<String> {
     key::key()
         .and_then(|key| with_signature(&text, &key))
-        .filter(|signed| signed.len() as u64 <= RECORD_MAX)
+        .filter(|signed| signed.len() as u64 <= super::MOVE_RECORD_MAX)
         .ok_or_else(|| std::io::Error::other("A signed move checkpoint could not be written."))
 }
 

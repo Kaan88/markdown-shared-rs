@@ -337,6 +337,101 @@ fn do_write(req: &Request, gate: &mut dyn MoveGate, files: &mut Flaky) -> Report
     write_at(req, gate, files, 1_800_000_000, "2027-01-15T08:00:00Z")
 }
 
+#[test]
+fn original_undo_returns_completed_and_interrupted_signed_v1_rows() {
+    for state in [State::Done, State::Writing, State::LinksPending] {
+        let w = world("old-entry-v1");
+        let request = group_plan(&w).request();
+        let mut moved = do_write(&request, &mut gate(), &mut flaky());
+        let path = moved.record_path.take().unwrap();
+        let mut record = moved.record.take().unwrap();
+        record.version = runs::RECORD_VERSION;
+        record.state = state;
+        record.originals.clear();
+        if state != State::Done {
+            // The old writer marked both rows done before the first rename, then saved
+            // all intended line edits before rewriting the group.
+            let unattempted = &record.moved.as_ref().unwrap().files[1];
+            std::fs::create_dir_all(unattempted.from.parent().unwrap()).unwrap();
+            std::fs::rename(&unattempted.to, &unattempted.from).unwrap();
+            put(&w.file, &w.original);
+        }
+        record.close(&path, &w.library).unwrap();
+        let record = runs::load(&path, &w.library).unwrap();
+        assert_eq!(runs::standing(&record), runs::Standing::Signed);
+        let plan = prepare(&record, &w.library);
+        assert_eq!(
+            plan.rows,
+            if state == State::Done {
+                vec![0, 1]
+            } else {
+                vec![0]
+            },
+            "{plan:?}"
+        );
+        assert!(plan.gone.is_empty() && plan.kept.is_empty(), "{plan:?}");
+        let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+        assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+        assert_eq!(text(&w.file), w.original);
+        for file in &record.moved.unwrap().files {
+            assert!(file.from.is_file() && !file.to.exists());
+        }
+    }
+}
+
+#[test]
+fn original_signed_v1_undo_returns_unaffected_notes_and_keeps_an_edited_note() {
+    let w = world("old-entry-v1-edited-note");
+    let moved = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    let (path, record, _) = old_move_revision(moved, &w.library);
+    let edited = w.work.join("Food/b.md");
+    put(&edited, "# Changed after moving\n");
+
+    let plan = prepare(&record, &w.library);
+    assert_eq!(plan.rows, [0], "{plan:?}");
+    assert!(plan.kept.iter().any(|(path, _)| path == &edited));
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert_eq!(text(&w.library.join("Work/Tokyo/a.md")), "# A\n");
+    assert_eq!(text(&edited), "# Changed after moving\n");
+    assert!(text(&w.file).contains(&slashes(&edited)));
+}
+
+#[test]
+fn group_card_indexes_the_listed_files_once_per_scan() {
+    let w = world("group-card-identity-index");
+    let mut group = format!("# Work\n\nhome: {}\n\n", slashes(&w.work));
+    for i in 0..200 {
+        put(&w.library.join(format!("Work/n{i}.md")), "# Note\n");
+        group.push_str(&format!("- [Note {i}](Work/n{i}.md)\n"));
+    }
+    put(&w.file, &group);
+    library::tree::IDENTITY_PROBES.with(|count| count.set(0));
+    let plan = group_plan(&w);
+    assert_eq!(plan.rows.len(), 200);
+    assert_eq!(plan.ticked(), 200);
+    let probes = library::tree::IDENTITY_PROBES.with(std::cell::Cell::get);
+    assert!(probes <= 400, "{probes} file identity probes");
+}
+
+#[test]
+fn original_group_move_ignores_an_oversized_loose_note_at_the_root() {
+    let w = world("legacy-oversized-loose-note");
+    let loose = w.library.join("Loose.md");
+    let body = format!("# A loose note\n\n{}", "x".repeat(library::MAX_FILE_BYTES));
+    put(&loose, &body);
+    let plan = group_plan(&w);
+    assert_eq!(plan.ticked(), 2, "{:?}", plan.blocked);
+    let report = do_write(&plan.request(), &mut gate(), &mut flaky());
+    assert_eq!(report.state(), Some(State::Done), "{report:?}");
+    let record = report.record.unwrap();
+    let path = report.record_path.unwrap();
+    assert!(prepare(&record, &w.library).acts());
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert_eq!(text(&loose), body);
+}
+
 // ---- the plan -------------------------------------------------------------------------------------
 
 #[test]
@@ -1378,7 +1473,7 @@ fn interrupted_reverse_copy_rewrites_a_returning_group_once() {
 fn a_move_that_cannot_reserve_reverse_progress_refuses_before_any_transfer() {
     let w = world("move-record-cap");
     let mut req = group_plan(&w).request();
-    req.label = "a".repeat(runs::RECORD_MAX as usize - 4096);
+    req.label = "a".repeat(runs::MOVE_RECORD_MAX as usize - 4096);
     let mut disk = flaky();
     let report = do_write(&req, &mut gate(), &mut disk);
     assert!(
@@ -1389,6 +1484,44 @@ fn a_move_that_cannot_reserve_reverse_progress_refuses_before_any_transfer() {
     assert_eq!(disk.renames, 0);
     assert!(records(&w.library).is_empty());
     assert!(w.library.join("Work/Tokyo/a.md").exists());
+}
+
+#[test]
+fn a_full_group_can_reserve_checkpoints_and_reload_one_larger_than_four_mib() {
+    let w = world("full-group-journal-budget");
+    let mut group = format!("# Work\n\nhome: {}\n\n", slashes(&w.work));
+    for i in 0..2_000 {
+        let name = format!("note-{i:04}.md");
+        put(&w.library.join("Work").join(&name), "# Note\n");
+        group.push_str(&format!("- [Note {i}](Work/{name})\n"));
+    }
+    put(&w.file, &group);
+    std::fs::create_dir_all(&w.work).unwrap();
+    let req = group_plan(&w).request();
+    assert_eq!(req.rows.len(), 2_000);
+    // Exercise the write's real reservation, then stop before transferring 2,000 rows.
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = Some(Box::new(|_| false)));
+    let mut disk = flaky();
+    let stopped = do_write(&req, &mut gate(), &mut disk);
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(
+        stopped.close_error.is_some() && stopped.record_path.is_some(),
+        "{stopped:?}"
+    );
+    assert_eq!(disk.renames, 0);
+    let path = stopped.record_path.unwrap();
+    let (mut record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    assert_eq!(record.moved.as_ref().unwrap().files.len(), 2_000);
+    // Exercise both the shared close limit and the reader without doing thousands of syncs.
+    record.instruction = "a".repeat(runs::RECORD_MAX as usize);
+    let next = record
+        .close_if_revision(&path, &w.library, &revision)
+        .unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() > runs::RECORD_MAX);
+    let (saved, read_back) = runs::load_with_revision(&path, &w.library).unwrap();
+    assert_eq!(next, read_back);
+    assert_eq!(saved, record);
+    assert_eq!(runs::standing(&saved), runs::Standing::Signed);
 }
 
 #[test]
@@ -1643,6 +1776,106 @@ fn a_legacy_gate_cannot_assert_ownership_of_an_unobserved_replacement() {
 }
 
 #[test]
+fn original_gate_checkpoints_group_publication_before_reacquiring_the_library() {
+    struct GateWithWriter {
+        gate: TestGate,
+        library: PathBuf,
+        other_writer: Option<library::LibraryLock>,
+    }
+    impl MoveGate for GateWithWriter {
+        fn free(&mut self, file: &Path) -> Result<(), String> {
+            self.gate.free(file)
+        }
+        fn edit(
+            &mut self,
+            file: &Path,
+            base: &Path,
+            edits: &[Edit],
+            expect: &Expected,
+        ) -> Result<(), String> {
+            self.gate.edit(file, base, edits, expect)?;
+            self.other_writer = Some(library::LibraryLock::try_acquire(&self.library).unwrap());
+            Ok(())
+        }
+    }
+    for returning in [false, true] {
+        let w = world("legacy-gate-before-reacquire");
+        let req = group_plan(&w).request();
+        let mut gate = GateWithWriter {
+            gate: TestGate::default(),
+            library: w.library.clone(),
+            other_writer: None,
+        };
+        let stopped = if returning {
+            let moved = do_write(&req, &mut gate.gate, &mut flaky());
+            assert_eq!(moved.state(), Some(State::Done));
+            undo(
+                &moved.record_path.unwrap(),
+                &moved.record.unwrap(),
+                &w.library,
+                &mut gate,
+                &mut flaky(),
+            )
+        } else {
+            do_write(&req, &mut gate, &mut flaky())
+        };
+        assert!(
+            stopped.close_error.is_some() && gate.other_writer.take().is_some(),
+            "{stopped:?}"
+        );
+        let paths = records(&w.library);
+        assert_eq!(paths.len(), 1);
+        let record = runs::load(&paths[0], &w.library).unwrap();
+        let step = if returning {
+            "reverse-edit-owner"
+        } else {
+            "forward-edit-owner"
+        };
+        assert_eq!(recorded_proof(&record, &w.file, step), Proof::read(&w.file));
+        let finished = undo(&paths[0], &record, &w.library, &mut gate.gate, &mut flaky());
+        assert_eq!(finished.state(), Some(State::Undone), "{finished:?}");
+        assert_eq!(text(&w.file), w.original);
+    }
+}
+
+#[test]
+fn a_same_volume_rename_syncs_both_directories_before_its_completion_checkpoint() {
+    for sync_source in [true, false] {
+        let w = world("rename-sync-before-completion");
+        let mut req = group_plan(&w).request();
+        req.rows.truncate(1);
+        let row = &req.rows[0];
+        let to = row.to.clone();
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        let dir = if sync_source {
+            row.from.parent()
+        } else {
+            to.parent()
+        }
+        .unwrap()
+        .to_path_buf();
+        crate::files::FAIL_MOVE_DIR_SYNC.with(|slot| *slot.borrow_mut() = Some(dir));
+        let stopped = do_write(&req, &mut gate(), &mut flaky());
+        crate::files::FAIL_MOVE_DIR_SYNC.with(|slot| *slot.borrow_mut() = None);
+        assert!(
+            stopped
+                .close_error
+                .as_deref()
+                .is_some_and(|why| why.contains("sync directory")),
+            "{stopped:?}"
+        );
+        let path = stopped.record_path.unwrap();
+        let record = runs::load(&path, &w.library).unwrap();
+        assert!(move_progress(&record, &to, "forward").is_some());
+        assert!(move_progress(&record, &to, "forward-renamed").is_none());
+        assert!(to.exists() && !row.from.exists());
+        let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+        assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+        assert!(row.from.exists() && !to.exists());
+    }
+}
+
+#[test]
 fn move_review_inputs_and_the_disk_adapter_can_be_sent_to_a_worker() {
     fn assert_send<T: Send>() {}
     assert_send::<Request>();
@@ -1744,7 +1977,7 @@ fn the_record_reserves_the_padded_first_home_line_after_a_bom() {
     );
     put(&file, &original);
     let mut req = plan_library(&old, &new).request();
-    req.label = "a".repeat(3_520_000);
+    req.label = "a".repeat(runs::MOVE_RECORD_MAX as usize - 670_000);
     let mut disk = flaky();
     let refused = do_write(&req, &mut gate(), &mut disk);
     assert!(
@@ -1754,7 +1987,14 @@ fn the_record_reserves_the_padded_first_home_line_after_a_bom() {
     );
     assert_eq!(disk.renames, 0);
     assert_eq!(text(&file), original);
-    req.label.truncate(2_300_000);
+    req.label
+        .truncate(runs::MOVE_RECORD_MAX as usize - 1_890_000);
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = Some(Box::new(|_| false)));
+    let admitted = do_write(&req, &mut gate(), &mut disk);
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(admitted.record_path.is_some() && admitted.close_error.is_some());
+    assert_eq!(disk.renames, 0);
+    req.label = "the library".into();
     let accepted = do_write(&req, &mut gate(), &mut disk);
     assert_eq!(accepted.state(), Some(State::Done));
     assert!(text(&new.join("Work.md")).contains("home: Work"));
@@ -4331,6 +4571,7 @@ fn a_replaced_new_directory_cannot_inherit_the_creators_receipt() {
 struct OriginalMoveAdapter {
     disk: Disk,
     cross: bool,
+    direct_create: bool,
     claims_proofs: bool,
     dirs: usize,
     copies: usize,
@@ -4343,6 +4584,7 @@ impl OriginalMoveAdapter {
         Self {
             disk: Disk::portable(),
             cross,
+            direct_create: false,
             claims_proofs,
             dirs: 0,
             copies: 0,
@@ -4365,7 +4607,17 @@ impl Files for OriginalMoveAdapter {
     }
     fn create_new(&mut self, to: &Path, bytes: &[u8]) -> io::Result<()> {
         self.copies += 1;
-        self.disk.create_new(to, bytes)?;
+        if self.direct_create {
+            use std::io::Write;
+            let mut copy = std::fs::File::options()
+                .write(true)
+                .create_new(true)
+                .open(to)?;
+            copy.write_all(bytes)?;
+            copy.sync_all()?;
+        } else {
+            self.disk.create_new(to, bytes)?;
+        }
         if self.substitute.as_deref() == Some(to) {
             let saved = to.with_extension("owned");
             std::fs::rename(to, &saved)?;
@@ -4410,6 +4662,7 @@ fn an_adapter_claiming_proofs_cannot_create_a_directory_with_the_legacy_hook() {
 fn the_original_move_entry_points_use_legacy_cross_volume_hooks() {
     let w = world("legacy-cross-volume");
     let mut disk = OriginalMoveAdapter::new(true, false);
+    disk.direct_create = true;
     let copy = w.work.join("Tokyo/a.md");
     disk.substitute = Some(copy.clone());
     let req = group_plan(&w).request();
@@ -4438,6 +4691,26 @@ fn the_original_move_entry_points_use_legacy_cross_volume_hooks() {
     );
     assert!(copy.exists() && copy.with_extension("owned").exists());
     assert!(!w.library.join("Work/Tokyo/a.md").exists());
+}
+
+#[test]
+fn original_adapter_that_delegates_creation_can_round_trip_cross_volume_notes() {
+    let w = world("legacy-delegated-cross-volume");
+    let mut disk = OriginalMoveAdapter::new(true, false);
+    let report = write(&group_plan(&w).request(), &mut gate(), &mut disk);
+    assert_eq!(report.state(), Some(State::Done), "{report:?}");
+    let record = report.record.unwrap();
+    assert!(move_progress(&record, &w.work.join("Tokyo/a.md"), "forward-copy-owner").is_some());
+    let back = undo(
+        &report.record_path.unwrap(),
+        &record,
+        &w.library,
+        &mut gate(),
+        &mut disk,
+    );
+    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert_eq!((disk.copies, disk.removals), (4, 4));
+    assert_eq!(text(&w.file), w.original);
 }
 
 #[test]
@@ -4520,7 +4793,8 @@ fn legacy_cross_volume_group_and_link_edits_are_refused_before_the_first_mutatio
             }));
         });
         let mut disk = OriginalMoveAdapter::new(true, false);
-        let report = write(&request, &mut gate(), &mut disk);
+        let report =
+            write_with_locking(&request, &mut gate(), &mut disk, None, GateLocking::Toolkit);
         MOVE_VOLUME.with(|slot| *slot.borrow_mut() = None);
         assert!(
             report
@@ -4529,7 +4803,40 @@ fn legacy_cross_volume_group_and_link_edits_are_refused_before_the_first_mutatio
         );
         assert!(report.record_path.is_none() && !target.exists());
         assert_eq!((disk.copies, disk.dirs, disk.removals), (0, 0, 0));
+        let legacy = write(&request, &mut gate(), &mut disk);
+        assert_eq!(legacy.state(), Some(State::Done), "{legacy:?}");
+        assert_eq!(disk.copies, disk.removals);
+        assert!(disk.copies > 0);
+        for row in &request.rows {
+            assert!(row.to.is_file() && !row.from.exists());
+        }
     }
+}
+
+#[test]
+fn legacy_cross_volume_group_edits_can_use_an_adapter_that_creates_its_own_copies() {
+    let (_dir, old, new) = old_library("legacy-cross-direct-create");
+    let mut request = plan_library(&old, &new).request();
+    request.rows.retain(|row| row.kind != FileKind::Record);
+    let mut disk = OriginalMoveAdapter::new(true, false);
+    disk.direct_create = true;
+    let moved = write(&request, &mut gate(), &mut disk);
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    assert!(!old.join("Work.md").exists());
+    let group = new.join("Work.md");
+    assert!(moved.edited.contains(&group));
+    let record = moved.record.unwrap();
+    assert!(move_progress(&record, &group, "forward-copy-digest").is_some());
+    assert!(move_progress(&record, &group, "forward-copy-owner").is_none());
+    let back = undo(
+        &moved.record_path.unwrap(),
+        &record,
+        &new,
+        &mut gate(),
+        &mut disk,
+    );
+    assert!(back.start_error.is_some());
+    assert!(group.is_file() && !old.join("Work.md").exists());
 }
 
 #[test]
@@ -4549,7 +4856,7 @@ fn a_legacy_cross_volume_adapter_refuses_selected_history_pairs_before_copying()
         }));
     });
     let mut disk = OriginalMoveAdapter::new(true, false);
-    let report = write(&request, &mut gate(), &mut disk);
+    let report = write_with_locking(&request, &mut gate(), &mut disk, None, GateLocking::Toolkit);
     MOVE_VOLUME.with(|slot| *slot.borrow_mut() = None);
     assert!(
         report
@@ -4558,6 +4865,12 @@ fn a_legacy_cross_volume_adapter_refuses_selected_history_pairs_before_copying()
     );
     assert!(report.record_path.is_none() && !new.exists());
     assert_eq!((disk.copies, disk.dirs, disk.removals), (0, 0, 0));
+    let legacy = write(&request, &mut gate(), &mut disk);
+    assert_eq!(legacy.state(), Some(State::Done), "{legacy:?}");
+    assert_eq!((disk.copies, disk.removals), (2, 2));
+    for row in &request.rows {
+        assert!(row.to.is_file() && !row.from.exists());
+    }
 }
 
 #[test]
@@ -4695,7 +5008,7 @@ fn an_oversized_group_added_after_review_refuses_the_whole_move() {
         .unwrap()
         .set_len(library::MAX_FILE_BYTES as u64 + 1)
         .unwrap();
-    let report = do_write(&req, &mut gate(), &mut flaky());
+    let report = write_with_locking(&req, &mut gate(), &mut flaky(), None, GateLocking::Toolkit);
     let why = report.start_error.expect("the group must be read in full");
     assert!(why.contains("oversized.md"), "{why}");
     assert!(w.library.join("Work/Tokyo/a.md").is_file());
@@ -5637,13 +5950,15 @@ fn final_undo_check_refuses_a_proved_group_whose_listing_still_names_the_forward
     let targets = crate::files::MoveTargets::acquire([], &Default::default()).unwrap();
     record.state = State::Undone;
     let mut journal = Journal {
-        lock: runs::RunLock::for_write(&path).unwrap(),
+        lock: runs::RunLock::for_write(&path).unwrap().into(),
         record,
         path,
         library: w.library,
         revision,
         undo: true,
         legacy_hooks: false,
+        legacy_copies: BTreeMap::new(),
+        skip_oversized: false,
         targets: &targets,
         final_groups: Some(vec![(w.file.clone(), Proof::read(&w.file).unwrap())]),
     };

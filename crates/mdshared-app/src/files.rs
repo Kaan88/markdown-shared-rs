@@ -274,7 +274,11 @@ const TEMP_TRIES: u32 = 8;
 /// The folder is not made: a missing parent is [`io::ErrorKind::NotFound`]. The bytes are
 /// written as given, with no BOM added and no line ending changed.
 pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    create_new_checked(path, bytes, |_| Ok(()))
+    create_new_checked(path, bytes, |_staged| {
+        #[cfg(feature = "full")]
+        observe_move_stage(path, bytes, _staged)?;
+        Ok(())
+    })
 }
 
 pub(crate) fn create_new_checked(
@@ -1144,15 +1148,19 @@ impl TargetLock {
     }
 }
 
-/// A legacy gate may still publish through `replace`. Observe the staged handle in
-/// that call so its success can be checkpointed without deciding ownership by path.
+/// Legacy gates and disk adapters may delegate to `replace` or `create_new`.
+/// Checkpoint their actual staged handle before publication.
 #[cfg(feature = "full")]
 struct ReplaceReceipt {
     path: std::path::PathBuf,
     digest: String,
     published: Option<String>,
     defer_note: Option<bool>,
+    staged: Option<StageMoveReceipt>,
 }
+
+#[cfg(feature = "full")]
+type StageMoveReceipt = Box<dyn FnOnce(&str) -> io::Result<()>>;
 
 #[cfg(feature = "full")]
 thread_local! {
@@ -1165,6 +1173,7 @@ thread_local! {
 pub(crate) fn with_replace_receipt<T>(
     path: &Path,
     digest: &str,
+    staged: impl FnOnce(&str) -> io::Result<()> + 'static,
     action: impl FnOnce() -> T,
 ) -> (T, Option<String>) {
     struct Scope(Option<ReplaceReceipt>);
@@ -1179,12 +1188,39 @@ pub(crate) fn with_replace_receipt<T>(
             digest: digest.to_string(),
             published: None,
             defer_note: None,
+            staged: Some(Box::new(staged)),
         }))
     }));
     let result = action();
     let id =
         REPLACE_RECEIPT.with(|slot| slot.borrow_mut().as_mut().and_then(|r| r.published.take()));
     (result, id)
+}
+
+#[cfg(feature = "full")]
+fn observe_move_stage(
+    path: &Path,
+    bytes: &[u8],
+    file: &std::fs::File,
+) -> io::Result<Option<String>> {
+    let callback = REPLACE_RECEIPT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let receipt = slot.as_mut()?;
+        if receipt.staged.is_some()
+            && crate::paths::same_path(&receipt.path, &crate::paths::canonical_or_absolute(path))
+            && receipt.digest == crate::update::sha256_hex(bytes)
+        {
+            receipt.staged.take()
+        } else {
+            None
+        }
+    });
+    let Some(checkpoint) = callback else {
+        return Ok(None);
+    };
+    let id = identity(file)?;
+    checkpoint(&id)?;
+    Ok(Some(id))
 }
 
 /// Lets an inherited whole-note writer request the move's publisher after the
@@ -1295,14 +1331,7 @@ fn replace_inner(
     }
     let (mut file, temp) = create_temporary(&target, old.as_ref())?;
     #[cfg(feature = "full")]
-    let staged_receipt = REPLACE_RECEIPT.with(|slot| {
-        slot.borrow().as_ref().and_then(|receipt| {
-            (crate::paths::same_path(&receipt.path, &crate::paths::canonical_or_absolute(&target))
-                && receipt.digest == crate::update::sha256_hex(bytes))
-            .then(|| identity(&file).ok())
-            .flatten()
-        })
-    });
+    let mut staged_receipt = None;
     let written = file
         .write_all(bytes)
         .and_then(|()| file.flush())
@@ -1313,6 +1342,14 @@ fn replace_inner(
             None => Ok(()),
         })
         .and_then(|()| check(&file));
+    #[cfg(feature = "full")]
+    let done = done.and_then(|()| {
+        if move_write {
+            Ok(())
+        } else {
+            observe_move_stage(&target, bytes, &file).map(|receipt| staged_receipt = receipt)
+        }
+    });
     drop(file);
     #[cfg(feature = "full")]
     let move_write = move_write || staged_receipt.is_some();

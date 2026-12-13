@@ -851,7 +851,7 @@ fn the_listing_budget_is_shared_by_all_groups_in_a_destructive_scan() {
     for group in [&one, &two] {
         write_file(group, "# Group\n\n- [Note](note.md)\n");
     }
-    let listed = listed_with_budget(&dir, [Ok(one), Ok(two)], |_| Ok(true), base_cost);
+    let listed = listed_with_budget(&dir, [Ok(one), Ok(two)], |_| Ok(true), base_cost, false);
     assert!(!listed.complete);
     assert_eq!(listed.entries.len(), 1);
     std::fs::remove_dir_all(dir).unwrap();

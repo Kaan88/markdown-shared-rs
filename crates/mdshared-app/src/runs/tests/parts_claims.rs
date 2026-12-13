@@ -127,10 +127,10 @@ fn a_library_entry_that_cannot_be_read_makes_the_listing_incomplete() {
             }
         }
     };
-    let whole = listed_from(&m.library, entries(false), is_file(|| Ok(true)));
+    let whole = listed_from(&m.library, entries(false), is_file(|| Ok(true)), false);
     assert!(whole.complete);
     assert_eq!(whole.entries.len(), 1, "the source's line in the inbox");
-    let broken = listed_from(&m.library, entries(true), is_file(|| Ok(true)));
+    let broken = listed_from(&m.library, entries(true), is_file(|| Ok(true)), false);
     assert!(!broken.complete, "an entry that could not be read");
     let mut with_hidden = entries(false);
     with_hidden.push(Ok(hidden.clone()));
@@ -138,6 +138,7 @@ fn a_library_entry_that_cannot_be_read_makes_the_listing_incomplete() {
         &m.library,
         with_hidden,
         is_file(|| Err(io::Error::from(io::ErrorKind::PermissionDenied))),
+        false,
     );
     assert!(!denied.complete, "a .md name whose kind could not be asked");
     let mut with_hidden = entries(false);
@@ -146,6 +147,7 @@ fn a_library_entry_that_cannot_be_read_makes_the_listing_incomplete() {
         &m.library,
         with_hidden,
         is_file(|| Err(io::Error::from(io::ErrorKind::NotFound))),
+        false,
     );
     assert!(gone.complete, "a name gone since lists nothing");
     assert_eq!(gone.entries.len(), 1);

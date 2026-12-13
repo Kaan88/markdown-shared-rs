@@ -125,6 +125,12 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `<merge>` **mdshared-app** restores signed v1 Undo for the existing move callers and cross-volume
+  moves for legacy adapters that delegate to the toolkit's file creator. Move checkpoints protect
+  the original gate's staged writes, sync renamed directories on Unix, and reserve for 2,000-note
+  groups. Use `tree::listing_resolved` for ownership checks that must see differently named aliases.
+  [Library and run writes](features/release-library-run-writes.md).
+
 - `<merge>` **mdshared-app** binds unsigned v1 Undo to the ordered file pairs and exact rewrites
   shown in review. Display `LegacyMoveApproval::edits` with the resolved paths before confirming.
   Loose root-level notes and byte-preserving moves remain eligible. Whole-library Undo that would
