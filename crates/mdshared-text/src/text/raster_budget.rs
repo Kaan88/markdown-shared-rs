@@ -29,7 +29,7 @@ pub(super) fn outline(glyph: &Outline, budget: usize) -> bool {
 }
 
 pub(super) fn bitmap(font: FontRef<'_>, glyph: u16, size: f32, budget: usize) -> Option<u32> {
-    let (index, ppem, png) = if sbix_offset(font).is_some_and(|offset| offset != 0) {
+    let (index, ppem, (width, height)) = if sbix_offset(font).is_some_and(|offset| offset != 0) {
         let sbix = font.table(tag_from_bytes(b"sbix"))?;
         let (index, ppem, png) = select(sbix, 4, size, |entry| {
             let base = u32_at(entry, 0)? as usize;
@@ -40,7 +40,7 @@ pub(super) fn bitmap(font: FontRef<'_>, glyph: u16, size: f32, budget: usize) ->
             }
             (record.get(4..8)? == b"png ").then_some((ppem, &record[8..]))
         })?;
-        (index, ppem, png)
+        (index, ppem, png_dimensions(png)?)
     } else {
         let cblc = font.table(tag_from_bytes(b"CBLC"))?;
         let cbdt = font.table(tag_from_bytes(b"CBDT"))?;
@@ -49,16 +49,21 @@ pub(super) fn bitmap(font: FontRef<'_>, glyph: u16, size: f32, budget: usize) ->
         {
             return None;
         }
-        let (index, ppem, index_table) = select(cblc, 48, size, |entry| {
+        let (index, ppem, (depth, index_table)) = select(cblc, 48, size, |entry| {
             if !(u16_at(entry, 40)?..=u16_at(entry, 42)?).contains(&glyph) {
                 return None;
             }
-            Some((u16::from(entry[45]), cblc_subtable(cblc, entry, glyph)?))
+            Some((
+                u16::from(entry[45]),
+                (entry[46], cblc_subtable(cblc, entry, glyph)?),
+            ))
         })?;
-        (index, ppem, cbdt_png(cbdt, index_table, glyph)?)
+        (
+            index,
+            ppem,
+            cbdt_dimensions(cbdt, index_table, glyph, depth)?,
+        )
     };
-    let width = u32_at(png, 16)?;
-    let height = u32_at(png, 20)?;
     let ratio = size / f32::from(ppem);
     let scaled_w = (width as f32 * ratio) as u32;
     let scaled_h = (height as f32 * ratio) as u32;
@@ -69,6 +74,10 @@ pub(super) fn bitmap(font: FontRef<'_>, glyph: u16, size: f32, budget: usize) ->
         && fits(scaled_w, scaled_h, budget)
         && fits(scaled_w, height, budget))
     .then_some(index)
+}
+
+fn png_dimensions(png: &[u8]) -> Option<(u32, u32)> {
+    Some((u32_at(png, 16)?, u32_at(png, 20)?))
 }
 
 fn sbix_offset(font: FontRef<'_>) -> Option<u32> {
@@ -157,49 +166,84 @@ fn cblc_subtable<'a>(table: &'a [u8], strike: &[u8], glyph: u16) -> Option<(u16,
     None
 }
 
-fn cbdt_png<'a>(data: &'a [u8], (first, index): (u16, &[u8]), glyph: u16) -> Option<&'a [u8]> {
+fn cbdt_dimensions(
+    data: &[u8],
+    (first, index): (u16, &[u8]),
+    glyph: u16,
+    depth: u8,
+) -> Option<(u32, u32)> {
     let position = usize::from(glyph - first);
     let image_offset = u32_at(index, 4)?;
-    let offset = match u16_at(index, 0)? {
-        1 => u32_at(index, 8 + position * 4)?,
+    let (offset, extent) = match u16_at(index, 0)? {
+        1 => (u32_at(index, 8 + position * 4)?, None),
         2 => {
             index.get(12..20)?; // The strike's big metrics, also read by Swash.
-            u32_at(index, 8)?.checked_mul(position as u32)?
+            let size = u32_at(index, 8)?;
+            (size.checked_mul(position as u32)?, Some(size as usize))
         }
-        3 => u32::from(u16_at(index, 8 + position * 2)?),
-        4 => sparse_offset(index, glyph)?,
+        3 => (u32::from(u16_at(index, 8 + position * 2)?), None),
+        4 => {
+            let (start, end) = sparse_offset(index, glyph)?;
+            (u32::from(start), Some(usize::from(end - start)))
+        }
         _ => return None,
     };
     let record = data.get(image_offset.checked_add(offset)? as usize..)?;
-    let metrics = match u16_at(index, 2)? as u8 {
-        17 => 5,
-        18 => 8,
-        19 => 0,
-        _ => return None,
-    };
-    let len = u32_at(record, metrics)? as usize;
-    record.get(metrics + 4..)?.get(..len)
+    let record = record.get(..extent.unwrap_or(record.len()))?;
+    match u16_at(index, 2)? as u8 {
+        format @ (1 | 6) if depth == 32 => {
+            let metrics = if format == 1 { 5 } else { 8 };
+            let width = u32::from(*record.get(1)?);
+            let height = u32::from(*record.first()?);
+            let len = (width * height * 4) as usize;
+            record.get(metrics..)?.get(..len)?;
+            Some((width, height))
+        }
+        format @ (17..=19) => {
+            let metrics = [5, 8, 0][usize::from(format - 17)];
+            let len = u32_at(record, metrics)? as usize;
+            png_dimensions(record.get(metrics + 4..)?.get(..len)?)
+        }
+        _ => None,
+    }
 }
 
-fn sparse_offset(index: &[u8], glyph: u16) -> Option<u32> {
-    let (mut lo, mut hi) = (0usize, u32_at(index, 8)? as usize);
+fn sparse_offset(index: &[u8], glyph: u16) -> Option<(u16, u16)> {
+    let count = u32_at(index, 8)? as usize;
+    let pairs = index.get(12..)?.as_chunks::<4>().0;
+    let records = pairs.get(..count)?;
+    let target = records
+        .binary_search_by_key(&glyph, |pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .ok()?;
+    let expected = (
+        u16_at(&pairs[target], 2)?,
+        u16_at(pairs.get(target + 1)?, 2)?,
+    );
+    // The record array follows the count in the font. The pinned decoder starts
+    // at the count itself. Only use a strike if that search reaches the same data.
+    (swash_sparse_offset(index, glyph, count)? == expected).then_some(expected)
+}
+
+fn swash_sparse_offset(index: &[u8], glyph: u16, count: usize) -> Option<(u16, u16)> {
+    let (mut lo, mut hi) = (0usize, count);
     while lo < hi {
         let mid = lo.checked_add(hi)? / 2;
-        let pair = mid.checked_mul(4)?.checked_add(12)?;
+        let pair = mid.checked_mul(4)?.checked_add(8)?;
         match glyph.cmp(&u16_at(index, pair)?) {
             std::cmp::Ordering::Less => hi = mid,
             std::cmp::Ordering::Greater => {
                 // Swash 0.2.10 advances to mid + mid in this branch. A search which
                 // repeats or skips past the glyph must not reach its decoder.
-                let next = mid + mid;
+                let next = mid.checked_add(mid)?;
                 if next <= lo {
                     return None;
                 }
                 lo = next;
             }
             std::cmp::Ordering::Equal => {
-                let offset = u16_at(index, pair + 2)?;
-                return (u16_at(index, pair + 6)? > offset).then_some(u32::from(offset));
+                let offset = u16_at(index, pair.checked_add(2)?)?;
+                let end = u16_at(index, pair.checked_add(6)?)?;
+                return (end > offset).then_some((offset, end));
             }
         }
     }
@@ -281,22 +325,103 @@ mod tests {
     }
 
     fn cbdt_font(png: &[u8], sbix: Option<&[u8]>) -> Vec<u8> {
-        let mut cblc = vec![0; 76];
+        let mut record = vec![1, 1, 0, 1, 1];
+        record.extend_from_slice(&(png.len() as u32).to_be_bytes());
+        record.extend_from_slice(png);
+        let index = [0, 1, 0, 17, 0, 0, 0, 4, 0, 0, 0, 0];
+        cbdt_fixture(&record, &index, (1, 1), 32, sbix)
+    }
+
+    fn cbdt_fixture(
+        record: &[u8],
+        index: &[u8],
+        (first, last): (u16, u16),
+        depth: u8,
+        sbix: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let mut cblc = vec![0; 64];
         cblc[0..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
         cblc[4..8].copy_from_slice(&1u32.to_be_bytes());
         cblc[8..12].copy_from_slice(&56u32.to_be_bytes());
         cblc[16..20].copy_from_slice(&1u32.to_be_bytes());
-        cblc[48..56].copy_from_slice(&[0, 1, 0, 1, 16, 16, 32, 1]);
-        cblc[56..64].copy_from_slice(&[0, 1, 0, 1, 0, 0, 0, 8]);
-        cblc[64..72].copy_from_slice(&[0, 1, 0, 17, 0, 0, 0, 4]);
-        let mut cbdt = vec![0, 3, 0, 0, 1, 1, 0, 1, 1];
-        cbdt.extend_from_slice(&(png.len() as u32).to_be_bytes());
-        cbdt.extend_from_slice(png);
+        for offset in [48, 56] {
+            cblc[offset..offset + 2].copy_from_slice(&first.to_be_bytes());
+            cblc[offset + 2..offset + 4].copy_from_slice(&last.to_be_bytes());
+        }
+        cblc[52..56].copy_from_slice(&[16, 16, depth, 1]);
+        cblc[60..64].copy_from_slice(&8u32.to_be_bytes());
+        cblc.extend_from_slice(index);
+        let mut cbdt = vec![0, 3, 0, 0];
+        cbdt.extend_from_slice(record);
         let mut tables = vec![(b"CBDT", cbdt.as_slice()), (b"CBLC", cblc.as_slice())];
         if let Some(sbix) = sbix {
             tables.push((b"sbix", sbix));
         }
         font(&tables)
+    }
+
+    #[test]
+    fn a_sparse_cbdt_strike_must_reach_the_same_record_without_stalling() {
+        let record = [1, 1, 0, 1, 1, 21, 76, 41, 255];
+        // The decoder reads the zero high half of the count as glyph zero and
+        // would keep searching at index zero. The standard record has glyph one.
+        let stuck = [0, 4, 0, 1, 0, 0, 0, 4, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 9];
+        let bytes = cbdt_fixture(&record, &stuck, (1, 1), 32, None);
+        assert!(bitmap(FontRef::from_index(&bytes, 0).unwrap(), 1, 16.0, 64).is_none());
+
+        // With two records, the decoder starts at the first standard record.
+        let agreeing = [
+            0, 4, 0, 1, 0, 0, 0, 4, 0, 0, 0, 2, 0, 1, 0, 0, 0, 2, 0, 9, 0, 0, 0, 18,
+        ];
+        let records = record.repeat(2);
+        let bytes = cbdt_fixture(&records, &agreeing, (1, 2), 32, None);
+        assert_eq!(checked_and_original(&bytes, 1, 16.0), [21, 76, 41, 255]);
+    }
+
+    #[test]
+    fn a_sparse_cbdt_record_is_refused_when_swash_would_decode_a_different_range() {
+        // Both lookups find glyph zero. Swash uses 1..8 and the font says 8..17.
+        let index = [0, 4, 0, 1, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 8, 0, 0, 0, 17];
+        assert_eq!(swash_sparse_offset(&index, 0, 1), Some((1, 8)));
+        let record = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 21, 76, 41, 255];
+        let bytes = cbdt_fixture(&record, &index, (0, 0), 32, None);
+        assert!(bitmap(FontRef::from_index(&bytes, 0).unwrap(), 0, 16.0, 64).is_none());
+    }
+
+    #[test]
+    fn byte_aligned_cbdt_colours_match_swash_before_and_after_resize() {
+        for (format, metrics) in [(1, 5), (6, 8)] {
+            let mut record = vec![0; metrics];
+            record[..4].copy_from_slice(&[2, 2, 0, 2]);
+            record.extend_from_slice(&[
+                21, 76, 41, 255, 17, 63, 49, 240, 92, 31, 100, 233, 5, 71, 255, 255,
+            ]);
+            let index = [0, 1, 0, format, 0, 0, 0, 4, 0, 0, 0, 0];
+            let bytes = cbdt_fixture(&record, &index, (1, 1), 32, None);
+            assert_eq!(checked_and_original(&bytes, 1, 16.0), record[metrics..]);
+            assert_eq!(checked_and_original(&bytes, 1, 32.0).len(), 64);
+            let font = FontRef::from_index(&bytes, 0).unwrap();
+            assert!(bitmap(font, 1, 32.0, 63).is_none());
+            let short = cbdt_fixture(&record[..record.len() - 1], &index, (1, 1), 32, None);
+            assert!(bitmap(FontRef::from_index(&short, 0).unwrap(), 1, 16.0, 64).is_none());
+            let wrong_depth = cbdt_fixture(&record, &index, (1, 1), 8, None);
+            assert!(bitmap(FontRef::from_index(&wrong_depth, 0).unwrap(), 1, 16.0, 64).is_none());
+        }
+    }
+
+    fn checked_and_original(bytes: &[u8], glyph: u16, size: f32) -> Vec<u8> {
+        let font = FontRef::from_index(bytes, 0).unwrap();
+        let index = bitmap(font, glyph, size, 64).unwrap();
+        let mut context = ScaleContext::new();
+        let mut scaler = context.builder(font).size(size).build();
+        let checked = scaler
+            .scale_color_bitmap(glyph, StrikeWith::Index(index))
+            .unwrap();
+        let original = scaler
+            .scale_color_bitmap(glyph, StrikeWith::BestFit)
+            .unwrap();
+        assert_eq!(checked.data, original.data);
+        checked.data
     }
 
     #[test]

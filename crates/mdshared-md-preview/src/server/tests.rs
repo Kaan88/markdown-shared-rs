@@ -726,6 +726,53 @@ fn a_new_text_clears_the_selection_and_the_rectangles_follow_the_page() {
 }
 
 #[test]
+fn the_serve_loop_clears_the_previous_document_when_the_new_frame_cannot_be_published() {
+    let (requests, incoming) = mpsc::channel();
+    let (outgoing, updates) = mpsc::channel();
+    requests
+        .send(Request::View {
+            width: 200,
+            height: 100,
+            scale: 1.0,
+            dark: false,
+        })
+        .unwrap();
+    requests
+        .send(Request::Text {
+            text: "# Document A".into(),
+            base_dir: None,
+        })
+        .unwrap();
+    let worker = std::thread::spawn(move || {
+        serve(incoming, |update| {
+            FAIL_PIXEL_COPY.set(true);
+            outgoing.send(update).is_ok()
+        })
+    });
+    let deadline = std::time::Duration::from_secs(5);
+    let first = updates.recv_timeout(deadline).unwrap();
+    requests
+        .send(Request::Text {
+            text: "# Document B".into(),
+            base_dir: None,
+        })
+        .unwrap();
+    // Keep the request pipe open and send nothing more while the editor waits.
+    let second = updates.recv_timeout(deadline);
+    drop(requests);
+    worker.join().unwrap();
+    let second = second.unwrap();
+    let (mut pixels, mut size) = (Vec::new(), (0, 0));
+    assert!(first.apply(&mut pixels, &mut size));
+    assert!(!pixels.is_empty());
+    assert_eq!(second.answers, 1);
+    assert!(!second.is_ack());
+    assert!(second.apply(&mut pixels, &mut size));
+    assert_eq!(size, (0, 0));
+    assert!(pixels.is_empty());
+}
+
+#[test]
 fn the_loop_draws_once_for_everything_that_was_waiting() {
     let (tx, rx) = mpsc::channel();
     tx.send(Request::View {

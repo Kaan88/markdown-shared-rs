@@ -203,8 +203,8 @@ impl Update {
     }
 
     /// Applies the update to the editor's copy of the frame, `width * height * 4` bytes; a copy
-    /// of another size is replaced by a whole frame. False when the update needs a whole frame
-    /// and is only a band (the copy was lost): the caller asks again.
+    /// of another size is replaced by a whole frame. False when the frame cannot be applied
+    /// or its storage cannot be reserved. The old pixels and size are kept on failure.
     pub fn apply(&self, frame: &mut Vec<u8>, size: &mut (u32, u32)) -> bool {
         let Some((row, bytes)) = frame_bytes(
             self.width,
@@ -217,6 +217,11 @@ impl Update {
         };
         match self.band {
             None => {
+                if frame.capacity() < bytes
+                    && reserve(frame, bytes - frame.len(), ReceiveBuffer::Display).is_err()
+                {
+                    return false;
+                }
                 frame.clear();
                 frame.extend_from_slice(&self.pixels);
                 *size = (self.width, self.height);
@@ -242,6 +247,40 @@ impl Update {
             }
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReceiveBuffer {
+    Message,
+    Frame,
+    Picture,
+    Display,
+    Selection,
+    Text,
+}
+
+fn reserve<T>(buffer: &mut Vec<T>, count: usize, _kind: ReceiveBuffer) -> io::Result<()> {
+    #[cfg(test)]
+    let count = if FAIL_RESERVE.get() == Some(_kind) {
+        usize::MAX
+    } else {
+        count
+    };
+    buffer
+        .try_reserve_exact(count)
+        .map_err(|_| io::ErrorKind::OutOfMemory.into())
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_RESERVE: std::cell::Cell<Option<ReceiveBuffer>> = const { std::cell::Cell::new(None) };
+}
+
+fn copy_received(bytes: &[u8], kind: ReceiveBuffer) -> io::Result<Vec<u8>> {
+    let mut copy = Vec::new();
+    reserve(&mut copy, bytes.len(), kind)?;
+    copy.extend_from_slice(bytes);
+    Ok(copy)
 }
 
 fn frame_bytes(
@@ -329,7 +368,7 @@ impl Fields<'_> {
     }
 
     fn string(&mut self) -> io::Result<String> {
-        String::from_utf8(self.bytes()?.to_vec())
+        String::from_utf8(copy_received(self.bytes()?, ReceiveBuffer::Text)?)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "text is not UTF-8"))
     }
 }
@@ -365,7 +404,9 @@ fn read_message(r: &mut impl Read) -> io::Result<Option<(u32, Vec<u8>)>> {
             "message too long",
         ));
     }
-    let mut body = vec![0u8; len];
+    let mut body = Vec::new();
+    reserve(&mut body, len, ReceiveBuffer::Message)?;
+    body.resize(len, 0);
     r.read_exact(&mut body)?;
     Ok(Some((kind, body)))
 }
@@ -661,10 +702,11 @@ pub fn read_update(r: &mut impl Read) -> io::Result<Option<Update>> {
         let pixels = f.bytes()?;
         frame_bytes(width, height, shift, band, pixels.len())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid preview frame"))?;
-        let pixels = pixels.to_vec();
+        let pixels = copy_received(pixels, ReceiveBuffer::Frame)?;
         let selection = if f.u32()? != 0 {
             let n = f.count(16)?;
-            let mut rects = Vec::with_capacity(n);
+            let mut rects = Vec::new();
+            reserve(&mut rects, n, ReceiveBuffer::Selection)?;
             for _ in 0..n {
                 rects.push([f.f32()?, f.f32()?, f.f32()?, f.f32()?]);
             }
@@ -713,19 +755,20 @@ pub fn read_update(r: &mut impl Read) -> io::Result<Option<Update>> {
         // An update from a server that writes no picture ends here.
         let picture = if !f.0.is_empty() && f.u32()? != 0 {
             let (width, height, capped) = (f.u32()?, f.u32()?, f.u32()? != 0);
-            let picture = Picture {
-                width,
-                height,
-                rgba: f.bytes()?.to_vec(),
-                capped,
-            };
-            if !picture.is_whole() {
+            let rgba = f.bytes()?;
+            if !Picture::has_whole_pixels(width, height, rgba.len()) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "invalid preview picture",
                 ));
             }
-            Some(picture)
+            let rgba = copy_received(rgba, ReceiveBuffer::Picture)?;
+            Some(Picture {
+                width,
+                height,
+                rgba,
+                capped,
+            })
         } else {
             None
         };
@@ -916,6 +959,84 @@ mod tests {
 
     /// A picture goes over the pipe only when there is one: an update with none keeps the bytes
     /// it had before pictures were answered, and one from such a server reads as none.
+    #[test]
+    fn a_message_body_is_reserved_before_it_is_read() {
+        let mut data = &write_test_update()[..];
+        let original = data.len();
+        let error =
+            without_reservation(ReceiveBuffer::Message, || read_update(&mut data)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
+        assert_eq!(data.len(), original - 8);
+    }
+
+    #[test]
+    fn a_received_frame_copy_can_fail_to_reserve() {
+        let error = without_reservation(ReceiveBuffer::Frame, || {
+            read_update(&mut &write_test_update()[..])
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
+    }
+
+    #[test]
+    fn a_received_picture_copy_can_fail_to_reserve() {
+        let error = without_reservation(ReceiveBuffer::Picture, || {
+            read_update(&mut &write_test_update()[..])
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
+    }
+
+    #[test]
+    fn malformed_picture_dimensions_are_rejected_before_its_copy() {
+        let mut packet = write_test_update();
+        let width = packet.len() - 20;
+        packet[width..width + 4].copy_from_slice(&2u32.to_le_bytes());
+        let error = without_reservation(ReceiveBuffer::Picture, || {
+            read_update(&mut packet.as_slice())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_display_keeps_its_old_pixels_and_size_when_growth_fails() {
+        let update = read_update(&mut &write_test_update()[..]).unwrap().unwrap();
+        let mut pixels = vec![71; 4];
+        let mut size = (1, 1);
+        let result = without_reservation(ReceiveBuffer::Display, || {
+            update.apply(&mut pixels, &mut size)
+        });
+        assert!(!result);
+        assert_eq!(size, (1, 1));
+        assert_eq!(pixels, [71; 4]);
+    }
+
+    fn write_test_update() -> Vec<u8> {
+        let update = Update {
+            width: 64,
+            height: 1,
+            pixels: vec![61; 256],
+            picture: Some(Picture {
+                width: 1,
+                height: 1,
+                rgba: vec![50; 4],
+                capped: false,
+            }),
+            ..Update::default()
+        };
+        let mut packet = Vec::new();
+        write_update(&mut packet, &update).unwrap();
+        packet
+    }
+
+    fn without_reservation<T>(kind: ReceiveBuffer, operation: impl FnOnce() -> T) -> T {
+        FAIL_RESERVE.set(Some(kind));
+        let result = operation();
+        FAIL_RESERVE.set(None);
+        result
+    }
+
     #[test]
     fn preview_packets_stream_the_original_frame_and_picture_buffers() {
         struct PixelWrites<'a> {

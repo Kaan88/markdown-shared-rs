@@ -616,12 +616,8 @@ impl Server {
         self.selection_update(drew, drew && self.picture_geometry)
     }
 
-    fn selection_update(
-        &mut self,
-        drew: bool,
-        cached: bool,
-    ) -> (Option<Vec<[f32; 4]>>, Option<Copied>) {
-        let copied = std::mem::take(&mut self.copy).then(|| match (self.selected(), &self.doc) {
+    fn take_copy(&mut self) -> Option<Copied> {
+        std::mem::take(&mut self.copy).then(|| match (self.selected(), &self.doc) {
             (Some((from, to)), Some(doc)) => Copied {
                 text: doc
                     .text
@@ -631,7 +627,15 @@ impl Server {
                 html: mdshared_md_core::rich::selection_html(doc, from, to).unwrap_or_default(),
             },
             _ => Copied::default(),
-        });
+        })
+    }
+
+    fn selection_update(
+        &mut self,
+        drew: bool,
+        cached: bool,
+    ) -> (Option<Vec<[f32; 4]>>, Option<Copied>) {
+        let copied = self.take_copy();
         let look = self.selection_dirty || (drew && self.selected().is_some());
         self.selection_dirty = false;
         if !look {
@@ -656,10 +660,14 @@ impl Server {
     }
 
     /// Draws what changed since the last frame. `None` when nothing did, or before the pane's
-    /// size and a text are known.
+    /// size and a text are known. If a pixel copy fails, the next call tries a whole frame.
     pub fn frame(&mut self) -> Option<Update> {
+        self.draw_frame().ok().flatten()
+    }
+
+    fn draw_frame(&mut self) -> Result<Option<Update>, FrameUnavailable> {
         if !self.dirty {
-            return None;
+            return Ok(None);
         }
         let started = Instant::now();
         if self.picture_geometry
@@ -675,7 +683,7 @@ impl Server {
             }
         }
         let (Some(doc), Some(size)) = (&self.doc, self.size) else {
-            return None;
+            return Ok(None);
         };
         self.dirty = false;
         let frame = self
@@ -691,7 +699,7 @@ impl Server {
             None => &frame.bitmap.pixels[..],
             Some((_, 0)) if frame.shift == 0 => {
                 self.top = frame.top;
-                return None;
+                return Ok(None);
             }
             Some((first, count)) => {
                 &frame.bitmap.pixels[first as usize * row..(first + count) as usize * row]
@@ -704,7 +712,7 @@ impl Server {
             // The renderer has advanced, but the receiver still has its previous frame.
             self.whole = true;
             self.dirty = true;
-            return None;
+            return Err(FrameUnavailable);
         };
         self.whole = false;
         let total = self
@@ -712,7 +720,7 @@ impl Server {
             .page_layout()
             .map_or(0.0, |page| page.total_height());
         let line = self.line_at(top);
-        Some(Update {
+        Ok(Some(Update {
             width,
             height: rows,
             top,
@@ -730,9 +738,11 @@ impl Server {
             gap_y: None,
             block: None,
             picture: None,
-        })
+        }))
     }
 }
+
+struct FrameUnavailable;
 
 fn copy_pixels(pixels: &[u8]) -> Option<Vec<u8>> {
     let mut copy = Vec::new();
@@ -775,9 +785,17 @@ pub fn serve(requests: Receiver<Request>, mut send: impl FnMut(Update) -> bool) 
             }
             answers += 1;
         }
-        // Every batch is answered, a frame or an ack, so the editor knows nothing is pending.
-        let drawn = server.frame();
-        let (selection, copied) = server.selection_update(drawn.is_some(), server.picture_geometry);
+        // A failed publication replaces the display with an empty whole frame. An
+        // acknowledgement would leave the previous document on screen while idle.
+        let drawn = server.draw_frame();
+        let (selection, copied) = match drawn {
+            Err(FrameUnavailable) => {
+                server.shown.clear();
+                server.selection_dirty = true;
+                (Some(Vec::new()), server.take_copy())
+            }
+            _ => server.selection_update(matches!(drawn, Ok(Some(_))), server.picture_geometry),
+        };
         let update = Update {
             selection,
             copied,
@@ -787,8 +805,12 @@ pub fn serve(requests: Receiver<Request>, mut send: impl FnMut(Update) -> bool) 
             gap_y: server.gap_y(),
             picture: server.take_picture(),
             ..match drawn {
-                Some(update) => Update { answers, ..update },
-                None => Update::ack(answers),
+                Ok(Some(update)) => Update { answers, ..update },
+                Ok(None) => Update::ack(answers),
+                Err(FrameUnavailable) => Update {
+                    answers,
+                    ..Update::default()
+                },
             }
         };
         if !send(update) {

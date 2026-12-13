@@ -20,10 +20,16 @@ small frame. The renderer checks source bytes and clips the fitted frame before 
 JPEG and WebP channel expansion and GIF and WebP frame copies reserve their output
 fallibly. An allocation failure leaves a still image on screen or ends the animation.
 Starting a player shares the original encoded allocation with its decoder and later
-loops. A preview picture reply moves the pixels if it owns them and reserves before
+loops. The store moves owned input and reserves before copying borrowed input. If
+that reservation fails, the decoded still stays on screen. A preview picture reply
+moves the pixels if it owns them and reserves before
 copying a shared picture. Both whole updates and bands reserve their copies fallibly.
 The writer streams frame and picture bytes from those buffers into the preview pipe.
-The next preview request can get a whole update if a copy fails. The Markdown renderer
+On a failed frame copy the server sends an empty whole frame so an idle editor clears
+the previous page. The next request can get a fresh whole frame. The receiver reserves
+the message and pixel buffers fallibly, checks picture dimensions before copying RGBA,
+and preserves its existing framebuffer if replacement storage cannot be reserved.
+The Markdown renderer
 allocates a scroll band before shifting the retained rows. If that allocation fails,
 it repaints the retained viewport and publishes the whole frame at the new position.
 
@@ -38,12 +44,17 @@ The Markdown area filter keeps the existing integer weights and final rounding. 
 reduces the stronger shrink first, caches the shared first-pass row, and streams the
 weights in 128-cell strips. A narrow source stretched on one axis and shrunk on the
 other is sampled before it is stretched. The UI painter also streams 128-cell strips.
-It broadcasts a shared footprint, reuses adjoining source rows or columns, and can
-shrink the rows before stretching a picture horizontally. It checks whether the
+It filters a shared horizontal footprint through the same two-row cache as a
+single column and broadcasts the result. It can shrink the rows before stretching
+a picture horizontally when the clipped source and output spans favour that order.
+It checks whether the
 original horizontal-first float sum could produce different bytes before emitting a
 reordered result. An ambiguous footprint is evaluated in the original order and the
-sum is reused across identical columns. The number of distinct ambiguous footprints
-determines the remaining repeated work.
+sum is reused across identical columns. An alpha interval that includes both zero
+and positive values also uses the exact sum. At tile boundaries the filter compares
+the first-pass and exact read counts with the original order. It uses the original
+order for the remaining tiles if reordering stops paying. The horizontal-first
+work itself can still be large on a tall source stretched over many distinct columns.
 
 Thumbnails open sources and cache entries as regular files, with a nonblocking open
 on Unix, and enforce the byte limit on the opened handle. Cached reads update that
@@ -54,8 +65,11 @@ created, including DirectWrite masks. Drawing intersects coordinates in 64 bits 
 advances by the cached stride. Colour rasterization checks the outline or bitmap
 geometry before asking Swash to allocate. A large em can still contain a small glyph.
 The bitmap check follows Swash's strike order, including a one-hop `sbix` duplicate,
-and checks the selected PNG header plus its scaled output and resize scratch dimensions.
-Other strikes do not affect a glyph at the requested size.
+and checks the selected PNG header or the metrics and payload of a byte-aligned
+32-bit CBDT record before checking output and resize scratch dimensions. Sparse
+CBDT records must reach the same byte range in the font layout and in the pinned
+Swash lookup. A lookup that would stall or choose another range uses the glyph
+fallback. Other strikes do not affect a glyph at the requested size.
 
 ## Application paths
 
@@ -138,7 +152,50 @@ mutations and passed in the unmodified release workspace suite.
 | `excess_bytes_read_after_the_handle_check_are_refused` | Omit the final size check |
 | `a_thumbnail_source_replaced_with_a_fifo_is_refused_without_waiting` (Unix) | A blocking open misses the receive deadline. An open without the regular-file check returns the wrong result |
 
-## Verification
+## Fourth review
+
+The Windows release workspace passed 5,918 tests with 155 ignored. The combined
+UI features, host-only and preview-server runs passed 667, 396 and 53 tests.
+Formatting, six Windows Clippy runs and the catalogue, unsafe-code and
+app-documentation checks passed. The four changed crates passed the release
+Linux cross-check from Windows with a `pkg-config` stub. Linux and macOS runtime
+tests and application windows were outside this run.
+
+All 14 cases below passed in the Windows release profile and failed with their
+individual fixes undone in that profile. The allocation seam supplies an
+impossible reservation size to the selected buffer, so failures occur at
+reservation before the code touches that buffer.
+
+| Regression test | Single mutation |
+|---|---|
+| `the_serve_loop_clears_the_previous_document_when_the_new_frame_cannot_be_published` | Send the usual acknowledgement instead of the empty whole frame |
+| `a_message_body_is_reserved_before_it_is_read` | Grow the message body without a fallible reservation |
+| `a_received_frame_copy_can_fail_to_reserve` | Copy the frame with `to_vec` |
+| `a_received_picture_copy_can_fail_to_reserve` | Copy the received picture with `to_vec` |
+| `malformed_picture_dimensions_are_rejected_before_its_copy` | Copy the picture before checking dimensions |
+| `a_display_keeps_its_old_pixels_and_size_when_growth_fails` | Replace the displayed pixels without reserving first |
+| `a_sparse_cbdt_strike_must_reach_the_same_record_without_stalling` | Read the standard record position when predicting the pinned search |
+| `a_sparse_cbdt_record_is_refused_when_swash_would_decode_a_different_range` | Accept the record despite the byte range disagreement |
+| `byte_aligned_cbdt_colours_match_swash_before_and_after_resize` | Reject byte-aligned colour records in the geometry preflight |
+| `a_remote_animation_keeps_its_decoded_still_when_the_body_copy_fails` | Reserve the borrowed body infallibly |
+| `an_owned_animation_body_moves_even_when_borrowed_bytes_cannot_be_reserved` | Clone the owned buffer |
+| `one_visible_column_reuses_the_horizontal_row_when_enlarging_vertically` | Refilter the source row at every destination row |
+| `a_tile_that_costs_as_much_as_horizontal_filtering_ends_speculation` | Omit the exact neighbour reads from the work comparison |
+| `a_straight_colour_interval_crossing_zero_alpha_uses_the_exact_sum` | Accept matching conversion endpoints across zero alpha |
+
+An optimized Windows headless executable built with `panic = "abort"` ran ten
+alternating draws against `a72bbd6d`. The 4,000 × 1 source drawn at 1 × 4,500
+went from 25.4 ms to 171 µs, with 4,000 source reads instead of 18 million.
+The reverse case took 76 µs before and 100 µs after. The 3 × 4,000 source drawn
+at 4,500 × 1 took 8.94 ms before and 8.93 ms after. A 512 × 384 source drawn at
+381 × 256 took 3.00 ms before and 3.02 ms after. All four comparisons matched
+byte for byte. The executable also matched prepared and composited output at
+143,710 pixels across 160 generated geometries. These are filter timings on a
+machine handling other builds. A separate regression counts 2,048 first-pass
+reads and 262,144 exact-neighbour reads before switching to horizontal-first
+filtering in a 400-column clip where all transposed results require correction.
+
+## Third review verification
 
 All 20 follow-up cases passed in the Windows release suite and failed with their
 individual fixes undone in the release profile. Each row identifies the one

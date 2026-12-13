@@ -153,6 +153,7 @@ pub(super) struct Scaled<'a> {
     draw: (i32, i32),
     x: std::ops::Range<i32>,
     y: std::ops::Range<i32>,
+    exact_reads: std::cell::Cell<u64>,
 }
 
 impl<'a> Scaled<'a> {
@@ -178,6 +179,7 @@ impl<'a> Scaled<'a> {
             draw: (dw, dh),
             x: vx0 - x0..vx1 - x0,
             y: vy0 - y0..vy1 - y0,
+            exact_reads: std::cell::Cell::new(0),
         })
     }
 
@@ -203,9 +205,12 @@ impl<'a> Scaled<'a> {
         let [lr, lg, lb, la] = bounds.low;
         let [hr, hg, hb, ha] = bounds.high;
         // RGB increases with premultiplied colour and decreases with alpha.
-        let low = bytes([lr, lg, lb, ha]);
-        if low == bytes([hr, hg, hb, la]) {
-            return low;
+        // Dividing by alpha to recover straight colour is discontinuous at zero.
+        if la > 0.0 || ha == 0.0 {
+            let low = bytes([lr, lg, lb, ha]);
+            if low == bytes([hr, hg, hb, la]) {
+                return low;
+            }
         }
         if let Some(pixel) = bounds.exact.get() {
             return bytes(pixel);
@@ -224,6 +229,11 @@ impl<'a> Scaled<'a> {
     }
 
     fn exact_neighbours(&self, rows: Taps, sx: usize, last_weight: f32) -> [f32; 4] {
+        self.exact_reads.set(
+            self.exact_reads
+                .get()
+                .saturating_add(2 * rows.span().len() as u64),
+        );
         let stride = self.source.0 as usize;
         let mut sum = [0.0; 4];
         rows.samples(|sy, wy| {
@@ -240,9 +250,10 @@ impl<'a> Scaled<'a> {
 
     fn visit_with(
         &self,
-        mut sample: impl FnMut(usize, usize) -> [u8; 4],
+        sample: impl FnMut(usize, usize) -> [u8; 4],
         mut emit: impl FnMut(usize, usize, &[[f32; 4]], Option<&Bounds>),
     ) {
+        self.exact_reads.set(0);
         let (sw, sh) = self.source;
         let (dx, dy) = self.draw;
         let x_ratio = f64::from(sw) / f64::from(dx);
@@ -251,28 +262,44 @@ impl<'a> Scaled<'a> {
         let y = |row| Taps::new(row, y_ratio, sh);
         let left = x(self.x.start);
         let right = x(self.x.end - 1);
+        let source_columns = right.span().end - left.span().start;
+        let source_rows = y(self.y.end - 1).span().end - y(self.y.start).span().start;
+        // A shrinking footprint can share one source row with its neighbour.
+        let across_first = self.x.len() as u64 * source_rows as u64;
+        let down_first = (2 * source_columns as u64)
+            .saturating_mul(source_rows as u64 + self.y.len() as u64 - 1);
         if left == right {
-            // Every visible column has this footprint. Keep the horizontal-first
-            // arithmetic and broadcast the result, including across strip boundaries.
-            for (r, row) in self.y.clone().enumerate() {
-                let sum = horizontal_pixel(left, y(row), &mut sample);
-                let repeated = [sum; TILE];
-                for start in (0..self.x.len()).step_by(TILE) {
-                    emit(
-                        start,
-                        r,
-                        &repeated[..(self.x.len() - start).min(TILE)],
-                        None,
-                    );
-                }
-            }
-        } else if x_ratio < 1.0
-            && y_ratio > 1.0
-            && right.span().end - left.span().start < self.x.len()
-        {
+            // Filter one column with the normal source-row cache, then broadcast.
+            horizontal_pass(
+                self.x.start..self.x.start + 1,
+                self.y.clone(),
+                x,
+                y,
+                sample,
+                |_, r, pixels| {
+                    let repeated = [pixels[0]; TILE];
+                    for start in (0..self.x.len()).step_by(TILE) {
+                        emit(
+                            start,
+                            r,
+                            &repeated[..(self.x.len() - start).min(TILE)],
+                            None,
+                        );
+                    }
+                },
+            );
+        } else if x_ratio < 1.0 && y_ratio > 1.0 && down_first < across_first {
             // When columns multiply but rows shrink, filter each participating source
             // column once per strip of destination rows before mixing neighbours.
-            vertical_pass(self.x.clone(), self.y.clone(), x, y, sample, emit);
+            vertical_pass(
+                self.x.clone(),
+                self.y.clone(),
+                x,
+                y,
+                sample,
+                emit,
+                &self.exact_reads,
+            );
         } else {
             horizontal_pass(
                 self.x.clone(),
@@ -286,22 +313,6 @@ impl<'a> Scaled<'a> {
     }
 }
 
-fn horizontal_pixel(
-    cols: Taps,
-    rows: Taps,
-    mut sample: impl FnMut(usize, usize) -> [u8; 4],
-) -> [f32; 4] {
-    let mut sum = [0.0; 4];
-    rows.samples(|sy, wy| {
-        let mut across = [0.0; 4];
-        cols.samples(|sx, wx| add_pixel(&mut across, sample(sx, sy), wx));
-        for (dst, value) in sum.iter_mut().zip(across) {
-            *dst += value * wy;
-        }
-    });
-    sum
-}
-
 fn vertical_pass(
     x: std::ops::Range<i32>,
     y: std::ops::Range<i32>,
@@ -309,6 +320,7 @@ fn vertical_pass(
     vertical: impl Fn(i32) -> Taps,
     mut sample: impl FnMut(usize, usize) -> [u8; 4],
     mut emit: impl FnMut(usize, usize, &[[f32; 4]], Option<&Bounds>),
+    exact_reads: &std::cell::Cell<u64>,
 ) {
     for start in y.clone().step_by(TILE) {
         let count = (y.end - start).min(TILE as i32) as usize;
@@ -318,8 +330,13 @@ fn vertical_pass(
         let mut estimates: [([f32; 4], Option<Bounds>); TILE] =
             std::array::from_fn(|_| ([0.0; 4], None));
         let mut last = None;
+        let mut first_reads = 0u64;
+        let exact_start = exact_reads.get();
+        let mut original_columns = 0u64;
+        let source_rows = (rows[count - 1].span().end - rows[0].span().start) as u64;
         for (col, dest_x) in x.clone().enumerate() {
             let taps = horizontal(dest_x);
+            original_columns += taps.span().len() as u64;
             if last != Some(taps) {
                 last = Some(taps);
                 let Taps::Neighbours { first, last_weight } = taps else {
@@ -332,6 +349,7 @@ fn vertical_pass(
                         for (out, rows) in
                             columns[slot][..count].iter_mut().zip(rows.iter().copied())
                         {
+                            first_reads += rows.span().len() as u64;
                             *out = Column::sample(rows, |y| sample(source_x, y));
                         }
                     }
@@ -354,6 +372,42 @@ fn vertical_pass(
                     std::slice::from_ref(pixel),
                     bounds.as_ref(),
                 );
+            }
+            // Compare both kinds of reads after each tile. The double-precision
+            // first pass also tracks roundoff, so charge it twice. Finish the
+            // unpainted rectangles in the original order when this stops paying.
+            if ((col + 1).is_multiple_of(TILE) || dest_x + 1 == x.end)
+                && first_reads
+                    .saturating_mul(2)
+                    .saturating_add(exact_reads.get() - exact_start)
+                    >= original_columns.saturating_mul(source_rows)
+            {
+                let next_col = dest_x + 1;
+                let next_row = start + count as i32;
+                horizontal_pass(
+                    next_col..x.end,
+                    start..next_row,
+                    &horizontal,
+                    &vertical,
+                    &mut sample,
+                    |col, row, pixels| {
+                        emit(
+                            (next_col - x.start) as usize + col,
+                            (start - y.start) as usize + row,
+                            pixels,
+                            None,
+                        )
+                    },
+                );
+                horizontal_pass(
+                    x.clone(),
+                    next_row..y.end,
+                    horizontal,
+                    vertical,
+                    sample,
+                    |col, row, pixels| emit(col, (next_row - y.start) as usize + row, pixels, None),
+                );
+                return;
             }
         }
     }
@@ -458,6 +512,76 @@ mod tests {
     }
 
     #[test]
+    fn one_visible_column_reuses_the_horizontal_row_when_enlarging_vertically() {
+        let rgba = pixels(4000, 1);
+        let image = Scaled::take(&rgba, (4000, 1), (0, 0, 1, 4500), (0, 0, 1, 4500)).unwrap();
+        let expected = horizontal_first(&image, 0, 0);
+        let mut reads = 0;
+        let mut drawn = 0;
+        image.visit_with(
+            |x, _| {
+                reads += 1;
+                image.pixels[x]
+            },
+            |_, _, strip, bounds| {
+                assert!(bounds.is_none());
+                assert_eq!(straight(strip[0]), expected);
+                drawn += strip.len();
+            },
+        );
+        assert_eq!((reads, image.exact_reads.get(), drawn), (4000, 0, 4500));
+    }
+
+    #[test]
+    fn a_tile_that_costs_as_much_as_horizontal_filtering_ends_speculation() {
+        let rgba = [1, 2, 3, 255].repeat(2048);
+        let image = Scaled::take(&rgba, (2, 1024), (0, 0, 1026, 2), (300, 0, 700, 2)).unwrap();
+        let alpha_is_opaque = |pixel: [f32; 4]| [0, 0, 0, u8::from(pixel[3] >= 1.0)];
+        let mut reads = 0;
+        let (mut speculative, mut original) = (0, 0);
+        image.visit_with(
+            |x, y| {
+                reads += 1;
+                image.pixels[y * 2 + x]
+            },
+            |x, y, strip, bounds| {
+                if bounds.is_some() {
+                    speculative += strip.len();
+                } else {
+                    original += strip.len();
+                }
+                for (i, &pixel) in strip.iter().enumerate() {
+                    assert_eq!(
+                        image.rounded(x + i, y, pixel, bounds, alpha_is_opaque),
+                        [0, 0, 0, 1]
+                    );
+                }
+            },
+        );
+        assert_eq!((speculative, original), (128 * 2, 272 * 2));
+        assert_eq!(image.exact_reads.get(), 128 * 1024 * 2);
+        assert_eq!(reads, (2 + 272 * 2) * 1024);
+    }
+
+    #[test]
+    fn a_straight_colour_interval_crossing_zero_alpha_uses_the_exact_sum() {
+        let rgba = [255, 0, 0, 1, 0, 0, 0, 0];
+        let image = Scaled::take(&rgba, (2, 1), (0, 0, 4, 1), (0, 0, 4, 1)).unwrap();
+        let bounds = Bounds {
+            low: [0.0; 4],
+            high: [1.0, 0.0, 0.0, 0.0019],
+            exact: std::cell::Cell::new(None),
+        };
+        let expected = horizontal_first(&image, 2, 0);
+        assert_eq!(expected, [255, 0, 0, 0]);
+        assert_eq!(
+            image.rounded(2, 0, [0.0; 4], Some(&bounds), straight),
+            expected
+        );
+        assert_eq!(image.exact_reads.get(), 2);
+    }
+
+    #[test]
     fn shrinking_rows_first_reuses_columns_and_matches_the_horizontal_first_bytes() {
         let (sw, sh) = (3, 1537);
         let rgba = pixels(sw, sh);
@@ -501,5 +625,6 @@ mod tests {
             }
         });
         assert!(differs_without_correction);
+        assert!(image.exact_reads.get() > 0);
     }
 }
