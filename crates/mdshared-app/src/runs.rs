@@ -54,6 +54,15 @@ pub const KEEP_DAYS: u64 = 90;
 /// A record bigger than this is not one of ours.
 pub(crate) const RECORD_MAX: u64 = 4 * 1024 * 1024;
 
+#[cfg(test)]
+type MoveRecordHook = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MOVE_RECORD_PUBLISHED: std::cell::RefCell<Option<MoveRecordHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// The record format this program writes and reads. A record of a later version is not read, not
 /// acted on, and never deleted: it is shown as written by a newer version.
 pub const RECORD_VERSION: u32 = 1;
@@ -1438,14 +1447,25 @@ impl Record {
     }
 
     pub(crate) fn create_locked(&self, library: &Path) -> io::Result<(PathBuf, RunLock)> {
+        self.create_locked_reporting(library, &mut None)
+    }
+
+    pub(crate) fn create_locked_reporting(
+        &self,
+        library: &Path,
+        published: &mut Option<PathBuf>,
+    ) -> io::Result<(PathBuf, RunLock)> {
         let base = record_library(library);
         let library = base.as_ref();
         let dir = library.join(RUNS_DIR);
-        std::fs::create_dir_all(&dir)?;
         let stem = stamp(self.started_secs, self.kind);
         let text = if self.version == RECORD_VERSION_MOVE_OWNERS {
-            seal::move_checkpoint(self.to_json(library))?
+            let text = seal::move_checkpoint(self.to_json(library))?;
+            crate::files::create_move_parents(&dir)?;
+            crate::files::sync_move_directory(&dir)?;
+            text
         } else {
+            std::fs::create_dir_all(&dir)?;
             seal::for_new(self, library, self.to_json(library))
         };
         for n in highest_number(&dir, &stem)?.saturating_add(1)..=RECORD_NUMBERS {
@@ -1461,7 +1481,14 @@ impl Record {
             match create_new(&path, text.as_bytes()) {
                 Ok(()) => {
                     if self.version == RECORD_VERSION_MOVE_OWNERS {
-                        crate::files::sync_move_ancestry(&path)?;
+                        *published = Some(path.clone());
+                        #[cfg(test)]
+                        MOVE_RECORD_PUBLISHED.with(|hook| {
+                            if let Some(hook) = hook.borrow_mut().take() {
+                                hook(&path);
+                            }
+                        });
+                        crate::files::sync_move_directory(&dir)?;
                     }
                     return Ok((path, lock));
                 }

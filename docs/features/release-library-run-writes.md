@@ -76,7 +76,9 @@ supply stable identity can cause a refusal. Reservation uses the resolved parent
 containment preflight, with exact canonical spellings even on Windows and macOS. Move and
 rollback recheck both parents immediately before transferring
 a file. Undo accounts for every recorded group edit
-before the first reverse transfer. The Undo gate checks both copies of a resumed transfer
+before the first reverse transfer. On retry, a partial rewrite's receipt authenticates the
+group for the remaining listing edits. Undo checks the returned notes' listings before closing.
+The Undo gate checks both copies of a resumed transfer
 when it will remove one. Undo checks current groups and listings before retiring a copy
 after a gate has released and reacquired its library locks. An outside note kept by library
 policy is a completed decision. `recoverable_move_folders` lists proved empty folders that
@@ -88,8 +90,11 @@ Before retiring a cross-volume source, the toolkit flushes the published survivo
 syncs the directory after publication and syncs the survivor's resolved ancestry through the
 filesystem root before source removal. This includes ancestors created while setting up
 the destination library lock or journal. A sync failure keeps both copies and appears in
-the report. Move checkpoints require a successful directory sync on Unix before the
-next mutation. Windows uses `FlushFileBuffers` for the file and requests
+the report. Move setup persists the directories it creates and the first journal's own directory
+entry. If that last sync fails, the start error includes the published journal in
+`Report::record_path` for review. A retry checks the journal directory before creating another
+record. Move checkpoints require a successful directory sync on Unix before the next mutation.
+Windows uses `FlushFileBuffers` for the file and requests
 `MOVEFILE_WRITE_THROUGH` for move publications, including link rewrites and checkpoints.
 Microsoft documents the move flag's flush guarantee for copy-and-delete operations.
 Windows parent and ancestor persistence is best effort. [FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers), [MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw).
@@ -103,8 +108,12 @@ signed v1 moves. Migrate review and confirmation together at the pin move. Re-re
 changed file even when its digest still matches. Version 3 records the line numbers
 of changed note links and checks the reconstructed original digest. If a rewrite grew
 past the normal note limit, Undo reads up to the signed length and verifies the digest
-before parsing. Undo keeps a referring note when a target of its original links cannot
-return. Present conflicts for explicit resolution. Version 1 directories stay in place.
+before parsing. Signed v1 review can verify an expanded note within the same recovery bound
+and carries its verified length into the upgraded record. For moves with link carry,
+Undo keeps a referring note when an original target cannot return, and keeps a target
+that is still linked from a note that stays. If a resumed note is already back with a
+pending link edit, its kept result names its actual location. Present conflicts for
+explicit resolution. Version 1 directories stay in place.
 
 Version 3 journals from unpublished pins of this branch are unsupported.
 
@@ -117,9 +126,9 @@ publication and can run on a worker. A custom disk adapter returns true from
 after the adapter's own checks. The receipt identifies the staged directory before its
 exclusive publication. The checked entry points require these hooks for proof-aware
 directory or cross-volume work. The original `write` and `write_at` can still finish an
-initial cross-volume move that needs no group or note-link rewrite with the legacy
+initial cross-volume move that needs no group or note-link rewrite or paired history with the legacy
 hooks and their path-based checks. Use a receipt-capable adapter for cross-volume group
-moves and notes with link carry enabled. Read-back
+moves, notes with link carry enabled, and paired history records and step logs. Read-back
 from those hooks records only the digest. Later Undo and rollback keep such copies
 because they lack creator proof. Folders made through the legacy hook are reported as kept.
 History files travel under both libraries' run locks. A step log follows its proved
@@ -155,7 +164,8 @@ or work per keystroke or scroll frame.
 ## Verification
 
 On Windows with Rust 1.99.1, formatting and all five release Clippy configurations
-passed. The release workspace passed 5,962 tests with 155 ignored. The prescribed
+passed. The release workspace rerun passed 5,974 tests with 155 ignored. The first run
+had one failure in the updater's threaded installation test. The prescribed
 combined UI feature filters passed 667 tests with 11 ignored. The host-only and preview-server
 suites passed 396 and 43 tests respectively. The renderer golden used Cargo's
 intermediate engine executable through `MDV_ENGINE`. The catalogue, unsafe-use and
@@ -197,6 +207,12 @@ checkpoint publication, the directory handle flush itself, early refusal for leg
 cross-volume rewrites, unchanged identical link lines, a note that grew past 8 MiB,
 exact canonical parents, dependent notes during review and transfer failure, absent
 staging paths, and the write-through flags for editing files and checkpoints.
+
+Round 8's sixteen reversion checks covered retrying a partial group rewrite and checking
+its final listings, expanded signed v1 notes and their saved lengths, working links in kept
+notes, the actual path and pending edit of a resumed note, paired history, link-carry opt-in,
+proof reuse and revalidation, setup directory sync and published-journal reporting, and
+exact resolved containment.
 
 Linux x86-64 and Intel macOS were type-checked on Windows, including Linux without default
 features. Native Unix behavior and both applications at the new pin still need runtime

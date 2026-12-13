@@ -2017,6 +2017,7 @@ struct ExecRow {
     resumed: Option<Resumed>,
     reviewed_source: Option<Proof>,
     history: bool,
+    paired_history: bool,
     group: bool,
     /// Other Undo rows that restore this note's link destinations.
     dependencies: Vec<usize>,
@@ -2028,7 +2029,7 @@ impl ExecRow {
     }
 
     fn needs_copy_receipt(&self) -> bool {
-        self.group || self.links
+        self.group || self.links || self.paired_history
     }
 }
 
@@ -2050,6 +2051,12 @@ struct Proof {
 impl Proof {
     fn read(path: &Path) -> Option<Self> {
         use std::io::Read;
+        #[cfg(test)]
+        MOVE_PROOF_READ.with(|slot| {
+            if let Some(read) = slot.borrow().as_ref() {
+                read(path);
+            }
+        });
         let mut file = crate::files::open_regular(path, false).ok()?;
         let owner = crate::files::identity(&file).ok()?;
         if file.metadata().ok()?.len() > DIGEST_MAX_BYTES {
@@ -2182,7 +2189,12 @@ struct Journal<'a> {
 type MoveCheckpointHook = Box<dyn FnMut(&Record) -> bool>;
 
 #[cfg(test)]
+type MoveProofReadHook = Box<dyn Fn(&Path)>;
+
+#[cfg(test)]
 thread_local! {
+    static MOVE_PROOF_READ: std::cell::RefCell<Option<MoveProofReadHook>> =
+        const { std::cell::RefCell::new(None) };
     static MOVE_CHECKPOINT: std::cell::RefCell<Option<MoveCheckpointHook>> =
         const { std::cell::RefCell::new(None) };
     static BEFORE_FINAL_MOVE_MEMBERSHIP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
@@ -2201,14 +2213,7 @@ impl Journal<'_> {
         }
         if matches!(self.record.state, State::Done | State::Undone)
             && let Some(groups) = &self.final_groups
-            && let Err(failure) = check_final_groups(
-                &self.library,
-                self.record
-                    .moved
-                    .as_ref()
-                    .and_then(|moved| moved.library_from.as_deref()),
-                groups,
-            )
+            && let Err(failure) = self.check_final_groups(groups, report)
         {
             self.record.state = if self.undo {
                 State::UndoPending
@@ -2233,6 +2238,22 @@ impl Journal<'_> {
                 false
             }
         }
+    }
+
+    fn check_final_groups(
+        &self,
+        groups: &[(PathBuf, Proof)],
+        report: &Report,
+    ) -> Result<(), Failure> {
+        let moved = self.record.moved.as_ref();
+        let other = moved.and_then(|moved| moved.library_from.as_deref());
+        check_final_groups(&self.library, other, groups)?;
+        if self.undo
+            && let Some(moved) = moved
+        {
+            check_returned_listings(&self.library, &self.record, moved, &report.moved, groups)?;
+        }
+        Ok(())
     }
 
     fn remember(&mut self, path: &Path, step: &str, before: &str, after: &str) {
@@ -2713,9 +2734,10 @@ fn run(
                 break;
             }
         }
-        if journal.undo {
-            let forward = own.map_or(file.as_path(), |i| rows[i].from.as_path());
-            match undo_needs_edit(
+        let forward = own.map_or(file.as_path(), |i| rows[i].from.as_path());
+        let base_after = at.parent().unwrap_or(Path::new(""));
+        let base_before = if journal.undo {
+            match undo_group_base(
                 &journal.record,
                 forward,
                 &at,
@@ -2723,19 +2745,17 @@ fn run(
                 own.map(|i| &rows[i]),
                 false,
             ) {
-                Ok(false) => continue,
-                Ok(true) => {}
+                Ok(None) => continue,
+                Ok(Some(base)) => base,
                 Err(why) => {
                     journal.conflict(&at);
                     failure = Some(Failure { path: at, why });
                     break;
                 }
             }
-        }
-        let from = own.map_or(file.as_path(), |i| rows[i].from.as_path());
-        let base_before = from.parent().unwrap_or(Path::new(""));
-        let base_after = at.parent().unwrap_or(Path::new(""));
-        let forward = own.map_or(file.as_path(), |i| rows[i].from.as_path());
+        } else {
+            forward.parent().unwrap_or(Path::new(""))
+        };
         let prefer = setup.edits_for(forward);
         match plan_edits(&text, base_before, base_after, &map, &prefer, own) {
             Ok(Some(mut planned)) => {
@@ -3403,6 +3423,80 @@ fn check_final_groups(
     check_group_revisions(groups)
 }
 
+fn check_returned_listings(
+    library: &Path,
+    record: &Record,
+    moved: &Moved,
+    returned: &[(PathBuf, PathBuf)],
+    groups: &[(PathBuf, Proof)],
+) -> Result<(), Failure> {
+    let returned_notes = moved.files.iter().enumerate().filter(|(_, file)| {
+        file.kind == FileKind::Note
+            && returned
+                .iter()
+                .any(|(forward, _)| same_path(forward, &file.to))
+    });
+    let mut returned_notes = returned_notes.peekable();
+    if returned_notes.peek().is_none() {
+        return Ok(());
+    }
+    let listings: Vec<_> = std::iter::once(library)
+        .chain(moved.library_from.as_deref())
+        .map(runs::list_library)
+        .collect();
+    if listings.iter().any(|listing| !listing.complete) {
+        return Err(Failure {
+            path: library.to_path_buf(),
+            why: "The returned notes' listings could not be checked in full.".into(),
+        });
+    }
+    for (i, file) in returned_notes {
+        let named_at_home: Vec<_> = listings
+            .iter()
+            .flat_map(|list| runs::named_in(list, &file.from))
+            .collect();
+        let stale = listings
+            .iter()
+            .any(|list| !runs::named_in(list, &file.to).is_empty());
+        let missing = moved
+            .changes
+            .iter()
+            .filter(|change| change.row == Some(i) && change.edit.kind == ChangeKind::Note)
+            .any(|change| {
+                let returned_group = returned
+                    .iter()
+                    .find(|(at, _)| same_path(at, &change.file))
+                    .map(|(_, back)| back);
+                let rolled_back_group = moved
+                    .files
+                    .iter()
+                    .find(|group| {
+                        group.kind == FileKind::Library
+                            && same_path(&group.to, &change.file)
+                            && recorded_proof(record, &group.to, "forward-rollback-return")
+                                .is_some_and(|proof| {
+                                    groups.iter().any(|(path, current)| {
+                                        same_path(path, &group.from) && current == &proof
+                                    })
+                                })
+                    })
+                    .map(|group| &group.from);
+                let group = returned_group.or(rolled_back_group).unwrap_or(&change.file);
+                !named_at_home.iter().any(|line| {
+                    same_path(&line.file, group)
+                        && sections_eq(&line.sections, &change.edit.sections)
+                })
+            });
+        if stale || missing {
+            return Err(Failure {
+                path: file.from.clone(),
+                why: "A group does not list this returned note at its original path.".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn move_group_revisions(
     setup: &Setup<'_>,
     rows: &[ExecRow],
@@ -3887,7 +3981,7 @@ fn lock_move_libraries(
     dirs.sort();
     dirs.dedup_by(|a, b| same_path(a, b));
     dirs.iter()
-        .map(|dir| library::LibraryLock::for_update(dir))
+        .map(|dir| library::LibraryLock::for_move(dir))
         .collect()
 }
 
@@ -4132,7 +4226,7 @@ fn preflight_files(
             ));
         }
         let parent = destination_parent(&row.to, &library_root, home_root.as_deref())?;
-        let in_library = same_path(&parent, &library_root);
+        let in_library = parent == library_root;
         parents.insert(row.to.clone(), parent);
         parents.insert(row.from.clone(), move_parent(&row.from)?);
         match row.kind {
@@ -4149,9 +4243,7 @@ fn preflight_files(
                     "{name} is a library file and belongs in the library folder."
                 ));
             }
-            FileKind::Record
-                if !same_path(&parents[&row.to], &library_root.join(runs::RUNS_DIR)) =>
-            {
+            FileKind::Record if parents[&row.to] != library_root.join(runs::RUNS_DIR) => {
                 return Err(format!(
                     "{name} is a record and belongs in the records' folder."
                 ));
@@ -4298,10 +4390,7 @@ fn move_parent(path: &Path) -> Result<PathBuf, String> {
 
 fn destination_parent(to: &Path, library: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
     let parent = move_parent(to)?;
-    if to.is_absolute()
-        && !has_parent_dir(to)
-        && (under(&parent, library) || home.is_some_and(|base| under(&parent, base)))
-    {
+    if to.is_absolute() && !has_parent_dir(to) && move_parent_inside(&parent, library, home) {
         Ok(parent)
     } else {
         Err(format!(
@@ -4309,6 +4398,10 @@ fn destination_parent(to: &Path, library: &Path, home: Option<&Path>) -> Result<
             shown(to)
         ))
     }
+}
+
+fn move_parent_inside(parent: &Path, library: &Path, home: Option<&Path>) -> bool {
+    parent.starts_with(library) || home.is_some_and(|root| parent.starts_with(root))
 }
 
 // ---- a write -----------------------------------------------------------------------------------
@@ -4501,16 +4594,30 @@ fn same_move_volume(row: &ExecRow) -> bool {
 
 fn copy_receipt_required(row: &ExecRow) -> String {
     format!(
-        "{} needs a receipt-capable disk adapter for a cross-volume move with edits.",
+        "{} needs a receipt-capable disk adapter for a cross-volume move with edits or paired history.",
         shown(&row.from)
     )
 }
 
-fn check_legacy_edit_copies(rows: &[ExecRow], files: &dyn Files) -> Result<(), String> {
-    if !files.provides_move_proofs()
-        && let Some(row) = rows
-            .iter()
-            .find(|row| row.needs_copy_receipt() && row.resumed.is_none() && !same_move_volume(row))
+fn check_legacy_edit_copies(rows: &mut [ExecRow], files: &dyn Files) -> Result<(), String> {
+    if files.provides_move_proofs() {
+        return Ok(());
+    }
+    for i in 0..rows.len() {
+        if rows[i].is_history_log() {
+            let record = rows[i].from.with_extension("json");
+            if let Some(j) = rows
+                .iter()
+                .position(|row| row.history && same_path(&row.from, &record))
+            {
+                rows[i].paired_history = true;
+                rows[j].paired_history = true;
+            }
+        }
+    }
+    if let Some(row) = rows
+        .iter()
+        .find(|row| row.needs_copy_receipt() && row.resumed.is_none() && !same_move_volume(row))
     {
         return Err(copy_receipt_required(row));
     }
@@ -4635,6 +4742,7 @@ fn write_at_groups(
             resumed: None,
             reviewed_source: None,
             history: r.kind == FileKind::Record,
+            paired_history: false,
             group: r.kind == FileKind::Library,
             dependencies: Vec::new(),
         });
@@ -4660,6 +4768,7 @@ fn write_at_groups(
                 resumed: None,
                 reviewed_source: None,
                 history: false,
+                paired_history: false,
                 group: false,
                 dependencies: Vec::new(),
             });
@@ -4735,7 +4844,7 @@ fn write_at_groups(
         report.start_error = Some(error);
         return report;
     }
-    if let Err(error) = check_legacy_edit_copies(&rows, files) {
+    if let Err(error) = check_legacy_edit_copies(&mut rows, files) {
         report.start_error = Some(error);
         return report;
     }
@@ -4806,13 +4915,17 @@ fn write_at_groups(
         report.start_error = Some(error.to_string());
         return report;
     }
-    let (record_path, lock) = match record.create_locked(&req.library) {
-        Ok(created) => created,
-        Err(e) => {
-            report.start_error = Some(format!("The run could not start: {e}"));
-            return report;
-        }
-    };
+    let (record_path, lock) =
+        match record.create_locked_reporting(&req.library, &mut report.record_path) {
+            Ok(created) => created,
+            Err(e) => {
+                if let Some(path) = &report.record_path {
+                    report.record = runs::load(path, &req.library);
+                }
+                report.start_error = Some(format!("The run could not start: {e}"));
+                return report;
+            }
+        };
     if let Err(error) = runs::require_signed_move(&record_path) {
         report.start_error = Some(error.to_string());
         return report;
@@ -4915,6 +5028,23 @@ struct UndoFiles {
     moved: Moved,
     parents: MoveParents,
     dependencies: std::collections::BTreeMap<usize, BTreeSet<usize>>,
+    old_targets: Vec<(PathBuf, Proof)>,
+}
+
+#[derive(Default)]
+struct UndoProofs(std::collections::BTreeMap<PathBuf, Option<Proof>>);
+
+impl UndoProofs {
+    fn read(&mut self, path: &Path) -> Option<Proof> {
+        self.0
+            .entry(path.to_path_buf())
+            .or_insert_with(|| Proof::read(path))
+            .clone()
+    }
+
+    fn matches(&mut self, path: &Path, expected: &Proof) -> bool {
+        self.read(path).as_ref() == Some(expected)
+    }
 }
 
 fn reach_of(record: &Record, library: &Path) -> Result<(UndoFiles, Vec<usize>), String> {
@@ -4945,7 +5075,11 @@ fn reach_of(record: &Record, library: &Path) -> Result<(UndoFiles, Vec<usize>), 
             path.display()
         )
     };
-    if !record.group.file.as_os_str().is_empty() && !reach.is_library_file(&record.group.file) {
+    let library_root = crate::paths::canonical_parent_join(library).map_err(|e| e.to_string())?;
+    if !record.group.file.as_os_str().is_empty()
+        && (!reach.is_library_file(&record.group.file)
+            || move_parent(&record.group.file)? != library_root)
+    {
         return Err(outside(&record.group.file));
     }
     if let Some(from) = &m.library_from {
@@ -4961,7 +5095,6 @@ fn reach_of(record: &Record, library: &Path) -> Result<(UndoFiles, Vec<usize>), 
     } else if m.start == Start::Library {
         return Err("This record does not say which folder the library left.".to_string());
     }
-    let library_root = crate::paths::canonical_parent_join(library).map_err(|e| e.to_string())?;
     let resolved_root = |root: Option<&Path>| -> Result<Option<PathBuf>, String> {
         root.map(crate::paths::canonical_parent_join)
             .transpose()
@@ -4969,13 +5102,15 @@ fn reach_of(record: &Record, library: &Path) -> Result<(UndoFiles, Vec<usize>), 
     };
     let home_root = resolved_root(reach.home.as_deref())?;
     let old_root = resolved_root(m.library_from.as_deref())?;
-    let inside_library = |parent: &Path| {
-        under(parent, &library_root) || home_root.as_ref().is_some_and(|home| under(parent, home))
-    };
+    let inside_library =
+        |parent: &Path| move_parent_inside(parent, &library_root, home_root.as_deref());
     let from_ok = |path: &Path, parent: &Path| {
         !has_parent_dir(path)
             && path.is_absolute()
-            && (inside_library(parent) || old_root.as_ref().is_some_and(|root| under(parent, root)))
+            && (inside_library(parent)
+                || old_root
+                    .as_ref()
+                    .is_some_and(|root| parent.starts_with(root)))
     };
     // A note the owner brought in from outside stays where the move put it: undo writes nothing
     // outside the library and the group's folder, whatever a record says (D-072, D-084).
@@ -5017,22 +5152,17 @@ fn reach_of(record: &Record, library: &Path) -> Result<(UndoFiles, Vec<usize>), 
         }
         match file.kind {
             FileKind::Library => {
-                let from_dir_ok = m.library_from.as_ref().is_some_and(|f| {
-                    file.from
-                        .parent()
-                        .is_some_and(|p| same_path(&canon(p), &canon(f)))
-                });
+                let from_dir_ok = m
+                    .library_from
+                    .as_ref()
+                    .is_some_and(|f| file.from.parent().is_some_and(|p| canon(p) == canon(f)));
                 if !reach.is_library_file(&file.to) || !from_dir_ok {
                     return Err(outside(&file.to));
                 }
             }
             FileKind::Record => {
                 let dir = library.join(runs::RUNS_DIR);
-                if !file
-                    .to
-                    .parent()
-                    .is_some_and(|p| same_path(&canon(p), &canon(&dir)))
-                {
+                if !file.to.parent().is_some_and(|p| canon(p) == canon(&dir)) {
                     return Err(outside(&file.to));
                 }
             }
@@ -5057,24 +5187,29 @@ fn reach_of(record: &Record, library: &Path) -> Result<(UndoFiles, Vec<usize>), 
             continue;
         }
         let dir_ok = change.file.parent().is_some_and(|p| {
-            same_path(&canon(p), &canon(library))
+            canon(p) == canon(library)
                 || m.library_from
                     .as_ref()
-                    .is_some_and(|f| same_path(&canon(p), &canon(f)))
+                    .is_some_and(|f| canon(p) == canon(f))
         });
         if has_parent_dir(&change.file) || !has_extension(&change.file, &["md"]) || !dir_ok {
             return Err(outside(&change.file));
         }
     }
     for folder in &record.folders {
-        if !reach.allows(folder) {
+        if !reach.allows(folder)
+            || !inside_library(
+                &crate::paths::canonical_parent_join(folder).map_err(|e| e.to_string())?,
+            )
+        {
             return Err(outside(folder));
         }
     }
     // A folder undo may make again is one that holds the place of a file it puts back.
     for dir in &m.emptied {
         // One that held only a note that stays is never made: nothing goes back into it.
-        let holds = m.files.iter().any(|f| under(&canon(&f.from), &canon(dir)));
+        let root = canon(dir);
+        let holds = m.files.iter().any(|f| canon(&f.from).starts_with(&root));
         if has_parent_dir(dir) || !dir.is_absolute() || !holds {
             return Err(outside(dir));
         }
@@ -5084,6 +5219,7 @@ fn reach_of(record: &Record, library: &Path) -> Result<(UndoFiles, Vec<usize>), 
             moved: m.clone(),
             parents,
             dependencies: Default::default(),
+            old_targets: Vec::new(),
         },
         stay,
     ))
@@ -5270,13 +5406,13 @@ fn legacy_move(
     // V1 listed directories but never held ownership receipts for them.
     upgraded.folders.clear();
     let mut evidence = Vec::new();
-    let mut remember = |path: &Path, step: &str, before: &str, after: &str| {
+    let mut remember = |path: &Path, step: &str, before: &str, after: &str, len| {
         evidence.push(runs::Original {
             path: path.to_path_buf(),
             text: step.to_string(),
             sha256: before.to_string(),
             written: after.to_string(),
-            len: 0,
+            len,
             bom: false,
         });
     };
@@ -5294,7 +5430,7 @@ fn legacy_move(
         if let Some(proof) = actual.filter(|proof| proof.digest.eq_ignore_ascii_case(&file.sha256))
             && missing(&file.from)
         {
-            remember(&file.to, "forward-source", &proof.owner, &proof.digest);
+            remember(&file.to, "forward-source", &proof.owner, &proof.digest, 0);
         } else {
             review.conflicts.push((
                 file.to.clone(),
@@ -5323,11 +5459,21 @@ fn legacy_move(
                 return None;
             }
             let text = if note {
-                links::note_text(path)?
+                links::note_text_up_to(path, links::RECOVERY_TEXT_MAX)?
             } else {
                 read_library(path).ok()?
             };
             let proof = Proof::for_text(path, &text)?;
+            if note
+                && !moved.files.iter().any(|file| {
+                    file.done
+                        && file.links
+                        && same_path(path, &file.to)
+                        && proof.digest.eq_ignore_ascii_case(&file.sha256)
+                })
+            {
+                return None;
+            }
             let old = if note {
                 links::legacy_reverse_reviewed(&text, &reverse)?
             } else {
@@ -5340,10 +5486,16 @@ fn legacy_move(
                 }
             };
             let note_edits = note.then(|| links::edits(&old, &text));
-            Some((proof, crate::update::sha256_hex(old.as_bytes()), note_edits))
+            let len = if note { text.len() as u64 } else { 0 };
+            Some((
+                proof,
+                crate::update::sha256_hex(old.as_bytes()),
+                note_edits,
+                len,
+            ))
         })();
-        if let Some((proof, original, note_edits)) = proved {
-            remember(path, "forward-edit", &original, &proof.digest);
+        if let Some((proof, original, note_edits, len)) = proved {
+            remember(path, "forward-edit", &original, &proof.digest, len);
             if let Some(note_edits) = note_edits
                 && let Some(upgraded) = upgraded.moved.as_mut()
             {
@@ -5356,7 +5508,7 @@ fn legacy_move(
                     change.edit = edit;
                 }
             }
-            remember(path, "forward-edit-owner", &proof.owner, &proof.digest);
+            remember(path, "forward-edit-owner", &proof.owner, &proof.digest, 0);
         } else {
             review.conflicts.push((
                 path.to_path_buf(),
@@ -5382,7 +5534,9 @@ fn plan_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFiles>) {
     }
     if record.version == runs::RECORD_VERSION {
         return match legacy_move(record, library) {
-            Ok((_, Some(upgraded))) => plan_owned_undo(&upgraded, library),
+            Ok((_, Some(upgraded))) => {
+                plan_owned_undo(&upgraded, library, &mut UndoProofs::default())
+            }
             Ok((review, None)) => (
                 UndoPlan {
                     kept: review.conflicts,
@@ -5399,10 +5553,14 @@ fn plan_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFiles>) {
             ),
         };
     }
-    plan_owned_undo(record, library)
+    plan_owned_undo(record, library, &mut UndoProofs::default())
 }
 
-fn plan_owned_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFiles>) {
+fn plan_owned_undo(
+    record: &Record,
+    library: &Path,
+    proofs: &mut UndoProofs,
+) -> (UndoPlan, Option<UndoFiles>) {
     let mut plan = UndoPlan::default();
     if record.state == State::Undone {
         plan.refusal = Some("This run is undone already.".to_string());
@@ -5419,7 +5577,7 @@ fn plan_owned_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFil
         return (plan, None);
     }
     if let Some(moved) = &record.moved
-        && let Some(path) = missing_group_edit(record, moved)
+        && let Some(path) = missing_group_edit(record, moved, proofs)
     {
         let why = "The recorded group edit has no current group file.".to_string();
         plan.kept.push((path.clone(), why.clone()));
@@ -5469,14 +5627,16 @@ fn plan_owned_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFil
             ));
             continue;
         }
-        let already_back = resumed_undo(record, file).is_some();
-        if !already_back {
+        let resumed = resumed_undo(record, file, proofs);
+        if resumed.is_none() {
             match std::fs::symlink_metadata(&file.to) {
                 Err(_) => {
                     let source = recorded_proof(record, &file.to, "forward-source");
-                    if source.as_ref().is_some_and(|proof| proof.is_at(&file.from))
+                    if source
+                        .as_ref()
+                        .is_some_and(|proof| proofs.matches(&file.from, proof))
                         || recorded_proof(record, &file.to, "forward-rollback-return")
-                            .is_some_and(|proof| proof.is_at(&file.from))
+                            .is_some_and(|proof| proofs.matches(&file.from, &proof))
                         || (source.is_none()
                             && move_progress(record, &file.to, "forward").is_none())
                     {
@@ -5500,7 +5660,7 @@ fn plan_owned_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFil
                 ));
                 continue;
             }
-            if undo_move_proof(record, file).is_none() {
+            if undo_move_proof(record, file, proofs).is_none() {
                 plan.kept.push((
                     file.to.clone(),
                     "changed since it was moved or its ownership is uncertain".to_string(),
@@ -5523,9 +5683,11 @@ fn plan_owned_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFil
             at = dir.parent();
         }
         if !folders_ok {
-            plan.kept.push((
-                file.to.clone(),
-                "the folder it came from is gone".to_string(),
+            plan.kept.push(undo_kept(
+                record,
+                file,
+                resumed.as_ref(),
+                "the folder it came from is gone",
             ));
             continue;
         }
@@ -5539,7 +5701,7 @@ fn plan_owned_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFil
                     !m.files.iter().any(|group| {
                         group.kind == FileKind::Library
                             && same_path(&group.from, &entry.file)
-                            && resumed_undo(record, group)
+                            && resumed_undo(record, group, proofs)
                                 .is_some_and(|resume| resume.via == Via::Copied)
                     })
                 })
@@ -5549,9 +5711,11 @@ fn plan_owned_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFil
                 .iter()
                 .find(|c| c.row == Some(i) && c.edit.kind == ChangeKind::Note);
             if named.len() > 1 {
-                plan.kept.push((
-                    file.to.clone(),
-                    "another line in the library lists it".to_string(),
+                plan.kept.push(undo_kept(
+                    record,
+                    file,
+                    resumed.as_ref(),
+                    "another line in the library lists it",
                 ));
                 continue;
             }
@@ -5560,8 +5724,12 @@ fn plan_owned_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFil
                     || (line.line.trim_end() != c.edit.after.trim_end()
                         && line.line.trim_end() != c.edit.before.trim_end()))
             {
-                plan.kept
-                    .push((file.to.clone(), "its line was edited since".to_string()));
+                plan.kept.push(undo_kept(
+                    record,
+                    file,
+                    resumed.as_ref(),
+                    "its line was edited since",
+                ));
                 continue;
             }
             if recorded.is_none()
@@ -5569,21 +5737,25 @@ fn plan_owned_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFil
                     !m.files.iter().any(|group| {
                         group.kind == FileKind::Library
                             && same_path(&group.to, &line.file)
-                            && (undo_move_proof(record, group).is_some()
-                                || resumed_undo(record, group).is_some())
+                            && (undo_move_proof(record, group, proofs).is_some()
+                                || resumed_undo(record, group, proofs).is_some())
                     })
                 })
             {
-                plan.kept.push((
-                    file.to.clone(),
-                    "an unrecorded library line lists it".into(),
+                plan.kept.push(undo_kept(
+                    record,
+                    file,
+                    resumed.as_ref(),
+                    "an unrecorded library line lists it",
                 ));
                 continue;
             }
         }
         plan.rows.push(i);
     }
-    reachable.dependencies = keep_linked_undo_rows(record, m, &mut plan);
+    let (dependencies, old_targets) = keep_linked_undo_rows(record, m, &mut plan, proofs);
+    reachable.dependencies = dependencies;
+    reachable.old_targets = old_targets;
     for folder in &record.folders {
         if !missing(folder) && recorded_proof(record, folder, "forward-folder-made").is_none() {
             let reason = if move_progress(record, folder, "forward-folder-legacy").is_some() {
@@ -5624,22 +5796,66 @@ fn plan_owned_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFil
     (plan, Some(reachable))
 }
 
-/// Keep notes whose old links would point at a file that cannot return. The same set of
-/// dependencies is checked after transfers, in case an adapter refuses one during Undo.
+fn undo_kept(
+    record: &Record,
+    file: &MovedFile,
+    resumed: Option<&Resumed>,
+    why: &str,
+) -> (PathBuf, String) {
+    let Some(resumed) = resumed else {
+        return (file.to.clone(), why.to_string());
+    };
+    let pending = file.links
+        && move_progress(record, &file.to, "forward-edit")
+            .is_some_and(|edit| resumed.back.digest != edit.sha256);
+    let why = if pending {
+        format!(
+            "{why}. The note is already at its original path and its link edit is still pending."
+        )
+    } else {
+        why.to_string()
+    };
+    (file.from.clone(), why)
+}
+
+type LinkDependencies = std::collections::BTreeMap<usize, BTreeSet<usize>>;
+
+/// Keep notes whose original links would break and preserve links in notes that stay.
 fn keep_linked_undo_rows(
     record: &Record,
     moved: &Moved,
     plan: &mut UndoPlan,
-) -> std::collections::BTreeMap<usize, BTreeSet<usize>> {
-    let mut dependencies = std::collections::BTreeMap::new();
-    let mut old_copies = BTreeSet::new();
-    for &i in &plan.rows {
-        let note = &moved.files[i];
-        if note.kind != FileKind::Note {
+    proofs: &mut UndoProofs,
+) -> (LinkDependencies, Vec<(PathBuf, Proof)>) {
+    let mut dependencies = LinkDependencies::new();
+    let mut old_copies = std::collections::BTreeMap::<usize, Option<Proof>>::new();
+    let mut kept_links = std::collections::BTreeMap::new();
+    let notes: Vec<_> = moved
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| file.done && file.kind == FileKind::Note && file.links)
+        .map(|(i, file)| (i, resumed_undo(record, file, proofs)))
+        .collect();
+    let locations: Vec<_> = if notes.is_empty() {
+        Vec::new()
+    } else {
+        moved
+            .files
+            .iter()
+            .map(|file| (canon(&file.from), canon(&file.to), !missing(&file.to)))
+            .collect()
+    };
+    for (i, resumed) in &notes {
+        if !plan.rows.contains(i) {
             continue;
         }
-        let already_back = resumed_undo(record, note).is_some();
-        let current = if already_back { &note.from } else { &note.to };
+        let note = &moved.files[*i];
+        let current = if resumed.is_some() {
+            &note.from
+        } else {
+            &note.to
+        };
         let checkpoint = move_progress(record, &note.to, "forward-edit");
         let Some(text) = links::recovery_note_text(current, checkpoint) else {
             continue;
@@ -5658,54 +5874,106 @@ fn keep_linked_undo_rows(
         let Some(base) = note.from.parent() else {
             continue;
         };
-        let targets = links::links(&text, base);
-        let needed = dependencies.entry(i).or_insert_with(BTreeSet::new);
-        for (j, target) in moved.files.iter().enumerate() {
-            if j != i
-                && target.done
-                && targets
-                    .iter()
-                    .any(|link| same_path(&target.from, &link.target))
+        let targets = undo_link_targets(&text, base);
+        let needed = dependencies.entry(*i).or_default();
+        for (j, (original, _, _)) in locations.iter().enumerate() {
+            if j == *i
+                || !moved.files[j].done
+                || !targets.iter().any(|path| same_path(path, original))
             {
-                needed.insert(j);
-                if resumed_undo(record, target).is_some()
-                    || ["forward-source", "forward-rollback-return"]
-                        .into_iter()
-                        .any(|step| {
-                            recorded_proof(record, &target.to, step)
-                                .is_some_and(|proof| proof.is_at(&target.from))
-                        })
-                {
-                    old_copies.insert(j);
-                }
+                continue;
             }
+            needed.insert(j);
+            old_copies.entry(j).or_insert_with(|| {
+                let target = &moved.files[j];
+                resumed_undo(record, target, proofs)
+                    .map(|resumed| resumed.back)
+                    .or_else(|| {
+                        ["forward-source", "forward-rollback-return"]
+                            .into_iter()
+                            .find_map(|step| {
+                                recorded_proof(record, &target.to, step)
+                                    .filter(|proof| proofs.matches(&target.from, proof))
+                            })
+                    })
+            });
         }
     }
     loop {
         let selected: BTreeSet<_> = plan.rows.iter().copied().collect();
+        let mut held = BTreeSet::new();
+        let mut unread = false;
+        for (i, resumed) in notes.iter().filter(|(i, _)| !selected.contains(i)) {
+            let note = &moved.files[*i];
+            let current = if resumed.is_some() {
+                &note.from
+            } else {
+                &note.to
+            };
+            if missing(current) {
+                continue;
+            }
+            let targets = kept_links.entry(*i).or_insert_with(|| {
+                let text = links::note_text_up_to(current, links::RECOVERY_TEXT_MAX)?;
+                Some(undo_link_targets(&text, current.parent()?))
+            });
+            if let Some(targets) = targets {
+                held.extend(selected.iter().copied().filter(|&j| {
+                    locations[j].2 && targets.iter().any(|path| same_path(path, &locations[j].1))
+                }));
+            } else {
+                unread = true;
+            }
+        }
         plan.rows.retain(|&i| {
             let why = if moved.files[i].with.is_some_and(|j| !selected.contains(&j)) {
                 "the note it went with stays where it is"
             } else if dependencies.get(&i).is_some_and(|needed| {
-                needed
-                    .iter()
-                    .any(|j| !selected.contains(j) && !old_copies.contains(j))
+                needed.iter().any(|j| {
+                    !selected.contains(j) && !old_copies.get(j).is_some_and(Option::is_some)
+                })
             }) {
                 "a target of its restored links stays where it is"
+            } else if held.contains(&i) {
+                "a note kept by undo still links to this file here"
+            } else if unread && locations[i].2 {
+                "the current links of a kept note could not be checked"
             } else {
                 return true;
             };
-            plan.kept.push((moved.files[i].to.clone(), why.into()));
+            let file = &moved.files[i];
+            let resumed = resumed_undo(record, file, proofs);
+            plan.kept
+                .push(undo_kept(record, file, resumed.as_ref(), why));
             false
         });
         if plan.rows.len() == selected.len() {
             break;
         }
     }
-    dependencies
+    let used: BTreeSet<_> = plan
+        .rows
+        .iter()
+        .filter_map(|i| dependencies.get(i))
+        .flatten()
+        .copied()
+        .collect();
+    let old_targets = old_copies
+        .into_iter()
+        .filter(|(i, _)| used.contains(i) && !plan.rows.contains(i))
+        .filter_map(|(i, proof)| Some((moved.files[i].from.clone(), proof?)))
+        .collect();
+    (dependencies, old_targets)
 }
 
-fn missing_group_edit(record: &Record, moved: &Moved) -> Option<PathBuf> {
+fn undo_link_targets(text: &str, base: &Path) -> Vec<PathBuf> {
+    links::undo_links(text, base)
+        .iter()
+        .map(|link| canon(&link.target))
+        .collect()
+}
+
+fn missing_group_edit(record: &Record, moved: &Moved, proofs: &mut UndoProofs) -> Option<PathBuf> {
     for change in moved
         .changes
         .iter()
@@ -5716,9 +5984,9 @@ fn missing_group_edit(record: &Record, moved: &Moved) -> Option<PathBuf> {
             .files
             .iter()
             .find(|file| file.kind == FileKind::Library && same_path(&file.to, &change.file))
-            && (resumed_undo(record, file).is_some()
+            && (resumed_undo(record, file, proofs).is_some()
                 || recorded_proof(record, &file.to, "forward-rollback-return")
-                    .is_some_and(|proof| proof.is_at(&file.from)))
+                    .is_some_and(|proof| proofs.matches(&file.from, &proof)))
         {
             expected = &file.from;
         }
@@ -5758,7 +6026,7 @@ fn transferred_proof(
     to: &Path,
     reverse: bool,
 ) -> Option<(Via, Proof)> {
-    transferred_proof_allow_return(record, from, to, reverse, false)
+    transferred_proof_allow_return(record, from, to, reverse, false, Proof::read)
 }
 
 fn transferred_proof_allow_return(
@@ -5767,6 +6035,7 @@ fn transferred_proof_allow_return(
     to: &Path,
     reverse: bool,
     proved_reverse_copy: bool,
+    read: impl FnOnce(&Path) -> Option<Proof>,
 ) -> Option<(Via, Proof)> {
     let digest = if reverse {
         "reverse-copy-digest"
@@ -5813,7 +6082,7 @@ fn transferred_proof_allow_return(
     } else {
         return None;
     };
-    let actual = Proof::read(to)?;
+    let actual = read(to)?;
     if actual == initial
         || [edit, restored]
             .iter()
@@ -5825,20 +6094,25 @@ fn transferred_proof_allow_return(
     }
 }
 
-fn undo_move_proof(record: &Record, file: &MovedFile) -> Option<Proof> {
-    transferred_proof(record, &file.from, &file.to, false)
-        .map(|(_, proof)| proof)
-        .or_else(|| {
-            missing(&file.from)
-                .then(|| recorded_proof(record, &file.from, "reverse-rollback-return"))
-                .flatten()
-                .filter(|proof| proof.is_at(&file.to))
-        })
+fn undo_move_proof(record: &Record, file: &MovedFile, proofs: &mut UndoProofs) -> Option<Proof> {
+    transferred_proof_allow_return(record, &file.from, &file.to, false, false, |path| {
+        proofs.read(path)
+    })
+    .map(|(_, proof)| proof)
+    .or_else(|| {
+        missing(&file.from)
+            .then(|| recorded_proof(record, &file.from, "reverse-rollback-return"))
+            .flatten()
+            .filter(|proof| proofs.matches(&file.to, proof))
+    })
 }
 
-fn resumed_undo(record: &Record, file: &MovedFile) -> Option<Resumed> {
+fn resumed_undo(record: &Record, file: &MovedFile, proofs: &mut UndoProofs) -> Option<Resumed> {
     if record.state == State::UndoPending
-        && let Some((via, back)) = transferred_proof(record, &file.to, &file.from, true)
+        && let Some((via, back)) =
+            transferred_proof_allow_return(record, &file.to, &file.from, true, false, |path| {
+                proofs.read(path)
+            })
     {
         let source = if missing(&file.to) {
             None
@@ -5850,6 +6124,7 @@ fn resumed_undo(record: &Record, file: &MovedFile) -> Option<Resumed> {
                     &file.to,
                     false,
                     via == Via::Copied,
+                    |path| proofs.read(path),
                 )?
                 .1,
             )
@@ -5862,10 +6137,14 @@ fn resumed_undo(record: &Record, file: &MovedFile) -> Option<Resumed> {
         });
     }
     let back = recorded_proof(record, &file.to, "forward-source")?;
-    let (_, source) = transferred_proof(record, &file.from, &file.to, false)?;
-    if !back.is_at(&file.from) || recorded_proof(record, &file.to, "forward-copy-owner").is_none() {
+    recorded_proof(record, &file.to, "forward-copy-owner")?;
+    if !proofs.matches(&file.from, &back) {
         return None;
     }
+    let (_, source) =
+        transferred_proof_allow_return(record, &file.from, &file.to, false, false, |path| {
+            proofs.read(path)
+        })?;
     Some(Resumed {
         via: Via::Copied,
         source: Some(source),
@@ -5934,6 +6213,25 @@ fn undo_needs_edit(
         }
     }
     Err("A group or note changed since its journalled rewrite.".into())
+}
+
+fn undo_group_base<'a>(
+    record: &Record,
+    forward: &'a Path,
+    back: &'a Path,
+    proof: &Proof,
+    own: Option<&ExecRow>,
+    preflight: bool,
+) -> Result<Option<&'a Path>, String> {
+    // A preceding Undo may have put back just some listings. Its receipt authenticates
+    // the current group, and its relative paths are already based at the returned name.
+    if recorded_proof(record, back, "reverse-edit-owner").as_ref() == Some(proof) {
+        return Ok(Some(back.parent().unwrap_or(Path::new(""))));
+    }
+    Ok(
+        undo_needs_edit(record, forward, back, proof, own, preflight)?
+            .then(|| forward.parent().unwrap_or(Path::new(""))),
+    )
 }
 
 fn reverse_note(
@@ -6048,12 +6346,12 @@ fn undo_preflight(
         let Some((_, proof)) = reviewed.last() else {
             continue;
         };
-        if !undo_needs_edit(record, forward, at, proof, own.map(|i| &rows[i]), true)
-            .map_err(|why| fail(file, why))?
-        {
+        let Some(base_before) =
+            undo_group_base(record, forward, at, proof, own.map(|i| &rows[i]), true)
+                .map_err(|why| fail(file, why))?
+        else {
             continue;
-        }
-        let base_before = forward.parent().unwrap_or(Path::new(""));
+        };
         let base_after = at.parent().unwrap_or(Path::new(""));
         let prefer = setup.edits_for(forward);
         let planned = plan_edits(&text, base_before, base_after, &map, &prefer, own)
@@ -6270,12 +6568,14 @@ fn undo_reviewed(
         None
     };
     let record = upgraded.as_ref().unwrap_or(record);
-    let (plan, moved) = plan_owned_undo(record, library);
+    let mut proofs = UndoProofs::default();
+    let (plan, moved) = plan_owned_undo(record, library, &mut proofs);
     report.kept.extend(plan.kept.iter().cloned());
     let Some(UndoFiles {
         moved: m,
         parents,
         dependencies,
+        old_targets,
     }) = moved.filter(|_| plan.refusal.is_none())
     else {
         report.start_error = plan.refusal;
@@ -6285,15 +6585,15 @@ fn undo_reviewed(
         report.start_error = Some(error.to_string());
         return report;
     }
-    let rows: Vec<ExecRow> = plan
+    let mut rows: Vec<ExecRow> = plan
         .rows
         .iter()
         .filter_map(|&i| {
             let file = &m.files[i];
-            let resumed = resumed_undo(record, file);
+            let resumed = resumed_undo(record, file, &mut proofs);
             let source = match &resumed {
                 Some(resume) => resume.source.clone(),
-                None => Some(undo_move_proof(record, file)?),
+                None => Some(undo_move_proof(record, file, &mut proofs)?),
             };
             Some(ExecRow {
                 from: file.to.clone(),
@@ -6308,6 +6608,7 @@ fn undo_reviewed(
                 resumed,
                 reviewed_source: source,
                 history: file.kind == FileKind::Record,
+                paired_history: false,
                 group: file.kind == FileKind::Library,
                 dependencies: dependencies
                     .get(&i)
@@ -6318,7 +6619,7 @@ fn undo_reviewed(
             })
         })
         .collect();
-    if let Err(error) = check_legacy_edit_copies(&rows, files) {
+    if let Err(error) = check_legacy_edit_copies(&mut rows, files) {
         report.start_error = Some(error);
         return report;
     }
@@ -6435,7 +6736,7 @@ fn undo_reviewed(
         journal.refuse_undo_preflight(conflict, &mut report, legacy);
         return report;
     }
-    if plan_owned_undo(record, library).0 != plan {
+    if plan_owned_undo(record, library, &mut proofs).0 != plan {
         journal.refuse_undo_preflight(
             Failure {
                 path: library.to_path_buf(),
@@ -6448,6 +6749,17 @@ fn undo_reviewed(
     }
     if let Err(failure) = move_membership(&setup, &[], &[]) {
         journal.refuse_undo_preflight(failure, &mut report, legacy);
+        return report;
+    }
+    if let Some((path, _)) = old_targets.iter().find(|(path, proof)| !proof.is_at(path)) {
+        journal.refuse_undo_preflight(
+            Failure {
+                path: path.clone(),
+                why: "A restored link target changed before undo could transfer its note.".into(),
+            },
+            &mut report,
+            legacy,
+        );
         return report;
     }
     journal

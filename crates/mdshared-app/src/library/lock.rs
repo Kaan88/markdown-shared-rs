@@ -28,6 +28,19 @@ impl LibraryLock {
         Self::try_acquire(dir)
     }
 
+    pub(crate) fn for_move(dir: &Path) -> io::Result<Self> {
+        files::create_move_parents(dir)?;
+        let new = dir
+            .join(".library.lock")
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        let lock = Self::try_acquire(dir)?;
+        if new {
+            files::sync_move_directory(dir)?;
+        }
+        Ok(lock)
+    }
+
     /// Tries to take the library's write lock without waiting for another writer. When
     /// the folder is busy, returns [`io::ErrorKind::WouldBlock`]. The caller can retry
     /// the whole edit once the lock is free. The library folder must already exist.

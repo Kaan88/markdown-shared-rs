@@ -125,6 +125,12 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `<merge>` **mdshared-app** finishes partial Undo listings on retry, preserves working
+  links in notes kept by a link-carry move, and verifies expanded notes from signed v1 journals.
+  Move setup reports the published journal if its first directory sync fails and checks
+  resolved containment with exact canonical spelling. Paired cross-volume history requires
+  receipt-capable disk hooks. [Library and run writes](features/release-library-run-writes.md).
+
 - `<merge>` **mdshared-app** stops moves on a checkpoint sync error, flushes a surviving copy's
   full ancestry before retiring its source, and requires receipt-capable adapters for
   cross-volume group moves and link carry. Undo restores only recorded note link

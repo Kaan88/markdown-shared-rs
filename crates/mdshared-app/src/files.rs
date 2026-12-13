@@ -697,6 +697,28 @@ fn move_directory_sync_error(path: &Path, error: io::Error) -> io::Error {
     )
 }
 
+/// Makes a move's setup directories and persists the entries this call creates.
+#[cfg(feature = "full")]
+pub(crate) fn create_move_parents(dir: &Path) -> io::Result<()> {
+    let mut missing = Vec::new();
+    for path in dir.ancestors() {
+        match std::fs::metadata(path) {
+            Ok(meta) if meta.is_dir() => break,
+            Ok(_) => return Err(io::ErrorKind::NotADirectory.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(path),
+            Err(error) => return Err(error),
+        }
+    }
+    for path in missing.into_iter().rev() {
+        match std::fs::create_dir(path) {
+            Ok(()) => sync_move_directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Persists the namespace from a move's published path to the filesystem root.
 /// Locking can create directories before there is a journal to name them.
 #[cfg(feature = "full")]

@@ -193,6 +193,15 @@ fn resolve(base: &Path, rel: &str) -> Option<PathBuf> {
 
 /// The relative links of `text`, a note in the folder `base`, in the order they are written.
 pub(super) fn links(text: &str, base: &Path) -> Vec<Link> {
+    local_links(text, base, false)
+}
+
+/// Current local links, including absolute paths a cross-volume move wrote.
+pub(super) fn undo_links(text: &str, base: &Path) -> Vec<Link> {
+    local_links(text, base, true)
+}
+
+fn local_links(text: &str, base: &Path, absolute: bool) -> Vec<Link> {
     let mut out = Vec::new();
     wikilink::scan(text, |f| {
         if !matches!(f.syntax, LinkSyntax::Inline | LinkSyntax::Definition) {
@@ -210,9 +219,16 @@ pub(super) fn links(text: &str, base: &Path) -> Vec<Link> {
         let Some(path_w) = written.get(..path_len) else {
             return true;
         };
-        if let Some((decoded, _)) = wikilink::relative_destination(path_w)
-            && let Some(target) = resolve(base, &decoded)
-        {
+        let target = wikilink::relative_destination(path_w)
+            .and_then(|(decoded, _)| resolve(base, &decoded))
+            .or_else(|| {
+                if !absolute {
+                    return None;
+                }
+                let path = PathBuf::from(wikilink::percent_decode(path_w));
+                path.is_absolute().then_some(path)
+            });
+        if let Some(target) = target {
             let angle = start
                 .checked_sub(1)
                 .and_then(|b| text.as_bytes().get(b))
