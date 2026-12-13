@@ -105,6 +105,49 @@ fn timed_original_mixed_undo_of_two_hundred_notes() {
     );
 }
 
+#[test]
+#[ignore = "manual timing of the forward Move path with carry enabled"]
+fn timed_forward_move_with_carry_of_two_hundred_notes() {
+    for linked in [false, true] {
+        let mut write_times = Vec::new();
+        let mut total_times = Vec::new();
+        for _ in 0..5 {
+            let w = world("forward-carry-bench");
+            put(&w.library.join("shared.png"), "a shared picture");
+            let mut group = format!("# Work\n\nhome: {}\n\n", slashes(&w.work));
+            for i in 0..200 {
+                let name = format!("note-{i:03}.md");
+                let body = if linked && i == 0 {
+                    "![](../shared.png)\n"
+                } else {
+                    "# Note\n"
+                };
+                put(&w.library.join("Work").join(&name), body);
+                group.push_str(&format!("- [Note {i}](Work/{name})\n"));
+            }
+            put(&w.file, &group);
+            let mut disk = flaky();
+            let mut gate = gate();
+            let start = std::time::Instant::now();
+            let mut plan = group_plan(&w);
+            carry(&mut plan);
+            let request = plan.request();
+            let write_start = std::time::Instant::now();
+            let moved = write(&request, &mut gate, &mut disk);
+            write_times.push(write_start.elapsed().as_millis());
+            total_times.push(start.elapsed().as_millis());
+            assert!(moved.closed && moved.moved.len() == 200, "{moved:?}");
+            assert_eq!(moved.rewritten.len(), usize::from(linked));
+        }
+        write_times.sort_unstable();
+        total_times.sort_unstable();
+        println!(
+            "FORWARD200 linked={linked} write_ms={write_times:?} median_ms={} total_ms={total_times:?} total_median_ms={}",
+            write_times[2], total_times[2]
+        );
+    }
+}
+
 fn scratch(tag: &str) -> PathBuf {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("mdshared-moves-{tag}-{}-{n}", std::process::id()));
@@ -724,6 +767,51 @@ fn mixed_undo_batches_the_notes_without_a_recorded_link_edit() {
         "{} checkpoints for one link edit",
         count.get()
     );
+}
+
+#[test]
+fn forward_move_batches_with_carry_enabled_for_plain_and_mixed_groups() {
+    use std::{cell::Cell, rc::Rc};
+    for linked in [false, true] {
+        let (w, _) = note_batch("forward-carry-checkpoints", linked);
+        let mut plan = group_plan(&w);
+        carry(&mut plan);
+        let request = plan.request();
+        assert!(request.rows.iter().all(|row| row.carry.is_some()));
+        let count = Rc::new(Cell::new(0));
+        let checkpoints = count.clone();
+        MOVE_CHECKPOINT.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |_| {
+                checkpoints.set(checkpoints.get() + 1);
+                true
+            }));
+        });
+        let moved = write(&request, &mut gate(), &mut flaky());
+        MOVE_CHECKPOINT.with(|slot| *slot.borrow_mut() = None);
+        assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+        assert_eq!(moved.moved.len(), 20);
+        assert_eq!(moved.rewritten.len(), usize::from(linked));
+        assert!(
+            count.get() < 24,
+            "{} checkpoints with carry enabled",
+            count.get()
+        );
+    }
+}
+
+#[test]
+fn a_batched_rename_can_rewrite_its_link_after_another_transfer_fails() {
+    let (w, _) = note_batch("forward-batched-link-replanned", false);
+    put(&w.library.join("Work/note-00.md"), "[B](note-01.md)\n");
+    let request = carried_plan(&w).request();
+    assert_eq!(request.rows[0].carry.as_ref().unwrap().rewrites, 0);
+    let mut disk = flaky();
+    disk.fail_renames_from = Some(2);
+    let moved = write(&request, &mut gate(), &mut disk);
+    let note = w.work.join("note-00.md");
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    assert_eq!(moved.rewritten.as_slice(), std::slice::from_ref(&note));
+    assert!(text(&note).contains("Work/note-01.md"), "{moved:?}");
 }
 
 #[test]
@@ -4540,6 +4628,53 @@ fn signed_v1_linked_neighbours(
     assert!(moved.rewritten.is_empty());
     let (path, record, _) = old_move_revision(moved, &w.library);
     (w, path, record)
+}
+
+fn signed_v1_index_linking_to_two_hundred_notes() -> (World, Record) {
+    let names: Vec<_> = (0..200).map(|i| format!("note-{i:03}")).collect();
+    let notes: Vec<_> = std::iter::once(("index", "# Index\n"))
+        .chain(names.iter().map(|name| (name.as_str(), "# Note\n")))
+        .collect();
+    crate::files::MOVE_ADMISSION_SCOPE
+        .with(|slot| *slot.borrow_mut() = Some("legacy-index-preview".into()));
+    let (w, _, record) = signed_v1_linked_neighbours("v1-edited-index", &notes, true);
+    crate::files::MOVE_ADMISSION_SCOPE.with(|slot| *slot.borrow_mut() = None);
+    let links: String = names
+        .iter()
+        .map(|name| format!("- [{name}]({name}.md)\n"))
+        .collect();
+    put(&w.work.join("index.md"), &links);
+    (w, record)
+}
+
+#[test]
+fn signed_v1_preview_checks_two_hundred_index_dependencies_in_one_pass() {
+    let (w, record) = signed_v1_index_linking_to_two_hundred_notes();
+    UNDO_PATH_PROBES.with(|count| count.set((0, 0)));
+    let plan = prepare(&record, &w.library);
+    let (checks, resolutions) = UNDO_PATH_PROBES.with(std::cell::Cell::get);
+    assert!(plan.rows.is_empty() && plan.kept.len() == 201, "{plan:?}");
+    assert!(checks <= 18 * 201, "{checks} filesystem checks");
+    assert!(resolutions <= 16 * 201, "{resolutions} canonicalizations");
+    println!("LEGACY_PREVIEW200 checks={checks} canonicalizations={resolutions}");
+}
+
+#[test]
+#[ignore = "manual timing of signed-v1 Undo preview with a 200-link edited index"]
+fn timed_signed_v1_preview_of_two_hundred_index_dependencies() {
+    let (w, record) = signed_v1_index_linking_to_two_hundred_notes();
+    let mut elapsed = Vec::new();
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        let plan = prepare(&record, &w.library);
+        elapsed.push(start.elapsed().as_millis());
+        assert!(plan.rows.is_empty() && plan.kept.len() == 201, "{plan:?}");
+    }
+    elapsed.sort_unstable();
+    println!(
+        "LEGACY_PREVIEW200 samples_ms={elapsed:?} median_ms={}",
+        elapsed[2]
+    );
 }
 
 #[test]

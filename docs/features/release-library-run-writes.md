@@ -105,7 +105,8 @@ ancestor from one left by an earlier failed sync. A sync failure keeps both copi
 reported. Windows parent and ancestor persistence is best effort. [FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers), [MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw).
 
 The original Move and Undo calls checkpoint batches of ordinary notes before renaming them
-and sync both sets of directories before checkpointing completion. On restart the recorded
+and sync both sets of directories before checkpointing completion. Move checks the reviewed
+note bytes for actual link work even when carry is enabled. On restart the recorded
 file identities distinguish returned notes from notes whose transfer has yet to start.
 Mixed Undo still batches the notes without link edits and checkpoints the link-edit rows
 individually. Cross-volume copies checkpoint their own progress and are verified against
@@ -131,7 +132,8 @@ move whose copied or renamed files and group text can be verified. For ordinary 
 the older entry points can still return unaffected notes and leave a changed note where it is.
 The preview and Undo check the current links in kept notes, including links added since
 the move. Undo keeps notes whose return would break one of those links or whose restored link
-would point away from a kept note. It repeats the check as more notes are kept and returns
+would point away from a kept note. The preview resolves each dependency path once and follows
+those dependencies as more notes are kept. Undo checks the selection again before returning
 the independent notes.
 A carried file returns only with its note.
 The original Undo can also reverse intact recorded listings in a stationary group while
@@ -289,9 +291,20 @@ or work per keystroke or scroll frame.
 - Account-level target-lock files persist after their locks are released, so coordinated saves can accumulate empty lock files.
 - A move using the account-level lock can temporarily block a Parts cut in another library or a document save that uses `TargetLock`. [Target lock contention](#target-lock-contention)
 - A move with many histories can also temporarily block other run writers under the same account. [Target lock contention](#target-lock-contention)
+- Signed-v1 Undo reads kept notes as UTF-8. If a kept, edited note is UTF-16, Undo keeps every remaining candidate. The notes stay where they were moved.
+- Account-wide history exclusion covers writers using the new guard. An older toolkit process uses only per-record locks.
 - Toolkit pin `9d016e82` labels a v3 journal over 4 MiB unreadable because it checks size before version. It preserves the journal.
 
 ## Verification
+
+The round 20 Windows release benchmark ran `plan_group`, `carry` and `write` on 200 notes
+on the same volume. Over five runs, `write` took 280 ms on `main` at `5011bfb2` and 368 ms on
+this branch for link-free notes. With one link rewrite, the medians were 296 ms and 394 ms.
+The full caller sequence took 427 ms and 466 ms with link-free notes, and 426 ms and 484 ms
+with one rewrite. The signed-v1 preview took 296 ms for an edited index linking to 200 notes.
+Its regression observed 1,605 filesystem checks and 2,814 canonicalization calls. Restoring the
+previous dependency loop raised the check count to 41,404. Both forward regressions also failed
+with their fixes reverted.
 
 The round 19 Windows release benchmark measured the original Undo call on a same-volume group
 of 200 short notes with carry enabled and one link rewrite. The median of five samples was
@@ -316,8 +329,8 @@ branch (1.37×). Ten reversion tests reproduced the original failures, including
 batch, a post-checkpoint group save, a removed-folder retry, and the missing-listing probe count.
 
 On Windows with Rust 1.99.1, formatting and all five release Clippy configurations
-passed. The workspace passed 6,116 release tests with 157 ignored. The standalone
-`mdshared-app` suite passed 1,423 with 6 ignored. The combined UI feature filters passed
+passed. The workspace passed 6,119 release tests with 159 ignored. The standalone
+`mdshared-app` suite passed 1,426 with 8 ignored. The combined UI feature filters passed
 667 with 11 ignored. The host-only and preview-server suites passed 396 and 65 respectively.
 The renderer golden used Cargo's intermediate engine executable through `MDV_ENGINE`.
 The catalogue, unsafe-use and application-docs checks passed.

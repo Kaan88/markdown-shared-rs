@@ -123,6 +123,12 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-14
+
+- `<merge>` **mdshared-app** batches carry-enabled Move transfers whose reviewed links need
+  no edit. Signed-v1 Undo preview resolves link dependency paths once and follows them
+  without repeatedly probing the remaining notes. [Library and run writes](features/release-library-run-writes.md).
+
 ### 2026-12-13
 
 - `<merge>` **mdshared-app** verifies transferred copies against their destination receipts

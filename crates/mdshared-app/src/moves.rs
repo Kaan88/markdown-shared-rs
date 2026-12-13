@@ -375,7 +375,14 @@ pub struct Request {
 // ---- reading the disk for a plan ---------------------------------------------------------------
 
 fn canon(path: &Path) -> PathBuf {
+    #[cfg(test)]
+    UNDO_PATH_PROBES.with(|count| count.set((count.get().0, count.get().1 + 1)));
     canonical_or_absolute(path)
+}
+
+#[cfg(test)]
+thread_local! {
+    static UNDO_PATH_PROBES: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 /// `path` as a library file at `base` writes it: relative when it is inside `base`, as it is
@@ -2046,6 +2053,8 @@ struct ExecRow {
     sha256: String,
     /// A note whose links are kept: rewritten once it has moved (D-091).
     links: bool,
+    /// The reviewed bytes need a link edit if the selected files all arrive.
+    forward_link_edit: bool,
     /// A carried file: the row of its note, which moves first. It does not move without it.
     with: Option<usize>,
     /// A previous Undo attempt already moved or copied this file back.
@@ -2503,6 +2512,7 @@ fn run(
             && !row.history
             && row.with.is_none()
             && (!row.links
+                || (!undo && !row.forward_link_edit)
                 || (undo
                     && !edited.contains(&row.from)
                     && !edited.iter().any(|path| same_path(path, &row.from))))
@@ -3626,9 +3636,14 @@ fn run(
         let row = &rows[i];
         let verified = match &row.resumed {
             Some(resume) if resume.original_copy => resume.back.is_at(&row.to),
-            None if in_batch(row) && via[i] == Some(Via::Renamed) => batch_sources[i]
+            None if in_batch(row) && via[i] == Some(Via::Renamed) => {
+                batch_sources[i]
                 .as_ref()
-                .is_some_and(|proof| proof.is_at(&row.to)),
+                .is_some_and(|proof| proof.is_at(&row.to))
+                // If another transfer failed, the links are planned again against
+                // the files that actually moved. A newly required edit has its own receipt.
+                || journal.live_transfer_proof(row).is_some()
+            }
             _ => journal.live_transfer_proof(row).is_some(),
         };
         let exact_note = !journal.undo
@@ -5322,6 +5337,7 @@ fn write_at_groups(
             to: r.to.clone(),
             sha256: r.sha256.clone(),
             links: r.carry.is_some(),
+            forward_link_edit: false,
             with: None,
             resumed: None,
             reviewed_source: None,
@@ -5347,6 +5363,7 @@ fn write_at_groups(
                 to: c.to.clone(),
                 sha256: c.sha256.clone(),
                 links: false,
+                forward_link_edit: false,
                 with: Some(at),
                 resumed: None,
                 reviewed_source: None,
@@ -5481,16 +5498,39 @@ fn write_at_groups(
         report.start_error = Some(error);
         return report;
     }
+    let requested = Mapping {
+        pairs: rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (i, row.from.clone(), row.to.clone()))
+            .collect(),
+        dirs: None,
+        exact: false,
+    };
     for row in &mut rows {
-        let proof =
-            Proof::read(&row.from).filter(|proof| proof.digest.eq_ignore_ascii_case(&row.sha256));
-        let Some(proof) = proof else {
+        let snapshot = Proof::read_bytes(&row.from, DIGEST_MAX_BYTES)
+            .filter(|(proof, _)| proof.digest.eq_ignore_ascii_case(&row.sha256));
+        let Some((proof, bytes)) = snapshot else {
             report.start_error = Some(format!(
                 "{} changed or has no stable identity for move recovery.",
                 shown(&row.from)
             ));
             return report;
         };
+        if row.links {
+            let parents = row.from.parent().zip(row.to.parent());
+            let text = std::str::from_utf8(&bytes)
+                .ok()
+                .filter(|_| bytes.len() as u64 <= links::TEXT_MAX);
+            row.links = parents.zip(text).is_some_and(|((before, after), text)| {
+                if links::links(text, before).is_empty() {
+                    return false;
+                }
+                row.forward_link_edit =
+                    links::rewrite(text, before, after, &|p| requested.path(p).0).1 != 0;
+                true
+            });
+        }
         row.reviewed_source = Some(proof);
     }
     if let Some(moved) = &record.moved {
@@ -6585,7 +6625,7 @@ fn plan_owned_undo(
         plan.rows.push(i);
     }
     if legacy_selection {
-        retain_independent_legacy_rows(record, m, &mut reachable.stay, &mut plan, proofs);
+        legacy_links::retain_independent_rows(record, m, &mut reachable.stay, &mut plan, proofs);
     }
     for folder in &record.folders {
         if !missing(folder) && recorded_proof(record, folder, "forward-folder-made").is_none() {
@@ -6779,63 +6819,9 @@ fn kept_referrer_conflict(
     None
 }
 
-fn retain_independent_legacy_rows(
-    record: &Record,
-    moved: &Moved,
-    stay: &mut Vec<usize>,
-    plan: &mut UndoPlan,
-    proofs: &mut UndoProofs,
-) {
-    let mut referrers = BTreeMap::new();
-    loop {
-        let returning: BTreeSet<_> = plan.rows.iter().copied().collect();
-        for (i, file) in moved.files.iter().enumerate() {
-            if file.done && !returning.contains(&i) && !stay.contains(&i) && !missing(&file.to) {
-                stay.push(i);
-            }
-        }
-        if plan.rows.is_empty() {
-            break;
-        }
-        let carried = plan.rows.iter().copied().find(|&i| {
-            moved.files[i]
-                .with
-                .is_some_and(|owner| !returning.contains(&owner))
-        });
-        let blocked = if let Some(i) = carried {
-            Some((i, "the note it went with stays where it is".into()))
-        } else if let Some((i, failure)) =
-            kept_referrer_conflict(moved, stay, &plan.rows, true, &mut referrers)
-        {
-            Some((
-                i,
-                format!("{} may still link to this file.", shown(&failure.path)),
-            ))
-        } else {
-            let rows = undo_rows(record, moved, &plan.rows, proofs);
-            review_undo_links(record, &rows, moved, stay)
-                .err()
-                .and_then(|failure| {
-                    plan.rows
-                        .iter()
-                        .copied()
-                        .find(|&i| {
-                            let file = &moved.files[i];
-                            failure.path == file.to || failure.path == file.from
-                        })
-                        .map(|i| (i, failure.why))
-                })
-        };
-        let Some((i, why)) = blocked else {
-            break;
-        };
-        plan.rows.retain(|&row| row != i);
-        if plan.rows.is_empty() {
-            plan.refusal = Some(why.clone());
-        }
-        plan.kept.push((moved.files[i].to.clone(), why));
-    }
-}
+#[path = "moves_legacy_links.rs"]
+mod legacy_links;
+
 fn missing_group_edit(record: &Record, moved: &Moved, proofs: &mut UndoProofs) -> Option<PathBuf> {
     for change in moved
         .changes
@@ -6918,6 +6904,8 @@ fn recorded_proof(record: &Record, at: &Path, step: &str) -> Option<Proof> {
 }
 
 fn missing(path: &Path) -> bool {
+    #[cfg(test)]
+    UNDO_PATH_PROBES.with(|count| count.set((count.get().0 + 1, count.get().1)));
     path.symlink_metadata()
         .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
@@ -7366,6 +7354,53 @@ fn missing_unicode_alias(target: &Path, candidate: &Path) -> bool {
     }
 }
 
+fn undo_note_path(row: &ExecRow) -> &Path {
+    if row.resumed.is_some() {
+        &row.to
+    } else {
+        &row.from
+    }
+}
+
+fn restored_undo_note(
+    record: &Record,
+    moved: &Moved,
+    row: &ExecRow,
+    checkpoint: Option<&runs::Original>,
+) -> Result<String, Failure> {
+    let current = undo_note_path(row);
+    let fail = |why| Failure {
+        path: current.to_path_buf(),
+        why,
+    };
+    let text = links::recovery_note_text(current, checkpoint)
+        .ok_or_else(|| fail("The note's original link edit cannot be checked.".into()))?;
+    let actual = Proof::for_text(current, &text)
+        .ok_or_else(|| fail("The note changed while its link edit was checked.".into()))?;
+    if checkpoint.is_some()
+        && undo_needs_edit(record, &row.from, &row.to, &actual, Some(row), true).map_err(fail)?
+    {
+        return reverse_note(record, &moved.changes, &row.from, &text)
+            .map(|(text, _)| text)
+            .map_err(fail);
+    }
+    Ok(text)
+}
+
+fn kept_link_proof(
+    record: &Record,
+    file: &MovedFile,
+    original: bool,
+    proofs: &mut UndoProofs,
+) -> Option<Proof> {
+    if original {
+        recorded_proof(record, &file.to, "forward-source")
+            .or_else(|| recorded_proof(record, &file.to, "forward-reviewed-source"))
+    } else {
+        undo_move_proof(record, file, proofs)
+    }
+}
+
 fn review_undo_links(
     record: &Record,
     rows: &[ExecRow],
@@ -7402,37 +7437,12 @@ fn review_undo_links(
         .collect();
     let mut needed = BTreeSet::new();
     for row in rows.iter().filter(|row| row.links) {
-        let current = if row.resumed.is_some() {
-            &row.to
-        } else {
-            &row.from
-        };
+        let current = undo_note_path(row);
         let checkpoint = move_progress(record, &row.from, "forward-edit");
         if checkpoint.is_none() && kept_targets.is_empty() {
             continue;
         }
-        let text = links::recovery_note_text(current, checkpoint).ok_or_else(|| {
-            fail(
-                current,
-                "The note's original link edit cannot be checked.".into(),
-            )
-        })?;
-        let actual = Proof::for_text(current, &text).ok_or_else(|| {
-            fail(
-                current,
-                "The note changed while its link edit was checked.".into(),
-            )
-        })?;
-        let restored = if checkpoint.is_some()
-            && undo_needs_edit(record, &row.from, &row.to, &actual, Some(row), true)
-                .map_err(|why| fail(current, why))?
-        {
-            reverse_note(record, &moved.changes, &row.from, &text)
-                .map_err(|why| fail(current, why))?
-                .0
-        } else {
-            text
-        };
+        let restored = restored_undo_note(record, moved, row, checkpoint)?;
         if !kept_targets.is_empty()
             && let Some(base) = row.to.parent()
         {
@@ -7490,17 +7500,8 @@ fn review_undo_links(
                     continue;
                 };
                 let proved = binding.and_then(|(file, original)| {
-                    let (path, proof) = if original {
-                        (
-                            &file.from,
-                            recorded_proof(record, &file.to, "forward-source").or_else(|| {
-                                recorded_proof(record, &file.to, "forward-reviewed-source")
-                            }),
-                        )
-                    } else {
-                        (&file.to, undo_move_proof(record, file, &mut kept_proofs))
-                    };
-                    proof
+                    let path = if original { &file.from } else { &file.to };
+                    kept_link_proof(record, file, original, &mut kept_proofs)
                         .filter(|proof| kept_proofs.matches(&target, proof))
                         .map(|_| path)
                 });
@@ -7613,6 +7614,7 @@ fn undo_rows(
                     .as_ref()
                     .map_or_else(String::new, |proof| proof.digest.clone()),
                 links: file.links,
+                forward_link_edit: false,
                 with: file
                     .with
                     .and_then(|k| selected.iter().position(|&j| j == k)),
