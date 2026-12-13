@@ -592,6 +592,42 @@ fn open_directory(path: &Path) -> io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// Asks the filesystem how it compares names in this directory.
+#[cfg(all(feature = "full", any(windows, target_os = "macos")))]
+pub(crate) fn move_directory_ignores_case(path: &Path) -> Option<bool> {
+    let directory = open_directory(path).ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FileCaseSensitiveInfo, GetFileInformationByHandleEx,
+        };
+        // FILE_CASE_SENSITIVE_INFO consists of one ULONG for the flags.
+        let mut flags = 0u32;
+        // SAFETY: The directory handle stays open and flags has the required size and alignment.
+        let found = unsafe {
+            GetFileInformationByHandleEx(
+                directory.as_raw_handle(),
+                FileCaseSensitiveInfo,
+                (&raw mut flags).cast(),
+                size_of::<u32>() as u32,
+            )
+        };
+        (found != 0).then_some(flags == 0)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: The directory descriptor stays open and the selector is a Darwin path query.
+        let sensitive = unsafe { libc::fpathconf(directory.as_raw_fd(), libc::_PC_CASE_SENSITIVE) };
+        match sensitive {
+            0 => Some(true),
+            1 => Some(false),
+            _ => None,
+        }
+    }
+}
+
 /// A stable name that can be found from the journal's directory intent after a crash.
 #[cfg(feature = "full")]
 pub(crate) fn move_directory_staging(path: &Path) -> Option<PathBuf> {

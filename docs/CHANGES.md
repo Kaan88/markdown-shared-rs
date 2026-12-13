@@ -125,6 +125,11 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `<merge>` **mdshared-app** can adopt completed unsigned v1 moves from released mdedit
+  and mdview after explicit file review. Undo checks completed transfer receipts, finishes
+  folder-only recovery after a restart, and respects existing case-distinct link targets.
+  Manual v1 review lists each affected full path pair. [Library and run writes](features/release-library-run-writes.md).
+
 - `<merge>` **mdshared-app** proves the original names of untouched imports during Undo,
   reserves only import paths needed for link checks, and detects missing mixed-case targets.
   Folder-only Undo can remove a proved empty folder while keeping unowned ones. A legacy

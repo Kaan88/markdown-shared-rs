@@ -1592,26 +1592,44 @@ impl Record {
                 "The checkpoint exceeds the run record limit.",
             ));
         }
-        let text = if self.version == RECORD_VERSION_MOVE_OWNERS {
-            require_signed_move(path)?;
-            seal::move_checkpoint(json)?
-        } else {
-            seal::for_close(self, path, library, json)
-        };
         if self.version == RECORD_VERSION_MOVE_OWNERS {
-            crate::settings::write_move_checkpoint(path, &text)?;
-        } else {
-            crate::settings::write_atomic(path, &text)?;
+            require_signed_move(path)?;
+            return self.write_move_closed(path, json);
         }
-        if self.version == RECORD_VERSION_MOVE_OWNERS
-            && close_revision(path)?.as_deref() != Some(&text)
+        let text = seal::for_close(self, path, library, json);
+        crate::settings::write_atomic(path, &text)?;
+        Ok(text)
+    }
+
+    fn write_move_closed(&self, path: &Path, json: String) -> io::Result<String> {
+        let text = seal::move_checkpoint(json)?;
+        crate::settings::write_move_checkpoint(path, &text)?;
+        if close_revision(path)?.as_deref() != Some(&text) {
+            return Err(record_changed());
+        }
+        seal::after_read(path, &text, self);
+        Ok(text)
+    }
+
+    /// Publishes the first signed checkpoint after explicit review of an unsigned v1 move.
+    pub(crate) fn adopt_legacy_move_locked(
+        &self,
+        path: &Path,
+        library: &Path,
+        previous: &Record,
+        expected: &RecordRevision,
+        lock: &RunLock,
+    ) -> io::Result<RecordRevision> {
+        expected.check(path, lock)?;
+        if self.version != RECORD_VERSION_MOVE_OWNERS
+            || self.kind != Kind::Move
+            || self.state != State::UndoPending
+            || !expected.legacy_move_is_unsigned(previous, library)?
         {
             return Err(record_changed());
         }
-        if self.version == RECORD_VERSION_MOVE_OWNERS {
-            seal::after_read(path, &text, self);
-        }
-        Ok(text)
+        let text = self.write_move_closed(path, self.to_json(&record_library(library)))?;
+        Ok(RecordRevision::of(path, &text))
     }
 
     /// Appends one line to the `<same name>.done` beside the record.
@@ -2648,6 +2666,43 @@ impl RecordRevision {
         } else {
             Err(record_changed())
         }
+    }
+
+    /// Check actual journal bytes. A malformed or foreign signature cannot enter the
+    /// unsigned adoption path, even if the parsed record has been seen before.
+    pub(crate) fn legacy_move_is_unsigned(
+        &self,
+        record: &Record,
+        library: &Path,
+    ) -> io::Result<bool> {
+        let library = record_library(library);
+        let text = close_revision(&self.path)?.ok_or_else(record_changed)?;
+        if Self::of(&self.path, &text) != *self
+            || record.version != RECORD_VERSION
+            || record.kind != Kind::Move
+            || record.state != State::Done
+            || !record.originals.is_empty()
+            || Record::from_json(&text, &library).as_ref() != Some(record)
+        {
+            return Err(record_changed());
+        }
+        if seal::verified_move_checkpoint(&text) {
+            return Ok(false);
+        }
+        if parse_json(&text).is_none_or(|json| json.get("signature").is_some()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                seal::RECORD_NOT_CHECKED,
+            ));
+        }
+        let run_folder = crate::paths::canonical_or_absolute(&library).join(RUNS_DIR);
+        if self.path.parent() != Some(run_folder.as_path()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "An unsigned legacy move must be reviewed in its library's run folder.",
+            ));
+        }
+        Ok(true)
     }
 }
 

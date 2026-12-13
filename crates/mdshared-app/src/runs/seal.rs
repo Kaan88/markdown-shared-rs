@@ -155,13 +155,13 @@ pub(super) fn library_files_refusal(record: &Record, library: &Path) -> Option<S
     refusal(record, library, files)
 }
 
-/// Why the undo of a move does not act on `record`: its signature is not ours, or it has none.
+/// Why ordinary move Undo cannot act on `record`: its signature is not ours, or it has none.
 ///
 /// A move is undone by the application's own file mover ([`crate::moves::Files`]), which takes
 /// paths: it makes folders and renames files where the paths lead when it is called, and this
 /// crate cannot hold those inside the library folder as it holds its own writes
-/// ([`super::confined`]). So a move with no signature is not undone at all, wherever its files
-/// would go.
+/// ([`super::confined`]). An unsigned v1 move needs separate explicit approval and a signed
+/// checkpoint before the mover can act.
 pub(crate) fn move_refusal(record: &Record) -> Option<String> {
     match standing(record) {
         Standing::Signed => None,
@@ -174,7 +174,8 @@ pub(crate) fn move_refusal(record: &Record) -> Option<String> {
 pub const UNSIGNED_MOVE: &str = "This move's record is not signed: it was written before \
     records were signed, or by an older version. Undoing a move puts files and folders back \
     by their paths, which cannot be kept inside the library folder while it is done, so a move \
-    with no signature is not undone. Nothing was moved; the files can be moved back by hand.";
+    with no signature needs separate review. A completed version 1 move can be reviewed for \
+    approval. Nothing was moved.";
 
 /// How undo writes the files of one record: as it always did for a signed record, and for one
 /// with no signature only through [`super::confined`], which cannot be led out of the library

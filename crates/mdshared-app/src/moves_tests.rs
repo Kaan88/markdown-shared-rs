@@ -879,6 +879,35 @@ fn the_first_undo_checkpoint_remembers_a_forward_row_that_never_started() {
 }
 
 #[test]
+fn a_persisted_forward_rename_with_a_foreign_home_file_is_not_ignored() {
+    let w = world("started-forward-row-with-foreign-home");
+    let forward = w.work.join("Tokyo/a.md");
+    let waiting = w.work.join("Food/b.md");
+    MOVE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |record| {
+            move_progress(record, &waiting, "forward").is_none()
+        }));
+    });
+    let stopped = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(stopped.close_error.is_some());
+    let path = stopped.record_path.unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    assert!(move_progress(&record, &forward, "forward-renamed").is_some());
+    assert!(move_progress(&record, &forward, "forward").is_none());
+    let home = w.library.join("Work/Tokyo/a.md");
+    std::fs::rename(&forward, w.dir.join("moved-away.md")).unwrap();
+    put(&home, "A different file at home\n");
+    let snapshot = text(&path);
+    assert_eq!(prepare(&record, &w.library).gone, vec![forward]);
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert!(back.start_error.is_some(), "{back:?}");
+    assert_eq!(back.state(), Some(State::Writing));
+    assert_eq!(text(&path), snapshot);
+    assert_eq!(text(&home), "A different file at home\n");
+}
+
+#[test]
 fn undo_returns_proved_files_and_reports_an_unowned_destination_directory() {
     let w = world("unowned-directory");
     let dir = w.work.join("Tokyo");
@@ -2117,16 +2146,155 @@ fn a_signed_completed_v1_move_can_be_reviewed_then_undone() {
 }
 
 #[test]
+fn an_unsigned_released_v1_move_can_be_reviewed_and_resumed_after_signing() {
+    let w = world("unsigned-v1-move-upgrade");
+    let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    let path = report.record_path.unwrap();
+    let mut old = report.record.unwrap();
+    old.version = runs::RECORD_VERSION;
+    old.originals.clear();
+    // The released writer closed a move with plain Record::to_json, without a signature.
+    let unsigned = old.to_json(&w.library);
+    put(&path, &unsigned);
+    let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    assert_eq!(runs::standing(&record), runs::Standing::Unsigned);
+    let mut disk = flaky();
+    let direct = undo(&path, &record, &w.library, &mut gate(), &mut disk);
+    assert!(direct.start_error.is_some());
+    assert_eq!(disk.renames, 0);
+    let (review, approval) =
+        review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
+    let approval = approval.unwrap();
+    assert_eq!(review.files.len(), 2);
+    assert!(review.conflicts.is_empty());
+    assert!(prepare(&record, &w.library).acts());
+    assert_eq!(text(&path), unsigned);
+
+    let no_key = runs::with_no_run_key(|| {
+        undo_legacy_with_approval(
+            &path,
+            &record,
+            &approval,
+            &w.library,
+            &mut gate(),
+            &mut disk,
+            GateLocking::Toolkit,
+        )
+    });
+    assert!(
+        no_key
+            .close_error
+            .as_deref()
+            .is_some_and(|why| why.contains("signed move checkpoint")),
+        "{no_key:?}"
+    );
+    assert_eq!(disk.renames, 0);
+    assert_eq!(text(&path), unsigned);
+
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = Some(Box::new(|_| false)));
+    let stopped = undo_legacy_with_approval(
+        &path,
+        &record,
+        &approval,
+        &w.library,
+        &mut gate(),
+        &mut disk,
+        GateLocking::Toolkit,
+    );
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(
+        stopped.close_error.is_some() && disk.renames == 0,
+        "{stopped:?}"
+    );
+    runs::require_signed_move(&path).unwrap();
+    let (pending, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    assert_eq!(pending.version, runs::RECORD_VERSION_MOVE_OWNERS);
+    assert_eq!(pending.state, State::UndoPending);
+    let back = undo_with_revision(
+        &path,
+        &pending,
+        &revision,
+        &w.library,
+        &mut gate(),
+        &mut disk,
+        GateLocking::Toolkit,
+    );
+    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert_eq!(text(&w.library.join("Work/Tokyo/a.md")), "# A\n");
+    assert_eq!(text(&w.file), w.original);
+}
+
+#[test]
+fn a_v1_record_with_an_unverifiable_signature_cannot_be_adopted_as_unsigned() {
+    let w = world("uncertain-v1-signature");
+    let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    let path = report.record_path.unwrap();
+    let mut record = report.record.unwrap();
+    record.version = runs::RECORD_VERSION;
+    record.originals.clear();
+    let json = record.to_json(&w.library);
+    let malformed = format!(
+        "{},\n\"signature\": \"unverifiable\"\n}}\n",
+        json.trim_end().strip_suffix('}').unwrap().trim_end()
+    );
+    put(&path, &malformed);
+    let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
+    assert!(review_legacy_move_with_approval(&record, &revision, &w.library).is_err());
+    assert_eq!(text(&path), malformed);
+    assert!(w.work.join("Tokyo/a.md").is_file());
+}
+
+#[test]
+fn an_unchanged_unsigned_v1_library_move_returns_to_its_reviewed_root() {
+    let (_dir, old, new) = old_library("unsigned-v1-library-move");
+    let group_before = text(&old.join("Work.md"));
+    let mut request = plan_library(&old, &new).request();
+    request.rows.retain(|row| row.kind != FileKind::Record);
+    let moved = do_write(&request, &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    let path = moved.record_path.unwrap();
+    let mut record = moved.record.unwrap();
+    record.version = runs::RECORD_VERSION;
+    record.originals.clear();
+    put(&path, &record.to_json(&new));
+    let (record, revision) = runs::load_with_revision(&path, &new).unwrap();
+    let (review, approval) = review_legacy_move_with_approval(&record, &revision, &new).unwrap();
+    assert!(
+        review
+            .files
+            .iter()
+            .all(|file| file.from.starts_with(&old) && file.to.starts_with(&new))
+    );
+    let back = undo_legacy_with_approval(
+        &path,
+        &record,
+        &approval.unwrap(),
+        &new,
+        &mut gate(),
+        &mut flaky(),
+        GateLocking::Toolkit,
+    );
+    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert_eq!(text(&old.join("Work/a.md")), "# A\n");
+    assert_eq!(text(&old.join("Work.md")), group_before);
+}
+
+#[test]
 fn signed_v1_case_only_recovery_reports_both_names_without_an_approval() {
     let w = world("v1-case-only-undo");
     let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
     let (path, mut record, _) = old_move_revision(report, &w.library);
     let old = w.work.join("food/a.md");
     let current = w.work.join("Food/a.md");
+    let second_old = w.work.join("TOKYO/b.md");
+    let second_current = w.work.join("Tokyo/b.md");
     std::fs::rename(w.work.join("Tokyo/a.md"), &current).unwrap();
+    std::fs::rename(w.work.join("Food/b.md"), &second_current).unwrap();
     let moved = record.moved.as_mut().unwrap();
     moved.files[0].from = old.clone();
     moved.files[0].to = current.clone();
+    moved.files[1].from = second_old.clone();
+    moved.files[1].to = second_current.clone();
     moved.changes.clear();
     record.close(&path, &w.library).unwrap();
     let (record, revision) = runs::load_with_revision(&path, &w.library).unwrap();
@@ -2134,10 +2302,25 @@ fn signed_v1_case_only_recovery_reports_both_names_without_an_approval() {
     let (review, approval) =
         review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
     assert!(approval.is_none());
-    assert!(review.conflicts.iter().any(|(p, why)| p == &current
-        && why.contains("manual recovery")
-        && why.contains(&shown(&old))
-        && why.contains(&shown(&current))));
+    assert_eq!(
+        review
+            .files
+            .iter()
+            .map(|file| (&file.from, &file.to))
+            .collect::<Vec<_>>(),
+        vec![(&old, &current), (&second_old, &second_current)]
+    );
+    assert_eq!(review.conflicts.len(), 2);
+    for (source, destination) in [(&old, &current), (&second_old, &second_current)] {
+        assert!(
+            review.conflicts.iter().any(|(p, why)| p == destination
+                && why.contains("manual recovery")
+                && why.replace('\\', "/").contains(&slashes(source))
+                && why.replace('\\', "/").contains(&slashes(destination))),
+            "{:?}",
+            review.conflicts
+        );
+    }
     let mut disk = flaky();
     let refused = undo(&path, &record, &w.library, &mut gate(), &mut disk);
     assert!(
@@ -2150,6 +2333,7 @@ fn signed_v1_case_only_recovery_reports_both_names_without_an_approval() {
     assert_eq!(disk.renames, 0);
     assert_eq!(text(&path), snapshot);
     assert_eq!(text(&current), "# A\n");
+    assert_eq!(text(&second_current), "# B\n");
 }
 
 fn old_move_revision(report: Report, library: &Path) -> (PathBuf, Record, runs::RecordRevision) {
@@ -2596,6 +2780,55 @@ fn a_restored_link_with_another_case_still_checks_the_missing_import() {
     assert_eq!(disk.renames, 0);
     assert_eq!(text(&path), journal);
     assert!(moved_a.exists() && w.work.join("Food/B.md").exists() && !original.exists());
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn a_restored_link_to_a_distinct_case_variant_does_not_claim_the_import() {
+    let w = world("distinct-case-import-link");
+    let outside = w.dir.join("Imported");
+    std::fs::create_dir(&outside).unwrap();
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&outside)
+            .arg("enable")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let imported = outside.join("B.md");
+    let distinct = outside.join("b.md");
+    put(&imported, "# Imported\n");
+    #[cfg(unix)]
+    if distinct.exists() {
+        // This case requires a case-sensitive directory.
+        return;
+    }
+    put(&distinct, "# Distinct link target\n");
+    assert_ne!(
+        Proof::read(&distinct).unwrap().owner,
+        Proof::read(&imported).unwrap().owner
+    );
+    let original = "[B](../../../Imported/b.md)\n";
+    let home = w.library.join("Work/Tokyo/a.md");
+    put(&home, original);
+    put(
+        &w.file,
+        &w.original
+            .replace("Work/b.md", &format!("<{}>", slashes(&imported))),
+    );
+    let moved = do_write(&move_with_imports(&w), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    let path = moved.record_path.unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    assert!(!imported.exists() && distinct.exists());
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert_eq!(text(&home), original);
+    assert_eq!(text(&distinct), "# Distinct link target\n");
+    assert_eq!(text(&w.work.join("Food/B.md")), "# Imported\n");
 }
 
 #[test]
@@ -3284,6 +3517,42 @@ fn folder_only_undo_removes_a_proved_folder_and_keeps_an_unowned_one() {
             .any(|(p, why)| p == &unowned && why.contains("no ownership receipt"))
     );
     assert_eq!(text(&w.file), w.original);
+}
+
+#[test]
+fn folder_only_undo_can_finish_after_removal_and_before_undone() {
+    let w = world("restart-folder-only-undo");
+    let owned = w.work.join("Food");
+    let unowned = w.work.join("Tokyo");
+    let mut disk = flaky();
+    disk.unowned_directory = Some(unowned.clone());
+    MOVE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|record| {
+            !record.originals.iter().any(|step| step.text == "forward")
+        }));
+    });
+    let stopped = do_write(&group_plan(&w).request(), &mut gate(), &mut disk);
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(stopped.close_error.is_some());
+    let path = stopped.record_path.unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    let owner = crate::files::directory_identity(&unowned).unwrap();
+    MOVE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|record| record.state != State::Undone));
+    });
+    let stopped = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    assert!(
+        stopped.close_error.is_some() && !owned.exists(),
+        "{stopped:?}"
+    );
+    let record = runs::load(&path, &w.library).unwrap();
+    assert_eq!(record.state, State::UndoPending);
+    assert!(recoverable_move_folders(&record, &w.library).is_empty());
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert!(back.kept.iter().any(|(p, _)| p == &unowned));
+    assert_eq!(crate::files::directory_identity(&unowned).unwrap(), owner);
 }
 
 #[test]
