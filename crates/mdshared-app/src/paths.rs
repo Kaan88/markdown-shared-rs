@@ -41,6 +41,9 @@ pub const NAMES_IGNORE_CASE: bool = cfg!(any(windows, target_os = "macos"));
 /// about. It asks nothing of the disk at all: two spellings that reach one file through a link
 /// are still two paths here.
 pub fn same_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
     let (mut a, mut b) = (a.components(), b.components());
     loop {
         match (a.next(), b.next()) {
@@ -52,11 +55,17 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 fn same_part(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
-    if NAMES_IGNORE_CASE {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-    } else {
-        a == b
+    if a == b {
+        return true;
     }
+    if !NAMES_IGNORE_CASE {
+        return false;
+    }
+    let (ascii_a, ascii_b) = (a.as_encoded_bytes(), b.as_encoded_bytes());
+    if ascii_a.is_ascii() && ascii_b.is_ascii() {
+        return ascii_a.eq_ignore_ascii_case(ascii_b);
+    }
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
 /// Canonical form used to tell whether a path is already open. A missing file falls back to its

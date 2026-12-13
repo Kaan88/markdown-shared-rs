@@ -125,6 +125,12 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `<merge>` **mdshared-app** batches checkpoints for ordinary note moves through the original
+  writer. The original Undo preserves unrelated edits in stationary groups and can return
+  unaffected notes from signed v1 moves with link carry. Split Undo skips oversized loose root
+  notes as before. **[behaviour change: large moves may temporarily report a busy target to any
+  other coordinated writer]** [Library and run writes](features/release-library-run-writes.md).
+
 - `<merge>` **mdshared-app** restores signed v1 Undo for the existing move callers and cross-volume
   moves for legacy adapters that delegate to the toolkit's file creator. Move checkpoints protect
   the original gate's staged writes, sync renamed directories on Unix, and reserve for 2,000-note

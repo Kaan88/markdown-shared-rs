@@ -919,7 +919,7 @@ pub(crate) fn pin_surviving_copy(path: &Path) -> io::Result<std::fs::File> {
 pub struct TargetLock {
     target: std::path::PathBuf,
     identity: String,
-    _descriptors: [LockedTargetFile; 2],
+    _descriptors: [LockedTargetFile; 3],
 }
 
 #[cfg(feature = "full")]
@@ -938,6 +938,11 @@ impl Drop for LockedTargetFile {
 
 #[cfg(feature = "full")]
 fn lock_target_file(namespace: &str, key: &str) -> io::Result<LockedTargetFile> {
+    lock_target_file_mode(namespace, key, false)
+}
+
+#[cfg(feature = "full")]
+fn lock_target_file_mode(namespace: &str, key: &str, shared: bool) -> io::Result<LockedTargetFile> {
     let dir = crate::runs::target_lock_folder().ok_or(io::ErrorKind::NotFound)?;
     std::fs::create_dir_all(&dir)?;
     let name = dir.join(format!("{namespace}-{key}.lock"));
@@ -948,8 +953,28 @@ fn lock_target_file(namespace: &str, key: &str) -> io::Result<LockedTargetFile> 
     if !lock.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    lock.try_lock().map_err(io::Error::from)?;
+    if shared {
+        lock.try_lock_shared().map_err(io::Error::from)?;
+    } else {
+        lock.try_lock().map_err(io::Error::from)?;
+    }
     Ok(LockedTargetFile(lock))
+}
+
+#[cfg(all(test, feature = "full"))]
+thread_local! {
+    pub(crate) static MOVE_ADMISSION_SCOPE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Small writers coexist under a shared guard. Large moves take just its exclusive guard,
+/// avoiding the platform's open-descriptor limit while still excluding coordinated writers.
+#[cfg(feature = "full")]
+fn lock_move_admission(shared: bool) -> io::Result<LockedTargetFile> {
+    #[cfg(test)]
+    if let Some(key) = MOVE_ADMISSION_SCOPE.with(|slot| slot.borrow().clone()) {
+        return lock_target_file_mode("batch", &key, shared);
+    }
+    lock_target_file_mode("batch", "account", shared)
 }
 
 #[cfg(feature = "full")]
@@ -978,15 +1003,25 @@ impl MoveTargets {
         reviewed: &std::collections::BTreeMap<PathBuf, PathBuf>,
     ) -> io::Result<Self> {
         use std::collections::BTreeSet;
+        let paths: Vec<_> = paths.into_iter().collect();
+        let small = paths.len() <= 192;
+        let mut guards = vec![lock_move_admission(small)?];
         let mut names = BTreeSet::new();
         let mut identities = BTreeSet::new();
         let mut resolved = Vec::new();
+        let mut resolutions = std::collections::BTreeMap::new();
+        let mut parents = std::collections::BTreeMap::new();
         for path in paths {
-            let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-            let parent = crate::paths::canonical_parent_join(parent)?;
+            let spelled_parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let parent = match parents.entry(spelled_parent) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(crate::paths::canonical_parent_join(spelled_parent)?)
+                }
+            };
             if reviewed
                 .get(path)
-                .is_some_and(|expected| expected != &parent)
+                .is_some_and(|expected| expected != parent)
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -995,26 +1030,35 @@ impl MoveTargets {
             }
             let (target, owner) = match std::fs::canonicalize(path) {
                 Ok(target) => {
-                    let owner = identity_for(&open_regular(&target, false)?, false)?;
-                    identities.insert(owner.clone());
-                    (target, Some(owner))
+                    let file = open_regular(&target, false)?;
+                    let owner = if small {
+                        let owner = identity_for(&file, false)?;
+                        identities.insert(owner.clone());
+                        Some(owner)
+                    } else {
+                        None
+                    };
+                    (target, owner)
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    (crate::paths::canonical_parent_join(path)?, None)
-                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (
+                    parent.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?),
+                    None,
+                ),
                 Err(e) => return Err(e),
             };
-            names.insert(target_name_key(&target));
-            resolved.push((path, target, owner, parent));
+            if small {
+                names.insert(target_name_key(&target));
+                resolved.push((path, target, owner, parent.clone()));
+            } else {
+                resolutions.insert(path.to_path_buf(), (target, parent.clone()));
+            }
         }
-        let mut guards = Vec::new();
         for key in &names {
             guards.push(lock_target_file("name", key)?);
         }
         for key in &identities {
             guards.push(lock_target_file("file", key)?);
         }
-        let mut resolutions = std::collections::BTreeMap::new();
         for (path, target, owner, parent) in resolved {
             let current = std::fs::canonicalize(path);
             let same = match (owner, current) {
@@ -1114,6 +1158,7 @@ impl TargetLock {
     /// guard across checks, staging and rename. A competing writer gives
     /// [`io::ErrorKind::WouldBlock`].
     pub fn try_acquire(path: &Path) -> io::Result<Self> {
+        let admission = lock_move_admission(true)?;
         let target = std::fs::canonicalize(path)?;
         let name_lock = lock_target_file("name", &target_name_key(&target))?;
         let identity = identity_for(&open_regular(&target, false)?, false)?;
@@ -1121,7 +1166,7 @@ impl TargetLock {
         let lock = Self {
             target,
             identity,
-            _descriptors: [name_lock, id_lock],
+            _descriptors: [name_lock, id_lock, admission],
         };
         lock.check_current(path)?;
         Ok(lock)
@@ -1687,6 +1732,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn seven_hundred_move_sources_share_one_guard_and_exclude_other_writers() {
+        let dir = scratch("bulk-move-targets");
+        let paths: Vec<_> = (0..700)
+            .flat_map(|i| {
+                let source = dir.join(format!("source-{i}.md"));
+                std::fs::write(&source, b"note").unwrap();
+                [source, dir.join(format!("destination-{i}.md"))]
+            })
+            .collect();
+        MOVE_ADMISSION_SCOPE.with(|slot| *slot.borrow_mut() = Some("bulk-move-targets".into()));
+        let held =
+            MoveTargets::acquire(paths.iter().map(PathBuf::as_path), &Default::default()).unwrap();
+        assert_eq!(held._guards.len(), 1);
+        assert_eq!(
+            TargetLock::try_acquire(&paths[0]).err().unwrap().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(held);
+        assert!(TargetLock::try_acquire(&paths[0]).is_ok());
+        MOVE_ADMISSION_SCOPE.with(|slot| *slot.borrow_mut() = None);
     }
 
     #[cfg(feature = "full")]

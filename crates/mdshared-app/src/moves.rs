@@ -635,7 +635,11 @@ fn is_group_file(library_dir: &Path, path: &Path) -> bool {
     let in_library = path
         .parent()
         .is_some_and(|d| canon(d) == canon(library_dir));
-    if !in_library || !runs::has_extension(path, &["md"]) {
+    in_library && has_group_content(library_dir, path)
+}
+
+fn has_group_content(library_dir: &Path, path: &Path) -> bool {
+    if !runs::has_extension(path, &["md"]) {
         return false;
     }
     let Some(bytes) = runs::read_regular(path, library::MAX_FILE_BYTES as u64, true) else {
@@ -1330,7 +1334,10 @@ impl Mapping {
             let target = canon(p);
             self.pairs.iter().find(|(_, from, _)| from == &target)
         } else {
-            self.pairs.iter().find(|(_, from, _)| same_path(from, p))
+            self.pairs
+                .iter()
+                .find(|(_, from, _)| from == p)
+                .or_else(|| self.pairs.iter().find(|(_, from, _)| same_path(from, p)))
         };
         match found {
             Some((i, _, to)) => (to.clone(), Some(*i)),
@@ -1906,6 +1913,7 @@ pub(crate) fn record_from_json(
                     "forward"
                         | "forward-copied"
                         | "forward-renamed"
+                        | "forward-batch"
                         | "reverse"
                         | "reverse-copied"
                         | "reverse-renamed"
@@ -2241,24 +2249,35 @@ impl MoveStage {
 
 fn remember_progress(record: &mut Record, path: &Path, step: &str, before: &str, after: &str) {
     let same_phase = |old: &runs::Original| {
-        same_path(&old.path, path)
-            && (old.text == step
-                || [
-                    ["forward", "forward-copied", "forward-renamed"],
-                    ["reverse", "reverse-copied", "reverse-renamed"],
-                ]
-                .iter()
-                .any(|steps| steps.contains(&step) && steps.contains(&old.text.as_str())))
+        (old.text == step
+            || [
+                &[
+                    "forward",
+                    "forward-copied",
+                    "forward-renamed",
+                    "forward-batch",
+                ][..],
+                &["reverse", "reverse-copied", "reverse-renamed"][..],
+            ]
+            .iter()
+            .any(|steps| steps.contains(&step) && steps.contains(&old.text.as_str())))
+            && same_path(&old.path, path)
     };
     record.originals.retain(|old| !same_phase(old));
-    record.originals.push(runs::Original {
+    record
+        .originals
+        .push(progress_entry(path, step, before, after));
+}
+
+fn progress_entry(path: &Path, step: &str, before: &str, after: &str) -> runs::Original {
+    runs::Original {
         path: path.to_path_buf(),
         text: step.to_string(),
         sha256: before.to_string(),
         written: after.to_string(),
         len: 0,
         bom: false,
-    });
+    }
 }
 
 #[cfg(test)]
@@ -2298,6 +2317,7 @@ impl Journal<'_> {
         at: &Path,
         step: &str,
         digest: &str,
+        before: Option<&Proof>,
     ) -> (MoveStage, impl FnOnce(&str) -> io::Result<()> + 'static) {
         let saved = MoveStage::default();
         let result = saved.clone();
@@ -2306,6 +2326,7 @@ impl Journal<'_> {
         let library = self.library.clone();
         let revision = self.revision.clone();
         let record = self.record.clone();
+        let before = before.cloned();
         let (at, step, digest) = (at.to_path_buf(), step.to_string(), digest.to_string());
         (saved, move |owner| {
             let mut record = record;
@@ -2326,7 +2347,16 @@ impl Journal<'_> {
                 .map(|_| ())
                 .map_err(|error| io::Error::new(error.kind(), error.to_string()));
             *result.0.borrow_mut() = Some(checkpoint.map(|revision| (record, revision)));
-            status
+            status?;
+            if let Some(before) = before {
+                crate::files::before_checked_publish(&at);
+                if !before.is_at(&at) {
+                    return Err(io::Error::other(
+                        "The group or note changed during its checkpoint.",
+                    ));
+                }
+            }
+            Ok(())
         })
     }
 
@@ -2460,18 +2490,25 @@ fn run(
     report: &mut Report,
     locks: &mut MoveLocks<'_>,
 ) {
+    let batch = !journal.undo
+        && journal.skip_oversized
+        && rows.len() >= 16
+        && rows
+            .iter()
+            .all(|row| !row.group && !row.history && !row.links && row.with.is_none());
     if journal.undo {
         journal.record.state = State::UndoPending;
     }
-    if !journal.flush(report) {
+    if !batch && !journal.flush(report) {
         return;
     }
     // The folders the files go to; the ones that were not there are noted as made by this run.
     let mut made: Vec<PathBuf> = Vec::new();
     let mut no_folder: Vec<(PathBuf, String)> = Vec::new();
     let mut source_folders = std::collections::BTreeMap::new();
-    for row in rows {
-        let mut dir = row.from.parent();
+    let source_parents: BTreeSet<_> = rows.iter().filter_map(|row| row.from.parent()).collect();
+    for parent in source_parents {
+        let mut dir = Some(parent);
         while let Some(path) = dir.filter(|p| (setup.removable)(p)) {
             if let Ok(owner) = crate::files::directory_identity(path) {
                 source_folders.entry(path.to_path_buf()).or_insert(owner);
@@ -2479,12 +2516,13 @@ fn run(
             dir = path.parent();
         }
     }
-    let mut dests: Vec<PathBuf> = rows
+    let mut dests: Vec<_> = rows
         .iter()
         .filter_map(|r| r.to.parent().map(Path::to_path_buf))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
     dests.sort_by_key(|d| d.components().count());
-    dests.dedup_by(|a, b| same_path(a, b));
     for dir in &dests {
         if let Err(error) = crate::files::finish_move_parents(dir) {
             no_folder.push((dir.clone(), error.to_string()));
@@ -2506,7 +2544,7 @@ fn run(
                 }
             }
         }
-        if !journal.flush(report) {
+        if (!batch || !missing.is_empty()) && !journal.flush(report) {
             return;
         }
         let step = if journal.undo {
@@ -2588,7 +2626,7 @@ fn run(
             }));
         return;
     }
-    if !journal.undo && !journal.flush(report) {
+    if !batch && !journal.undo && !journal.flush(report) {
         return;
     }
 
@@ -2597,6 +2635,14 @@ fn run(
     // (a file that is not at its new place is gone, one at its old place too is kept), so a
     // file the run never reached costs a line in its sentence and nothing else. Whatever could
     // not be moved is marked again below.
+    // A plain-note move can checkpoint all original identities together. A rename that
+    // survives a crash keeps that identity at the destination. Unattempted rows still
+    // have the same identity and bytes at home. Copies continue to journal their own stage.
+    let batch_sources: Vec<_> = if batch {
+        rows.iter().map(|row| row.reviewed_source.clone()).collect()
+    } else {
+        Vec::new()
+    };
     if !journal.undo {
         for f in &mut journal.moved().files {
             f.done = true;
@@ -2608,6 +2654,14 @@ fn run(
                 journal.remember(&row.to, "forward-source", &proof.owner, &proof.digest);
             }
         }
+        for (row, source) in rows.iter().zip(&batch_sources) {
+            if let Some(source) = source {
+                journal.record.originals.extend([
+                    progress_entry(&row.to, "forward-batch", &row.sha256, &row.sha256),
+                    progress_entry(&row.to, "forward-source", &source.owner, &source.digest),
+                ]);
+            }
+        }
         if !journal.flush(report) {
             return;
         }
@@ -2615,6 +2669,7 @@ fn run(
 
     // The files, one at a time; one that cannot move stays where it is and is reported.
     let mut via: Vec<Option<Via>> = vec![None; rows.len()];
+    let mut batch_log = Vec::new();
     let indexed = rows.iter().enumerate();
     let ordered = indexed
         .clone()
@@ -2655,13 +2710,7 @@ fn run(
                         .resumed
                         .as_ref()
                         .is_some_and(|state| state.back.is_at(&record.to))
-                        || transferred_proof(
-                            &journal.record,
-                            &record.from,
-                            &record.to,
-                            journal.undo,
-                        )
-                        .is_some())
+                        || journal.live_transfer_proof(record).is_some())
             })
         {
             journal.forward_failed(i);
@@ -2711,13 +2760,11 @@ fn run(
             }
             continue;
         }
-        let source = Proof::read(&row.from).filter(|source| {
-            source.digest.eq_ignore_ascii_case(&row.sha256)
-                && row
-                    .reviewed_source
-                    .as_ref()
-                    .is_none_or(|reviewed| source == reviewed)
-        });
+        let source = if batch {
+            batch_sources[i].clone()
+        } else {
+            review_transfer_source(row)
+        };
         let Some(source) = source else {
             journal.forward_failed(i);
             journal.conflict(&row.from);
@@ -2728,17 +2775,19 @@ fn run(
             continue;
         };
         let step = if journal.undo { "reverse" } else { "forward" };
-        journal.remember(&row.to, step, &row.sha256, &row.sha256);
         let source_step = if journal.undo {
             "reverse-source"
         } else {
             "forward-source"
         };
-        journal.remember(&row.to, source_step, &source.owner, &source.digest);
-        if !journal.flush(report) {
-            return;
+        if !batch {
+            journal.remember(&row.to, step, &row.sha256, &row.sha256);
+            journal.remember(&row.to, source_step, &source.owner, &source.digest);
+            if !journal.flush(report) {
+                return;
+            }
         }
-        match move_one(row, &source, files, journal, report) {
+        match move_one(row, &source, files, journal, report, batch) {
             Ok(v) => {
                 via[i] = Some(v);
                 let step = match (journal.undo, v) {
@@ -2747,10 +2796,17 @@ fn run(
                     (false, Via::Copied | Via::DigestCopy) => "forward-copied",
                     (false, Via::Renamed) => "forward-renamed",
                 };
-                journal.remember(&row.to, step, &row.sha256, &row.sha256);
-                journal.note(&format!("moved {}", shown(&row.to)));
-                if !journal.flush(report) {
-                    return;
+                let line = format!("moved {}", shown(&row.to));
+                if batch && v == Via::Renamed {
+                    batch_log.push(line);
+                } else {
+                    journal.note(&line);
+                }
+                if !batch || v != Via::Renamed {
+                    journal.remember(&row.to, step, &row.sha256, &row.sha256);
+                    if !journal.flush(report) {
+                        return;
+                    }
                 }
             }
             Err(why) => {
@@ -2769,6 +2825,41 @@ fn run(
                     path: row.from.clone(),
                     why,
                 });
+            }
+        }
+    }
+    if batch {
+        journal
+            .record
+            .note_done_lines_locked(&journal.path, &batch_log, &journal.lock);
+        let parents: BTreeMap<_, _> = rows
+            .iter()
+            .zip(&via)
+            .filter(|(_, via)| **via == Some(Via::Renamed))
+            .flat_map(|(row, _)| [&row.to, &row.from])
+            .filter_map(|path| Some((path.parent()?, path)))
+            .collect();
+        let synced = parents
+            .into_values()
+            .map(|path| journal.targets.checked_parent(path))
+            .collect::<io::Result<BTreeSet<_>>>()
+            .and_then(|dirs| {
+                dirs.into_iter()
+                    .try_for_each(crate::files::sync_move_directory)
+            });
+        if let Err(error) = synced {
+            report.close_error = Some(error.to_string());
+            return;
+        }
+        let renamed: BTreeSet<_> = rows
+            .iter()
+            .zip(&via)
+            .filter(|(_, via)| **via == Some(Via::Renamed))
+            .map(|(row, _)| &row.to)
+            .collect();
+        for entry in &mut journal.record.originals {
+            if entry.text == "forward-batch" && renamed.contains(&entry.path) {
+                entry.text = "forward-renamed".into();
             }
         }
     }
@@ -2876,6 +2967,7 @@ fn run(
         }
         let forward = own.map_or(file.as_path(), |i| rows[i].from.as_path());
         let base_after = at.parent().unwrap_or(Path::new(""));
+        let prefer = setup.edits_for(forward);
         let base_before = if journal.undo {
             match undo_group_base(
                 &journal.record,
@@ -2887,6 +2979,14 @@ fn run(
             ) {
                 Ok(None) => continue,
                 Ok(Some(base)) => base,
+                Err(_)
+                    if setup.skip_oversized
+                        && own.is_none()
+                        && !map.exact
+                        && stationary_group_edits_match(&text, base_after, &prefer) =>
+                {
+                    base_after
+                }
                 Err(why) => {
                     journal.conflict(&at);
                     failure = Some(Failure { path: at, why });
@@ -2896,7 +2996,6 @@ fn run(
         } else {
             forward.parent().unwrap_or(Path::new(""))
         };
-        let prefer = setup.edits_for(forward);
         match plan_edits(&text, base_before, base_after, &map, &prefer, own) {
             Ok(Some(mut planned)) => {
                 if let Some(i) = own {
@@ -3133,7 +3232,7 @@ fn run(
                 });
                 break;
             }
-            let (stage, staged) = journal.stage_observer(&job.at, owner_step, after);
+            let (stage, staged) = journal.stage_observer(&job.at, owner_step, after, Some(before));
             let mut publish =
                 || publish_move_edit(journal, report, &job.at, before, next, after, owner_step);
             let wrote = locks.call(|| {
@@ -3425,6 +3524,7 @@ fn run(
             }
         }
     }
+    let mut visited = BTreeSet::new();
     for &i in &moved_rows {
         let pair = (rows[i].from.clone(), rows[i].to.clone());
         if rows[i].with.is_some() {
@@ -3447,7 +3547,7 @@ fn run(
         }
         let mut at = rows[i].from.parent();
         while let Some(dir) = at {
-            if !(setup.removable)(dir) {
+            if !visited.insert(dir) || !(setup.removable)(dir) {
                 break;
             }
             if !candidates.iter().any(|c| same_path(c, dir)) {
@@ -3487,6 +3587,9 @@ fn run(
         let row = &rows[i];
         let verified = match &row.resumed {
             Some(resume) if resume.original_copy => resume.back.is_at(&row.to),
+            _ if batch && via[i] == Some(Via::Renamed) => batch_sources[i]
+                .as_ref()
+                .is_some_and(|proof| proof.is_at(&row.to)),
             _ => journal.live_transfer_proof(row).is_some(),
         };
         let exact_note = !journal.undo
@@ -3664,12 +3767,13 @@ fn move_group_revisions(
     journal: &Journal<'_>,
 ) -> Result<Vec<(PathBuf, Proof)>, Failure> {
     let mut groups = setup.reviewed_groups.clone();
+    let mut is_library_group = library_group_test(setup);
     for (row, how) in rows.iter().zip(via) {
         let Some(how) = how else { continue };
         if *how == Via::Renamed {
             groups.retain(|(path, _)| !same_path(path, &row.from));
         }
-        if is_library_group(setup, &row.to) {
+        if is_library_group(&row.to) {
             let proof = row
                 .resumed
                 .as_ref()
@@ -3736,7 +3840,9 @@ fn remove_copy(
             return Err(io::ErrorKind::InvalidData.into());
         }
         journal.targets.check_parents(remove, keep)?;
-        return files.remove_file(remove);
+        let parent = journal.targets.checked_parent(remove)?;
+        files.remove_file(remove)?;
+        return crate::files::sync_move_directory(parent);
     }
     crate::files::sync_move_copy(&survivor, keep)?;
     files.remove_move_copy(remove, &|file, bytes| {
@@ -3802,8 +3908,18 @@ fn sync_renamed_row(
     report: &mut Report,
 ) -> Result<(), String> {
     let sync = || -> io::Result<()> {
-        let before = journal.targets.checked_parent(&row.from)?;
+        let mut before = journal.targets.checked_parent(&row.from)?;
         let after = journal.targets.checked_parent(&row.to)?;
+        if journal.undo && row.resumed.is_some() {
+            // A previous Undo may have removed several nested, receipted folders before closing.
+            let mut spelled = row.from.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            while missing(before)
+                && recorded_proof(&journal.record, spelled, "forward-folder-made").is_some()
+            {
+                before = before.parent().ok_or(io::ErrorKind::InvalidInput)?;
+                spelled = spelled.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            }
+        }
         crate::files::sync_move_directory(after)?;
         if before != after {
             crate::files::sync_move_directory(before)?;
@@ -3817,6 +3933,16 @@ fn sync_renamed_row(
     })
 }
 
+fn review_transfer_source(row: &ExecRow) -> Option<Proof> {
+    Proof::read(&row.from).filter(|source| {
+        source.digest.eq_ignore_ascii_case(&row.sha256)
+            && row
+                .reviewed_source
+                .as_ref()
+                .is_none_or(|reviewed| source == reviewed)
+    })
+}
+
 /// Moves one file: a rename, or across a volume a copy that is read back and compared. The
 /// source of a copy is removed by the caller once the library says where the file is.
 fn move_one(
@@ -3825,6 +3951,7 @@ fn move_one(
     files: &mut dyn Files,
     journal: &mut Journal,
     report: &mut Report,
+    batch: bool,
 ) -> Result<Via, String> {
     if std::fs::symlink_metadata(&row.to).is_ok() {
         return Err("there is already a file called this".to_string());
@@ -3838,7 +3965,9 @@ fn move_one(
         .map_err(|e| e.to_string())?;
     match files.rename_new(&row.from, &row.to) {
         Ok(()) if source.is_at(&row.to) && missing(&row.from) => {
-            sync_renamed_row(row, journal, report)?;
+            if !batch {
+                sync_renamed_row(row, journal, report)?;
+            }
             Ok(Via::Renamed)
         }
         Ok(()) => Err("the renamed file could not be verified".into()),
@@ -3870,7 +3999,8 @@ fn move_one(
                     .targets
                     .check_parents(&row.from, &row.to)
                     .map_err(|e| e.to_string())?;
-                let (stage, checkpoint) = journal.stage_observer(&row.to, step, &source.digest);
+                let (stage, checkpoint) =
+                    journal.stage_observer(&row.to, step, &source.digest, None);
                 let (created, _) =
                     crate::files::with_replace_receipt(&row.to, &source.digest, checkpoint, || {
                         files.create_new(&row.to, &bytes)
@@ -3981,7 +4111,8 @@ fn rollback<'a>(
         };
         let old_digest = crate::update::sha256_hex(job.text.as_bytes());
         let prior = recorded_proof(&journal.record, &job.at, before_step);
-        let (stage, staged) = journal.stage_observer(&job.at, before_step, &old_digest);
+        let (stage, staged) =
+            journal.stage_observer(&job.at, before_step, &old_digest, Some(&after));
         let mut publish = || {
             publish_move_edit(
                 journal,
@@ -4280,16 +4411,33 @@ const POLICY_LEGACY_FOLDER: &str = "the original disk hook supplied no directory
 const POLICY_UNOWNED_FOLDER: &str = "the planned directory has no ownership receipt";
 
 fn check_move_case(from: &Path, to: &Path, what: &str) -> Result<(), String> {
-    let differs_only_in_case = |from: &Path, to: &Path| {
+    check_resolved_move_case(from, to, what, || (canon(from), canon(to)))
+}
+
+fn check_resolved_move_case(
+    from: &Path,
+    to: &Path,
+    what: &str,
+    resolved: impl FnOnce() -> (PathBuf, PathBuf),
+) -> Result<(), String> {
+    fn differs_only_in_case(from: &Path, to: &Path) -> bool {
         from != to
-            && from
-                .components()
-                .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
-                .eq(to
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy().to_lowercase()))
-    };
-    if differs_only_in_case(from, to) || differs_only_in_case(&canon(from), &canon(to)) {
+            && from.components().zip(to.components()).all(|(a, b)| {
+                let (a, b) = (a.as_os_str(), b.as_os_str());
+                if a == b {
+                    return true;
+                }
+                if a.is_ascii() && b.is_ascii() {
+                    return a.eq_ignore_ascii_case(b);
+                }
+                a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+            })
+            && from.components().count() == to.components().count()
+    }
+    if differs_only_in_case(from, to) || {
+        let (f, t) = resolved();
+        differs_only_in_case(&f, &t)
+    } {
         return Err(format!(
             "Cannot move between {what} that differ only in letter case: {} and {}.",
             shown(from),
@@ -4337,14 +4485,23 @@ fn oversized_library_file(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.len() > library::MAX_FILE_BYTES as u64)
 }
 
-fn is_library_group(setup: &Setup<'_>, path: &Path) -> bool {
-    has_extension(path, &["md"])
-        && path.parent().is_some_and(|parent| {
-            std::iter::once(setup.library)
-                .chain(setup.other_library)
-                .any(|root| same_path(&canon(parent), &canon(root)))
-        })
-        && !(setup.skip_oversized && oversized_library_file(path))
+fn library_group_test<'a>(setup: &Setup<'_>) -> impl FnMut(&'a Path) -> bool + use<'a> {
+    let roots: Vec<_> = std::iter::once(setup.library)
+        .chain(setup.other_library)
+        .map(canon)
+        .collect();
+    let skip_oversized = setup.skip_oversized;
+    let mut parents = BTreeMap::new();
+    move |path| {
+        has_extension(path, &["md"])
+            && path.parent().is_some_and(|parent| {
+                *parents.entry(parent).or_insert_with(|| {
+                    let parent = canon(parent);
+                    roots.iter().any(|root| same_path(&parent, root))
+                })
+            })
+            && !(skip_oversized && oversized_library_file(path))
+    }
 }
 
 /// Under the library locks, account for the files the move itself relocated. An independent
@@ -4356,11 +4513,12 @@ fn move_membership(
     via: &[Option<Via>],
 ) -> Result<(), Failure> {
     let mut expected = setup.library_files.clone();
+    let mut is_library_group = library_group_test(setup);
     for (row, via) in rows.iter().zip(via) {
         if *via == Some(Via::Renamed) {
             expected.retain(|path| !same_path(path, &row.from));
         }
-        if via.is_some() && is_library_group(setup, &row.to) {
+        if via.is_some() && is_library_group(&row.to) {
             expected.push(row.to.clone());
         }
     }
@@ -4510,8 +4668,7 @@ fn preflight_files(
         .map(crate::paths::canonical_parent_join)
         .transpose()
         .map_err(|e| e.to_string())?;
-    let source_parent = |path: &Path, outside: bool| -> Result<PathBuf, String> {
-        let parent = move_parent(path)?;
+    let source_parent = |path: &Path, parent: PathBuf, outside: bool| -> Result<PathBuf, String> {
         let allowed = old_root.as_ref().map_or_else(
             || outside || move_parent_inside(&parent, &library_root, home_root.as_deref()),
             |old| parent.starts_with(old),
@@ -4525,10 +4682,30 @@ fn preflight_files(
         Ok(parent)
     };
     let mut parents = MoveParents::new();
+    let mut parent_cache = BTreeMap::new();
+    let mut resolve_parent = |path: &Path| -> Result<PathBuf, String> {
+        if let Some(parent) = path.parent()
+            && let Some(resolved) = parent_cache.get(parent)
+        {
+            return Ok(PathBuf::clone(resolved));
+        }
+        let resolved = move_parent(path)?;
+        if let Some(parent) = path.parent() {
+            parent_cache.insert(parent.to_path_buf(), resolved.clone());
+        }
+        Ok(resolved)
+    };
+    let mut blockers = BTreeMap::new();
+    let mut blocker = |path: &Path| {
+        let parent = path.parent()?;
+        blockers
+            .entry(parent.to_path_buf())
+            .or_insert_with(|| in_the_way(parent))
+            .clone()
+    };
     let mut tos: Vec<&Path> = Vec::new();
     for row in &req.rows {
         let name = shown(&row.from);
-        check_move_case(&row.from, &row.to, "file paths")?;
         // First, because a path past the system's limit has no spelling the disk can be asked about,
         // so it would otherwise read as outside the library.
         if chars(&row.to) > PATH_MAX_CHARS {
@@ -4537,15 +4714,23 @@ fn preflight_files(
                 chars(&row.to)
             ));
         }
-        let parent = destination_parent(&row.to, &library_root, home_root.as_deref())?;
+        let parent = destination_parent(
+            &row.to,
+            resolve_parent(&row.to)?,
+            &library_root,
+            home_root.as_deref(),
+        )?;
+        let source = source_parent(&row.from, resolve_parent(&row.from)?, row.outside)?;
+        check_transfer_case(&row.from, &source, &row.to, &parent)?;
         let in_library = parent == library_root;
+        let source_in_library = source == library_root;
         parents.insert(row.to.clone(), parent);
-        parents.insert(row.from.clone(), source_parent(&row.from, row.outside)?);
+        parents.insert(row.from.clone(), source);
         match row.kind {
             FileKind::Note if in_library => {
                 return Err(format!("{name} would be a library file, not a note."));
             }
-            FileKind::Note if is_group_file(library, &row.from) => {
+            FileKind::Note if source_in_library && has_group_content(library, &row.from) => {
                 return Err(format!(
                     "{name} is a library file of its own, so it is not moved as a note."
                 ));
@@ -4588,7 +4773,7 @@ fn preflight_files(
                 row.to.parent().map(shown).unwrap_or_default()
             ));
         }
-        if let Some(blocker) = row.to.parent().and_then(in_the_way) {
+        if let Some(blocker) = blocker(&row.to) {
             return Err(format!(
                 "{blocker} is a file where a folder of {name} would go."
             ));
@@ -4598,16 +4783,22 @@ fn preflight_files(
         // The files the note carries, under the same rules (D-091).
         for c in row.carry.iter().flat_map(|c| &c.files) {
             let what = shown(&c.from);
-            check_move_case(&c.from, &c.to, "file paths")?;
             if chars(&c.to) > PATH_MAX_CHARS {
                 return Err(format!(
                     "{what}, which {name} carries: the new path would be {} characters long.",
                     chars(&c.to)
                 ));
             }
-            let parent = destination_parent(&c.to, &library_root, home_root.as_deref())?;
+            let parent = destination_parent(
+                &c.to,
+                resolve_parent(&c.to)?,
+                &library_root,
+                home_root.as_deref(),
+            )?;
+            let source = source_parent(&c.from, resolve_parent(&c.from)?, row.outside)?;
+            check_transfer_case(&c.from, &source, &c.to, &parent)?;
             parents.insert(c.to.clone(), parent);
-            parents.insert(c.from.clone(), source_parent(&c.from, row.outside)?);
+            parents.insert(c.from.clone(), source);
             let same_name = c
                 .from
                 .file_name()
@@ -4634,7 +4825,7 @@ fn preflight_files(
                     c.to.parent().map(shown).unwrap_or_default()
                 ));
             }
-            if let Some(blocker) = c.to.parent().and_then(in_the_way) {
+            if let Some(blocker) = blocker(&c.to) {
                 return Err(format!(
                     "{blocker} is a file where a folder of {what} would go."
                 ));
@@ -4703,8 +4894,12 @@ fn move_parent(path: &Path) -> Result<PathBuf, String> {
         .and_then(|parent| crate::paths::canonical_parent_join(parent).map_err(|e| e.to_string()))
 }
 
-fn destination_parent(to: &Path, library: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
-    let parent = move_parent(to)?;
+fn destination_parent(
+    to: &Path,
+    parent: PathBuf,
+    library: &Path,
+    home: Option<&Path>,
+) -> Result<PathBuf, String> {
     if to.is_absolute() && !has_parent_dir(to) && move_parent_inside(&parent, library, home) {
         Ok(parent)
     } else {
@@ -4713,6 +4908,20 @@ fn destination_parent(to: &Path, library: &Path, home: Option<&Path>) -> Result<
             shown(to)
         ))
     }
+}
+
+fn check_transfer_case(
+    from: &Path,
+    source: &Path,
+    to: &Path,
+    destination: &Path,
+) -> Result<(), String> {
+    check_resolved_move_case(from, to, "file paths", || {
+        (
+            source.join(from.file_name().unwrap_or_default()),
+            destination.join(to.file_name().unwrap_or_default()),
+        )
+    })
 }
 
 fn move_parent_inside(parent: &Path, library: &Path, home: Option<&Path>) -> bool {
@@ -5899,6 +6108,7 @@ fn legacy_move_review(
         });
     };
     let mut identities = BTreeSet::new();
+    let mut returnable = BTreeSet::new();
     let incomplete = record.state != State::Done;
     for (i, file) in moved.files.iter().enumerate().filter(|(_, file)| file.done) {
         let actual = Proof::read(&file.to);
@@ -5931,6 +6141,7 @@ fn legacy_move_review(
             && identities.insert(proof.owner.clone())
         {
             remember(&file.to, "forward-source", &proof.owner, &proof.digest, 0);
+            returnable.insert(file.to.as_path());
         } else {
             review.conflicts.push((
                 file.to.clone(),
@@ -5950,6 +6161,14 @@ fn legacy_move_review(
         });
     }
     for (path, reverse) in edits {
+        if legacy_selection
+            && reverse
+                .first()
+                .is_some_and(|edit| edit.kind == ChangeKind::Link)
+            && !returnable.contains(path)
+        {
+            continue;
+        }
         let proved = (|| {
             let base = path.parent()?;
             let note = reverse.first()?.kind == ChangeKind::Link;
@@ -6084,14 +6303,14 @@ fn plan_undo(record: &Record, library: &Path) -> (UndoPlan, Option<UndoFiles>) {
 }
 
 /// The original v1 note Undo returns the unaffected notes when another was edited, moved
-/// again, or blocked at its old name. Linked transfers require the complete selection.
+/// again, or blocked at its old name. Carried files return only with their referring note.
 fn legacy_note_selection(record: &Record) -> bool {
     record.version == runs::RECORD_VERSION
         && record.moved.as_ref().is_some_and(|moved| {
             moved
                 .files
                 .iter()
-                .all(|file| file.kind == FileKind::Note && !file.links)
+                .all(|file| matches!(file.kind, FileKind::Note | FileKind::Carried))
         })
 }
 
@@ -6305,6 +6524,23 @@ fn plan_owned_undo(
         }
         plan.rows.push(i);
     }
+    if legacy_selection {
+        let returning: BTreeSet<_> = plan.rows.iter().copied().collect();
+        plan.rows.retain(|&i| {
+            if m.files[i]
+                .with
+                .is_some_and(|owner| !returning.contains(&owner))
+            {
+                plan.kept.push((
+                    m.files[i].to.clone(),
+                    "the note it went with stays where it is".into(),
+                ));
+                false
+            } else {
+                true
+            }
+        });
+    }
     for folder in &record.folders {
         if !missing(folder) && recorded_proof(record, folder, "forward-folder-made").is_none() {
             let reason = if move_progress(record, folder, "forward-folder-legacy").is_some() {
@@ -6505,10 +6741,24 @@ fn move_progress<'a>(record: &'a Record, path: &Path, step: &str) -> Option<&'a 
     record
         .originals
         .iter()
-        .find(|entry| same_path(&entry.path, path) && entry.text == step)
+        .find(|entry| entry.text == step && same_path(&entry.path, path))
 }
 
 fn untouched_forward(file: &MovedFile, originals: &[runs::Original]) -> bool {
+    if missing(&file.to)
+        && originals
+            .iter()
+            .any(|entry| entry.text == "forward-batch" && same_path(&entry.path, &file.to))
+    {
+        return originals
+            .iter()
+            .find(|entry| entry.text == "forward-source" && same_path(&entry.path, &file.to))
+            .is_some_and(|entry| {
+                Proof::read(&file.from).is_some_and(|proof| {
+                    proof.owner == entry.sha256 && proof.digest == entry.written
+                })
+            });
+    }
     // A paired log's original identity is recorded even before its transfer starts.
     let preproved_log = file.kind == FileKind::Record && has_extension(&file.to, &["done"]);
     !originals.iter().any(|entry| {
@@ -6779,6 +7029,20 @@ fn undo_group_base<'a>(
     )
 }
 
+/// An original Undo can merge unrelated edits in a stationary group. The published
+/// listing lines must still match their parsed occurrences and exact text.
+fn stationary_group_edits_match(text: &str, base: &Path, prefer: &[Edit]) -> bool {
+    let reverse: Vec<_> = prefer
+        .iter()
+        .cloned()
+        .map(|mut edit| {
+            std::mem::swap(&mut edit.before, &mut edit.after);
+            edit
+        })
+        .collect();
+    !reverse.is_empty() && with_edits_body(library_body(text), &reverse, base, true).is_some()
+}
+
 fn reverse_note(
     record: &Record,
     changes: &[Change],
@@ -6904,14 +7168,22 @@ fn undo_preflight(
         let Some((_, proof)) = reviewed.last() else {
             continue;
         };
-        let Some(base_before) =
-            undo_group_base(record, forward, at, proof, own.map(|i| &rows[i]), true)
-                .map_err(|why| fail(file, why))?
-        else {
-            continue;
-        };
         let base_after = at.parent().unwrap_or(Path::new(""));
         let prefer = setup.edits_for(forward);
+        let base_before =
+            match undo_group_base(record, forward, at, proof, own.map(|i| &rows[i]), true) {
+                Ok(None) => continue,
+                Ok(Some(base)) => base,
+                Err(_)
+                    if setup.skip_oversized
+                        && own.is_none()
+                        && !map.exact
+                        && stationary_group_edits_match(&text, base_after, &prefer) =>
+                {
+                    base_after
+                }
+                Err(why) => return Err(fail(file, why)),
+            };
         let planned = plan_edits(&text, base_before, base_after, &map, &prefer, own)
             .map_err(|why| fail(file, why))?;
         if let Some(planned) = planned {

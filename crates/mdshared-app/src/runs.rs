@@ -1646,7 +1646,19 @@ impl Record {
         }
     }
 
-    pub(crate) fn note_done_locked(&self, path: &Path, line: &str, _lock: &RunLock) {
+    pub(crate) fn note_done_locked(&self, path: &Path, line: &str, lock: &RunLock) {
+        self.note_done_lines_locked(path, &[line], lock);
+    }
+
+    pub(crate) fn note_done_lines_locked(
+        &self,
+        path: &Path,
+        lines: &[impl AsRef<str>],
+        _lock: &RunLock,
+    ) {
+        if lines.is_empty() {
+            return;
+        }
         let done = path.with_extension("done");
         let mut options = std::fs::OpenOptions::new();
         options.create(true).append(true);
@@ -1654,7 +1666,16 @@ impl Record {
         if let Ok(mut file) = options.open(&done)
             && file.metadata().is_ok_and(|meta| meta.is_file())
         {
-            let _ = writeln!(file, "{} {line}", utc(now_utc().0));
+            let stamp = utc(now_utc().0);
+            if lines.len() == 1 {
+                let _ = writeln!(file, "{stamp} {}", lines[0].as_ref());
+            } else {
+                let mut buffer = std::io::BufWriter::new(file);
+                for line in lines {
+                    let _ = writeln!(buffer, "{stamp} {}", line.as_ref());
+                }
+                let _ = buffer.flush();
+            }
         }
     }
 
@@ -5028,7 +5049,16 @@ pub(crate) struct Listed {
 struct ListingIdentities {
     paths: std::collections::HashMap<PathBuf, Option<library::tree::FileIdentity>>,
     entries: std::collections::HashMap<library::tree::FileIdentity, Vec<usize>>,
-    unknown: Vec<usize>,
+    unknown: std::collections::HashMap<PathBuf, Vec<usize>>,
+}
+
+fn listing_resolution(path: &Path) -> PathBuf {
+    let path = crate::paths::comparable(path);
+    if crate::paths::NAMES_IGNORE_CASE {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path
+    }
 }
 
 /// Reads the library folder again: every `.md` file directly in it, as the reader takes them, a
@@ -5175,7 +5205,11 @@ pub(crate) fn named_in<'a>(listed: &'a Listed, path: &Path) -> Vec<&'a Listing> 
             {
                 identities.entries.entry(id.clone()).or_default().push(i);
             } else {
-                identities.unknown.push(i);
+                identities
+                    .unknown
+                    .entry(listing_resolution(&entry.path))
+                    .or_default()
+                    .push(i);
             }
         }
         identities
@@ -5185,25 +5219,16 @@ pub(crate) fn named_in<'a>(listed: &'a Listed, path: &Path) -> Vec<&'a Listing> 
         .get(path)
         .cloned()
         .unwrap_or_else(|| file_identity(path));
-    let Some(wanted) = wanted else {
-        let names = library::tree::resolved_match(path);
-        return listed.entries.iter().filter(|l| names(&l.path)).collect();
-    };
-    let by_identity = identities
-        .entries
-        .get(&wanted)
+    let by_identity = wanted
+        .as_ref()
+        .and_then(|id| identities.entries.get(id))
         .map(Vec::as_slice)
         .unwrap_or_default();
     let mut matches = by_identity.to_vec();
-    if !identities.unknown.is_empty() {
-        let names = library::tree::resolved_match(path);
-        matches.extend(
-            identities
-                .unknown
-                .iter()
-                .copied()
-                .filter(|&i| names(&listed.entries[i].path)),
-        );
+    if !identities.unknown.is_empty()
+        && let Some(unknown) = identities.unknown.get(&listing_resolution(path))
+    {
+        matches.extend_from_slice(unknown);
         matches.sort_unstable();
     }
     matches.into_iter().map(|i| &listed.entries[i]).collect()
@@ -5302,7 +5327,7 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
         plan.refusal = Some(source_refusal(record, state));
         return (plan, None);
     }
-    let listed = list_library(library);
+    let listed = list_library_with_size_policy(library, true);
     if !listed.complete {
         plan.refusal = Some(
             "The library could not be read in full, so there is no telling which notes a line \
@@ -6511,7 +6536,7 @@ fn undo_checked(
             }
         }
     };
-    let listed = list_library(library);
+    let listed = list_library_with_size_policy(library, true);
     for held in &plan.held {
         report.held_back.push(held.clone());
     }
@@ -8675,6 +8700,26 @@ mod tests {
         assert_eq!(again.state, State::Undone);
         assert!(prepare(&again, &library).refusal.is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_large_unrelated_root_note_does_not_block_split_undo() {
+        let dir = scratch("undo-large-loose-note");
+        let library = dir.join("library");
+        std::fs::create_dir_all(&library).unwrap();
+        let source = source(&dir);
+        let req = plan(&library, &source, &[("One", "# One\n", &[])]);
+        let report = write_at(&req, &mut TestGate::new(), 9, "2026-11-21T14:03:11Z");
+        let path = report.record_path.unwrap();
+        let loose = library.join("Loose.md");
+        let bytes = "x".repeat(crate::library::MAX_FILE_BYTES + 1);
+        write_file(&loose, &bytes);
+        let record = load(&path, &library).unwrap();
+        assert_eq!(prepare(&record, &library).notes.len(), 1);
+        let done = undo(&path, &record, &library, &mut TestGate::new());
+        assert_eq!(done.removed_notes.len(), 1, "{:?}", done.refusal);
+        assert_eq!(load(&path, &library).unwrap().state, State::Undone);
+        assert!(read(&loose) == bytes);
     }
 
     #[test]
