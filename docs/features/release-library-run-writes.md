@@ -72,26 +72,35 @@ to parsed home rows. They take nonblocking target locks for transfers, rewrites,
 copy retirement. Copies and delegated rewrites record the staged file's identity before
 publication. A matching digest with missing ownership evidence leaves a conflict and keeps
 the files. Unix durable file identity includes a creation timestamp. A filesystem that cannot
-supply stable identity can cause a refusal. Undo checks group and edit proofs before the first reverse
-transfer. After a gate holds and releases its own library locks, Undo checks current groups
-and listings before retiring a copy. An outside note kept by library policy is a completed
-decision. `recoverable_move_folders` tells the app which directory receipts can make an
-interrupted move eligible for Undo even when there are no file return rows.
+supply stable identity can cause a refusal. Move and rollback recheck both reserved parent
+paths immediately before transferring a file. Undo accounts for every recorded group edit
+before the first reverse transfer. The Undo gate checks both copies of a resumed transfer
+when it will remove one. Undo checks current groups and listings before retiring a copy
+after a gate has released and reacquired its library locks. An outside note kept by library
+policy is a completed decision. `recoverable_move_folders` lists proved empty folders that
+can be cleaned up even without return rows. `prepare` and Undo report a planned directory
+that exists without a receipt as kept.
 
 `review_legacy_move` gives the old and new paths, expected and observed digests, and recovery
-conflicts for a signed completed version 1 record. An exact match can go through
-`undo_with_revision`, which checks the old record token and persists version 3 evidence before
-any transfer. Present conflicts and let the user resolve the files explicitly. Version 1 had
-no exclusive directory creation receipts, so those directories stay in place.
+conflicts for a signed completed version 1 record. Use `review_legacy_move_with_approval`
+with its exact record revision to retain the observed identities and digests in a token.
+`undo_legacy_with_approval` verifies this token and persists version 3 evidence before
+transferring files. Re-review a changed file even when its digest still matches. The review
+uses the parsed group or note occurrence, including the note reader's larger byte limit.
+Present conflicts for explicit resolution. Version 1 directories stay in place.
 
 Override `MoveGate::edit_with_publication` and `rewrite_with_publication` to delegate the disk
-publication after buffer checks. The callback lets the toolkit checkpoint the staged identity
-before publication without requiring a window or window-thread state. A custom disk adapter
-can return true from `Files::provides_move_proofs` and implement `create_move_dir`,
-`create_move_copy` and `remove_move_copy`. Each hook needs the same app checks and snapshot
-updates as the adapter's existing directory creation, copy and removal. Adapters with the
-original hooks keep their same-volume authority. Cross-volume moves require the proof-aware
-hooks. History files travel under both libraries' run locks. A step log follows its proved
+publication after buffer checks. The inherited whole-note writer can also use the move's
+reservation through the gate's veto. The callback checkpoints the staged identity before
+publication and can run on a worker. A custom disk adapter returns true from
+`Files::provides_move_proofs` and implements `create_move_dir_with_receipt`,
+`create_move_copy` and `remove_move_copy`. Forward the `MoveDirectoryReceipt` from the disk
+after the adapter's own checks. The receipt identifies the staged directory before its
+exclusive publication. The checked entry points require these hooks for proof-aware
+directory or cross-volume work. The original `write`, `write_at` and `undo` entry points
+still allow adapters to use the original create and remove hooks for cross-volume moves.
+Those adapters provide read-back after creation, with the original path-based check interval.
+History files travel under both libraries' run locks. A step log follows its proved
 record. If a move stops before the log transfers, Undo can return the record to a proved
 original log. Active histories and unresolved undo intents block transfer. Prune keeps
 pending move journals.
@@ -110,12 +119,13 @@ Paths below are relative to each app's source directory.
 | mdedit `library_pane.rs` and `app/library_write.rs` | Keep the bounded scan and the `tree::listing` re-export. In the order writer use `write_merged_coordinated` and handle `WouldBlock` before replacing the displayed order. |
 | mdedit `app/library.rs` and `app/library_opens.rs` | Use `put_note_coordinated`. Match `CoordinatedPutError::Put(PutError::Changed)` for the changed-group message and `Lock(error)` with `WouldBlock` for the busy message. Use `record_open_coordinated` in both worker job branches and retain the original timestamp for a busy open. |
 | mdedit `library_pane.rs` and `app/moving.rs` | Keep each path and its exact bounded scan bytes, including the BOM. Build `CheckedGroup` values for `preflight_with_groups` and `write_with_locking`. Send owned paths, bytes, reviewed record and revision to the move worker. Construct the borrowed snapshots and a worker gate there. Snapshot unsaved-buffer decisions before dispatch, refuse changed buffers in the gate, delegate publication, and refresh buffers from the report on the window thread. Use `undo_with_revision` with the token from the record the user reviewed. Display conflicts from the report and keep a pending journal available. Reload and review again if a checkpoint fails. |
-| mdedit `app/moving.rs` disk adapter | Opt `CheckedDisk` into `provides_move_proofs`. In `create_move_dir`, keep the check before the first mutation, delegate exclusive creation, then refresh the directory and its parent. In `create_move_copy`, keep the copying-picture check, pass the staged-file proof callback through, and refresh the destination and parent after publication. In `remove_move_copy`, pass the descriptor check through and refresh the removed path and parent after success. Give decoded gate edits `expect.for_body(bom)` and keep the BOM for writing. |
-| mdedit `app/moving.rs` recovery | Show `review_legacy_move` evidence for v1 runs. Offer `undo_with_revision` for exact matches and manual resolution for conflicts. Consider `recoverable_move_folders` alongside the file return rows for interrupted moves. Present policy keeps as part of the completed report. |
+| mdedit `app/moving.rs` disk adapter | Opt `CheckedDisk` into `provides_move_proofs`. In `create_move_dir_with_receipt`, keep the check before mutation, delegate to the disk, refresh the directory and parent, and return the receipt. In `create_move_copy`, keep the copying-picture check, pass the staged-file proof callback through, and refresh the destination and parent after publication. In `remove_move_copy`, pass the descriptor check through and refresh the removed path and parent after success. Give decoded gate edits `expect.for_body(bom)` and keep the BOM for writing. |
+| mdedit `app/moving.rs` recovery | Show the evidence from `review_legacy_move_with_approval` and retain its token until confirmation with `undo_legacy_with_approval`. Reload and re-review on mismatch. Consider `recoverable_move_folders` alongside the file return rows, and show unproved folders from `prepare` or the Undo report. Present policy keeps as part of the completed report. |
 | mdedit `app/library_write.rs` and `app/parts_write.rs`, and mdview `notes.rs` | For standalone existing-file writes that share a target with a run, use `files::replace_coordinated` and surface `WouldBlock` for retry. Keep each command's existing buffer and group revision checks. |
 | mdedit `crates/mdedit-core/src/save.rs` | Take `TargetLock::try_acquire` around `save_path` for existing files. Keep streaming the encoded rope to the staging file. Check `check_current` alongside the existing save-stamp comparison immediately before renaming over `target()`. |
 | mdview `notes.rs` | Hold `LibraryLock` across same-group edits and use `move_listing` across groups. Keep row/drop checks and both BOM flags. Reload both groups after a partial write. Replace both order calls with `write_merged_coordinated`. Switch to `put_note_coordinated`, pass its `Put(error)` to `not_added` and handle busy `Lock(error)` separately. |
 | mdview `app/library.rs` | Use `record_open_coordinated` on the worker and keep the timestamp on a busy open for retry. |
+| mdview file move and run recovery | Use `write_with_locking`, the receipt-aware `Disk` or the same three hooks on a custom adapter, and `undo_with_revision` for current journals. Retain the approval from `review_legacy_move_with_approval` until v1 confirmation with `undo_legacy_with_approval`. |
 
 These changes run during library reads, writes and run operations. They add no drawing, layout,
 or work per keystroke or scroll frame.
@@ -123,7 +133,7 @@ or work per keystroke or scroll frame.
 ## Verification
 
 On Windows with Rust 1.99.1, formatting and all five release Clippy configurations
-passed. The release workspace passed 5,931 tests with 155 ignored. The prescribed
+passed. The release workspace passed 5,943 tests with 155 ignored. The prescribed
 combined UI feature filters passed 667 tests with 11 ignored. The host-only and preview-server
 suites passed 396 and 43 tests respectively. The renderer golden used Cargo's
 intermediate engine executable through `MDV_ENGINE`. The catalogue, unsafe-use and
@@ -147,6 +157,13 @@ policy keeps, filename round trips, unavailable file generations, adapter hooks,
 recovery, run history pairs, directory-only recovery and a literal U+FEFF in a decoded body.
 The readers at `9d016e82` and `669c29a9` opened v1 history and left a v3 record unread and
 unpruned.
+
+The latest reversion checks reproduced failures for the dirty resumed copy, redirected
+transfer and rollback parents, inherited note publication and gate veto, the identical-byte
+v1 replacement, missing and substituted directory receipts, an archived group, a fenced
+home example, the large note, first-line BOM reservation, a directory interrupted before
+its receipt checkpoint, the original cross-volume adapter hooks and a late listing just
+before copy removal.
 
 Linux x86-64 and Intel macOS were type-checked on Windows, including Linux without default
 features. Native Unix behavior and both applications at the new pin still need runtime

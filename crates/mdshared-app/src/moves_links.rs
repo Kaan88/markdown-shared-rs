@@ -46,6 +46,45 @@ pub(super) fn note_text(path: &Path) -> Option<String> {
     String::from_utf8(read_regular(path, TEXT_MAX, false)?).ok()
 }
 
+/// Marks the lines that contain a relative link outside code in the whole note.
+fn link_rows<'a>(text: &'a str, found: &'a [Link]) -> impl Iterator<Item = bool> + 'a {
+    let mut found = found.iter().peekable();
+    let mut end = 0;
+    text.split_inclusive('\n').map(move |line| {
+        end += line.len();
+        let mut active = false;
+        while found.next_if(|link| link.start < end).is_some() {
+            active = true;
+        }
+        active
+    })
+}
+
+pub(super) fn reverse_reviewed(text: &str, edits: &[Edit], base: &Path) -> Option<String> {
+    let mut found = links(text, base);
+    found.sort_by_key(|link| link.start);
+    let mut seen = vec![false; edits.len()];
+    let mut out = String::with_capacity(text.len());
+    for (line, active) in text.split_inclusive('\n').zip(link_rows(text, &found)) {
+        let current = body(line);
+        if active
+            && let Some((index, edit)) = edits
+                .iter()
+                .enumerate()
+                .find(|(_, edit)| edit.before == current)
+        {
+            if std::mem::replace(&mut seen[index], true) {
+                return None;
+            }
+            out.push_str(&edit.after);
+            out.push_str(&line[current.len()..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    seen.iter().all(|seen| *seen).then_some(out)
+}
+
 /// `rel` (decoded, `/`-separated) from `base`, part by part. `None` for a `..` past the root or
 /// a part that would be a root or a drive of its own.
 fn resolve(base: &Path, rel: &str) -> Option<PathBuf> {
@@ -283,12 +322,17 @@ pub(super) fn rewrite(
             .collect()
     };
     let mut fixed = String::with_capacity(out.len());
-    for (o, nl) in old_lines.iter().zip(&new_lines) {
+    for ((o, nl), active) in old_lines
+        .iter()
+        .zip(&new_lines)
+        .zip(link_rows(text, &found))
+    {
         let ob = body(o);
         let nb = body(nl);
-        if let Some(p) = prefer
-            .iter()
-            .find(|p| p.kind == ChangeKind::Link && p.after.trim_end() == ob.trim_end())
+        if active
+            && let Some(p) = prefer
+                .iter()
+                .find(|p| p.kind == ChangeKind::Link && p.after == ob)
             && p.before != nb
         {
             let (a, b) = (targets(&p.before), targets(nb));

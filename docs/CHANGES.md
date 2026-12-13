@@ -125,6 +125,13 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- **`mdshared-app`** checks both copies with the Undo gate, rechecks reserved parents at
+  transfer and rollback, and reports missing groups and unproved directories.
+  **[opt-in: `review_legacy_move_with_approval`, `undo_legacy_with_approval` and
+  `Files::create_move_dir_with_receipt`]** **[action: retain the v1 review token and use
+  receipt-bearing hooks on the checked move entry points]**
+  [Library and run writes](features/release-library-run-writes.md).
+
 - **`mdshared-app`** checks group and target ownership before Undo transfers files. Signed
   version 1 moves can be reviewed, and exact matches can be undone. **[opt-in:
   `moves::review_legacy_move`, `moves::recoverable_move_folders`, `Expected::for_body` and

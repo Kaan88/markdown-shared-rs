@@ -565,6 +565,11 @@ thread_local! {
 
 #[cfg(feature = "full")]
 pub(crate) fn directory_identity(path: &Path) -> io::Result<String> {
+    identity(&open_directory(path)?)
+}
+
+#[cfg(feature = "full")]
+fn open_directory(path: &Path) -> io::Result<std::fs::File> {
     if !path.symlink_metadata()?.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
     }
@@ -584,7 +589,33 @@ pub(crate) fn directory_identity(path: &Path) -> io::Result<String> {
     if !file.metadata()?.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
     }
-    identity(&file)
+    Ok(file)
+}
+
+/// Identifies a privately created directory before publishing its final name.
+#[cfg(feature = "full")]
+pub(crate) fn create_move_directory(path: &Path) -> io::Result<String> {
+    for attempt in 0..TEMP_TRIES {
+        let target = temporary_name(path, attempt).ok_or(io::ErrorKind::InvalidInput)?;
+        match std::fs::create_dir(&target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+        let opened = open_directory(&target)?;
+        let owner = identity(&opened)?;
+        if let Err(error) = no_replace::rename(&target, path) {
+            if directory_identity(&target).is_ok_and(|found| found == owner) {
+                let _ = std::fs::remove_dir(&target);
+            }
+            return Err(error);
+        }
+        return Ok(owner);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no directory staging name was free",
+    ))
 }
 
 #[cfg(feature = "full")]
@@ -670,7 +701,7 @@ fn target_name_key(target: &Path) -> String {
 /// even when no file occupied the name at the time of acquisition.
 #[cfg(feature = "full")]
 pub(crate) struct MoveTargets {
-    names: std::collections::BTreeSet<String>,
+    resolutions: std::collections::BTreeMap<PathBuf, (PathBuf, PathBuf)>,
     _guards: Vec<LockedTargetFile>,
 }
 
@@ -682,6 +713,8 @@ impl MoveTargets {
         let mut identities = BTreeSet::new();
         let mut resolved = Vec::new();
         for path in paths {
+            let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let parent = crate::paths::canonical_parent_join(parent)?;
             let (target, owner) = match std::fs::canonicalize(path) {
                 Ok(target) => {
                     let owner = identity_for(&open_regular(&target, false)?, false)?;
@@ -694,7 +727,7 @@ impl MoveTargets {
                 Err(e) => return Err(e),
             };
             names.insert(target_name_key(&target));
-            resolved.push((path, target, owner));
+            resolved.push((path, target, owner, parent));
         }
         let mut guards = Vec::new();
         for key in &names {
@@ -703,7 +736,8 @@ impl MoveTargets {
         for key in &identities {
             guards.push(lock_target_file("file", key)?);
         }
-        for (path, target, owner) in resolved {
+        let mut resolutions = std::collections::BTreeMap::new();
+        for (path, target, owner, parent) in resolved {
             let current = std::fs::canonicalize(path);
             let same = match (owner, current) {
                 (Some(owner), Ok(current)) => {
@@ -715,17 +749,38 @@ impl MoveTargets {
                 }
                 _ => false,
             };
-            if !same {
+            if !same
+                || crate::paths::canonical_parent_join(path.parent().unwrap_or(Path::new("")))?
+                    != parent
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "A move target changed during lock acquisition.",
                 ));
             }
+            resolutions.insert(path.to_path_buf(), (target, parent));
         }
         Ok(Self {
-            names,
+            resolutions,
             _guards: guards,
         })
+    }
+
+    pub(crate) fn check_parents(&self, from: &Path, to: &Path) -> io::Result<()> {
+        for path in [from, to] {
+            let (_, parent) = self
+                .resolutions
+                .get(path)
+                .ok_or(io::ErrorKind::InvalidInput)?;
+            let current = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            if crate::paths::canonical_parent_join(current)? != *parent {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "A reserved move parent changed.",
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn replace(
@@ -736,7 +791,12 @@ impl MoveTargets {
         staged: impl FnOnce(&std::fs::File) -> io::Result<()>,
     ) -> io::Result<()> {
         let target = std::fs::canonicalize(path)?;
-        if !self.names.contains(&target_name_key(&target)) {
+        self.check_parents(path, path)?;
+        if self
+            .resolutions
+            .get(path)
+            .is_none_or(|(expected, _)| expected != &target)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "The replacement target is outside the move's locks.",
@@ -745,6 +805,7 @@ impl MoveTargets {
         replace_inner(&target, bytes, false, |temp| {
             staged(temp)?;
             before_checked_publish(path);
+            self.check_parents(path, path)?;
             if std::fs::canonicalize(path)? != target {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -752,6 +813,7 @@ impl MoveTargets {
                 ));
             }
             check(&target)?;
+            self.check_parents(path, path)?;
             if std::fs::canonicalize(path)? == target {
                 Ok(())
             } else {
@@ -811,6 +873,7 @@ struct ReplaceReceipt {
     path: std::path::PathBuf,
     digest: String,
     published: Option<String>,
+    defer_note: Option<bool>,
 }
 
 #[cfg(feature = "full")]
@@ -837,12 +900,53 @@ pub(crate) fn with_replace_receipt<T>(
             path: crate::paths::canonical_or_absolute(path),
             digest: digest.to_string(),
             published: None,
+            defer_note: None,
         }))
     }));
     let result = action();
     let id =
         REPLACE_RECEIPT.with(|slot| slot.borrow_mut().as_mut().and_then(|r| r.published.take()));
     (result, id)
+}
+
+/// Lets an inherited whole-note writer request the move's publisher after the
+/// overriding gate has returned successfully. Outside a move the call writes normally.
+#[cfg(feature = "full")]
+pub(crate) fn with_deferred_move_note(
+    action: impl FnOnce() -> Result<(), String>,
+    publish: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    REPLACE_RECEIPT.with(|slot| {
+        if let Some(receipt) = slot.borrow_mut().as_mut() {
+            receipt.defer_note = Some(false);
+        }
+    });
+    let result = action();
+    let deferred = REPLACE_RECEIPT.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .and_then(|receipt| receipt.defer_note.take())
+            == Some(true)
+    });
+    result?;
+    if deferred { publish() } else { Ok(()) }
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn defer_move_note(path: &Path, after: &str) -> bool {
+    REPLACE_RECEIPT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(receipt) = slot.as_mut().filter(|receipt| receipt.defer_note.is_some()) else {
+            return false;
+        };
+        if !crate::paths::same_path(&receipt.path, &crate::paths::canonical_or_absolute(path))
+            || receipt.digest != crate::update::sha256_hex(after.as_bytes())
+        {
+            return false;
+        }
+        receipt.defer_note = Some(true);
+        true
+    })
 }
 
 /// Stages the replacement in full before asking whether it can still be published. On

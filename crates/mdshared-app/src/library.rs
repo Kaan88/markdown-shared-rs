@@ -1294,6 +1294,10 @@ pub fn set_group_home(text: &str, home: &Path) -> Option<String> {
     Some(doc.into_text())
 }
 
+pub(crate) fn home_row(text: &str) -> Option<usize> {
+    Text::new(text).home_row()
+}
+
 /// Removes the group's `home:` line, and any second one that would otherwise become it, and
 /// gives the new text. `None` when the file has none.
 pub fn clear_group_home(text: &str) -> Option<String> {
