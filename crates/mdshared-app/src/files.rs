@@ -592,30 +592,113 @@ fn open_directory(path: &Path) -> io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// A stable name that can be found from the journal's directory intent after a crash.
+#[cfg(feature = "full")]
+pub(crate) fn move_directory_staging(path: &Path) -> Option<PathBuf> {
+    let digest = crate::update::sha256_hex(path.file_name()?.as_encoded_bytes());
+    Some(path.with_file_name(format!(".mdshared-dir-{}.part", &digest[..20])))
+}
+
 /// Identifies a privately created directory before publishing its final name.
 #[cfg(feature = "full")]
 pub(crate) fn create_move_directory(path: &Path) -> io::Result<String> {
-    for attempt in 0..TEMP_TRIES {
-        let target = temporary_name(path, attempt).ok_or(io::ErrorKind::InvalidInput)?;
-        match std::fs::create_dir(&target) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-        let opened = open_directory(&target)?;
-        let owner = identity(&opened)?;
-        if let Err(error) = no_replace::rename(&target, path) {
-            if directory_identity(&target).is_ok_and(|found| found == owner) {
-                let _ = std::fs::remove_dir(&target);
-            }
-            return Err(error);
-        }
-        return Ok(owner);
+    let target = move_directory_staging(path).ok_or(io::ErrorKind::InvalidInput)?;
+    let kept = |error: io::Error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "Directory staging was kept at {}: {error}",
+                target.display()
+            ),
+        )
+    };
+    std::fs::create_dir(&target).map_err(kept)?;
+    #[cfg(test)]
+    if let Some(hook) = MOVE_DIRECTORY_STAGED.with(|slot| slot.borrow_mut().take()) {
+        hook(&target).map_err(kept)?;
     }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "no directory staging name was free",
-    ))
+    let opened = open_directory(&target).map_err(kept)?;
+    let owner = identity(&opened).map_err(kept)?;
+    if let Err(error) = no_replace::rename(&target, path) {
+        return Err(
+            if directory_identity(&target).is_ok_and(|found| found == owner)
+                && std::fs::remove_dir(&target).is_ok()
+            {
+                error
+            } else {
+                kept(error)
+            },
+        );
+    }
+    sync_move_directory(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    Ok(owner)
+}
+
+#[cfg(all(test, feature = "full"))]
+type StageDirectoryHook = Box<dyn FnOnce(&Path) -> io::Result<()>>;
+
+#[cfg(all(test, feature = "full"))]
+thread_local! {
+    pub(crate) static MOVE_DIRECTORY_STAGED: std::cell::RefCell<Option<StageDirectoryHook>> =
+        const { std::cell::RefCell::new(None) };
+    pub(crate) static FAIL_MOVE_DIR_SYNC: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "full")]
+fn sync_move_directory(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_MOVE_DIR_SYNC.with(|slot| slot.borrow().as_deref() == Some(path)) {
+        return Err(io::Error::other(format!(
+            "Could not sync directory {}",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        std::fs::canonicalize(path)
+            .and_then(|resolved| open_directory(&resolved))
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("Could not sync directory {}: {error}", path.display()),
+                )
+            })
+    }
+    #[cfg(not(unix))]
+    {
+        // The Windows no-replace publisher requests MOVEFILE_WRITE_THROUGH. Win32
+        // does not document an equivalent to fsync on each directory.
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// Persists the surviving file and the namespace entries that lead to it.
+#[cfg(feature = "full")]
+pub(crate) fn sync_move_copy(
+    file: &std::fs::File,
+    path: &Path,
+    newly_created: impl Fn(&Path) -> bool,
+) -> io::Result<()> {
+    file.sync_all().map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("Could not flush {}: {error}", path.display()),
+        )
+    })?;
+    for directory in path
+        .parent()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .ancestors()
+    {
+        sync_move_directory(directory)?;
+        if !newly_created(directory) {
+            break;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(feature = "full")]
@@ -635,6 +718,7 @@ pub(crate) fn pin_surviving_copy(path: &Path) -> io::Result<std::fs::File> {
         }
         let file = std::fs::File::options()
             .read(true)
+            .write(true)
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
@@ -707,7 +791,10 @@ pub(crate) struct MoveTargets {
 
 #[cfg(feature = "full")]
 impl MoveTargets {
-    pub(crate) fn acquire<'a>(paths: impl IntoIterator<Item = &'a Path>) -> io::Result<Self> {
+    pub(crate) fn acquire<'a>(
+        paths: impl IntoIterator<Item = &'a Path>,
+        reviewed: &std::collections::BTreeMap<PathBuf, PathBuf>,
+    ) -> io::Result<Self> {
         use std::collections::BTreeSet;
         let mut names = BTreeSet::new();
         let mut identities = BTreeSet::new();
@@ -715,6 +802,15 @@ impl MoveTargets {
         for path in paths {
             let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
             let parent = crate::paths::canonical_parent_join(parent)?;
+            if reviewed
+                .get(path)
+                .is_some_and(|expected| !crate::paths::same_path(expected, &parent))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "A move parent changed after containment was checked.",
+                ));
+            }
             let (target, owner) = match std::fs::canonicalize(path) {
                 Ok(target) => {
                     let owner = identity_for(&open_regular(&target, false)?, false)?;

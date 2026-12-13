@@ -908,6 +908,34 @@ fn cleanup_rechecks_both_copies_after_the_checkpoint() {
 }
 
 #[test]
+fn cleanup_requires_a_sync_of_the_parent_of_each_new_destination_directory() {
+    let w = world("copy-directory-sync");
+    let original = w.library.join("Work/Tokyo/a.md");
+    let copy = w.work.join("Tokyo/a.md");
+    let watched = copy.clone();
+    let enclosing = w.dir.clone();
+    MOVE_CHECKPOINT.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |record| {
+            if move_progress(record, &watched, "forward-cleanup").is_some() {
+                crate::files::FAIL_MOVE_DIR_SYNC
+                    .with(|slot| *slot.borrow_mut() = Some(enclosing.clone()));
+            }
+            true
+        }));
+    });
+    let mut disk = flaky();
+    disk.cross = true;
+    let report = do_write(&group_plan(&w).request(), &mut gate(), &mut disk);
+    MOVE_CHECKPOINT.with(|hook| *hook.borrow_mut() = None);
+    crate::files::FAIL_MOVE_DIR_SYNC.with(|slot| *slot.borrow_mut() = None);
+    assert!(original.exists() && copy.exists());
+    assert!(report.leftovers.iter().any(
+        |failure| failure.path == original && failure.why.contains("Could not sync directory")
+    ));
+    assert_eq!(report.state(), Some(State::LinksPending));
+}
+
+#[test]
 fn undo_preserves_the_relative_links_of_a_group_that_was_never_rewritten() {
     let (_dir, old, new) = old_library("before-forward-edit");
     let group = old.join("Work.md");
@@ -1466,6 +1494,54 @@ fn a_destination_parent_redirected_after_transfer_intent_is_refused() {
 
 #[cfg(any(unix, windows))]
 #[test]
+fn reservation_refuses_a_parent_redirected_after_the_containment_check() {
+    struct RedirectGate {
+        gate: TestGate,
+        redirect: Option<(PathBuf, PathBuf, PathBuf)>,
+    }
+    impl MoveGate for RedirectGate {
+        fn free(&mut self, path: &Path) -> Result<(), String> {
+            if let Some((from, saved, outside)) = self.redirect.take() {
+                redirect_test_directory(&from, &saved, &outside);
+            }
+            self.gate.free(path)
+        }
+
+        fn edit(
+            &mut self,
+            path: &Path,
+            base: &Path,
+            edits: &[Edit],
+            expect: &Expected,
+        ) -> Result<(), String> {
+            self.gate.edit(path, base, edits, expect)
+        }
+    }
+    let w = world("redirected-preflight-parent");
+    let planned = group_plan(&w).request();
+    let directory = w.work.join("Tokyo");
+    std::fs::create_dir_all(&directory).unwrap();
+    let outside = w.dir.join("elsewhere");
+    std::fs::create_dir(&outside).unwrap();
+    let mut gate = RedirectGate {
+        gate: gate(),
+        redirect: Some((directory, w.dir.join("prior-dir"), outside.clone())),
+    };
+    let mut disk = flaky();
+    let report = do_write(&planned, &mut gate, &mut disk);
+    assert!(
+        report
+            .start_error
+            .is_some_and(|why| why.contains("containment was checked"))
+    );
+    assert!(report.record_path.is_none() && records(&w.library).is_empty());
+    assert_eq!(disk.renames, 0);
+    assert!(w.library.join("Work/Tokyo/a.md").exists());
+    assert!(!outside.join("a.md").exists());
+}
+
+#[cfg(any(unix, windows))]
+#[test]
 fn a_parent_redirected_at_the_rollback_checkpoint_keeps_the_transferred_file() {
     let w = world("redirected-rollback-parent");
     let to = w.work.join("Tokyo/a.md");
@@ -1780,6 +1856,105 @@ fn signed_v1_uses_the_note_limit_for_its_reviewed_link_edit() {
     assert!(text(&w.library.join("Work/Tokyo/a.md")) == original);
 }
 
+#[test]
+fn signed_v1_consumes_repeated_identical_link_edits_in_record_order() {
+    let original = "![](shared.png)\n![](./shared.png)\n";
+    let w = world_with_a_shared_picture("v1-repeated-note-links", original);
+    let moved = do_write(&carried_plan(&w).request(), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done));
+    let (path, record, revision) = old_move_revision(moved, &w.library);
+    let links: Vec<_> = record
+        .moved
+        .as_ref()
+        .unwrap()
+        .changes
+        .iter()
+        .filter(|change| change.edit.kind == ChangeKind::Link)
+        .collect();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0].edit.after, links[1].edit.after);
+    let (review, approval) =
+        review_legacy_move_with_approval(&record, &revision, &w.library).unwrap();
+    assert!(review.conflicts.is_empty(), "{review:?}");
+    let back = undo_legacy_with_approval(
+        &path,
+        &record,
+        &approval.unwrap(),
+        &w.library,
+        &mut gate(),
+        &mut flaky(),
+        GateLocking::Toolkit,
+    );
+    assert_eq!(back.state(), Some(State::Undone), "{:?}", back.start_error);
+    assert_eq!(text(&w.library.join("Work/Tokyo/a.md")), original);
+}
+
+#[test]
+fn v3_undo_reverses_a_recorded_drive_qualified_target_to_its_exact_bytes() {
+    let original = "![](shared.png) ![](./shared.png)\r\n![](./shared.png) ![](shared.png)\r\n";
+    let w = world_with_a_shared_picture("v3-drive-link", original);
+    let moved = do_write(&carried_plan(&w).request(), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done));
+    let path = moved.record_path.unwrap();
+    let mut record = moved.record.unwrap();
+    let forward = w.work.join("Tokyo/a.md");
+    let absolute = "![](<R:/Pictures/shared.png>) ![](<R:/Pictures/shared.png>)";
+    put(&forward, &format!("{absolute}\r\n{absolute}\r\n"));
+    let digest = runs::digest_of(&forward).unwrap();
+    let changes = record.moved.as_mut().unwrap();
+    changes
+        .files
+        .iter_mut()
+        .find(|file| file.to == forward)
+        .unwrap()
+        .sha256 = digest.clone();
+    for change in changes
+        .changes
+        .iter_mut()
+        .filter(|change| change.edit.kind == ChangeKind::Link)
+    {
+        change.edit.after = absolute.into();
+    }
+    for proof in record.originals.iter_mut().filter(|proof| {
+        proof.path == forward
+            && matches!(proof.text.as_str(), "forward-edit" | "forward-edit-owner")
+    }) {
+        proof.written.clone_from(&digest);
+    }
+    record.close(&path, &w.library).unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert_eq!(back.state(), Some(State::Undone), "{:?}", back.start_error);
+    assert_eq!(text(&w.library.join("Work/Tokyo/a.md")), original);
+    assert_eq!(back.links, 4);
+}
+
+#[test]
+fn undo_refuses_to_transfer_a_note_when_its_link_edits_cannot_reconstruct_the_digest() {
+    let w = world_with_a_shared_picture("wrong-note-preimage", "![](shared.png)\n");
+    let moved = do_write(&carried_plan(&w).request(), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done));
+    let path = moved.record_path.unwrap();
+    let mut record = moved.record.unwrap();
+    let forward = w.work.join("Tokyo/a.md");
+    let before = record
+        .originals
+        .iter_mut()
+        .find(|receipt| receipt.path == forward && receipt.text == "forward-edit")
+        .unwrap();
+    before.sha256 = crate::update::sha256_hex(b"different original");
+    record.close(&path, &w.library).unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    let mut disk = flaky();
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut disk);
+    assert!(
+        back.start_error
+            .is_some_and(|why| why.contains("did not reconstruct"))
+    );
+    assert_eq!(disk.renames, 0);
+    assert!(forward.exists() && !w.library.join("Work/Tokyo/a.md").exists());
+}
+
 struct InheritedRewriteGate(TestGate);
 
 impl MoveGate for InheritedRewriteGate {
@@ -1997,6 +2172,80 @@ fn undo_reports_a_directory_created_before_its_receipt_checkpoint() {
 }
 
 #[test]
+fn undo_reports_an_interrupted_directory_staging_path_and_keeps_it() {
+    let w = world("crashed-directory-stage");
+    let staging = crate::files::move_directory_staging(&w.work).unwrap();
+    let known = staging.clone();
+    crate::files::MOVE_DIRECTORY_STAGED.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |path| {
+            assert_eq!(path, known);
+            Err(io::Error::other("simulated loss of the staging identity"))
+        }));
+    });
+    let watched = staging.clone();
+    MOVE_CHECKPOINT.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |_| !watched.exists()));
+    });
+    let stopped = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    MOVE_CHECKPOINT.with(|slot| *slot.borrow_mut() = None);
+    assert!(stopped.close_error.is_some() && staging.is_dir());
+    assert!(!w.work.exists());
+    let path = stopped.record_path.unwrap();
+    let record = runs::load(&path, &w.library).unwrap();
+    assert!(
+        prepare(&record, &w.library)
+            .kept
+            .iter()
+            .any(|(path, why)| path == &staging && why.contains("staging"))
+    );
+    let result = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert!(result.kept.iter().any(|(path, _)| path == &staging));
+    assert!(staging.is_dir());
+}
+
+#[test]
+fn an_unproved_staging_directory_is_named_and_a_proved_failed_stage_is_removed() {
+    let kept = world("unproved-directory-stage");
+    let staging = crate::files::move_directory_staging(&kept.work).unwrap();
+    crate::files::MOVE_DIRECTORY_STAGED.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(|_| {
+            Err(io::Error::other("the staging identity is unavailable"))
+        }));
+    });
+    let error = crate::files::create_move_directory(&kept.work).unwrap_err();
+    assert!(error.to_string().contains(&*staging.to_string_lossy()));
+    assert!(staging.is_dir());
+    assert!(!kept.work.exists());
+
+    let collision = world("proved-directory-stage-collision");
+    std::fs::create_dir(&collision.work).unwrap();
+    let attempted = crate::files::move_directory_staging(&collision.work).unwrap();
+    assert!(crate::files::create_move_directory(&collision.work).is_err());
+    assert!(collision.work.is_dir());
+    assert!(!attempted.exists());
+}
+
+#[test]
+fn directory_publication_requires_its_parent_to_sync_before_returning_a_receipt() {
+    let w = world("directory-publication-sync");
+    crate::files::FAIL_MOVE_DIR_SYNC.with(|slot| *slot.borrow_mut() = Some(w.dir.clone()));
+    let result = crate::files::create_move_directory(&w.work);
+    crate::files::FAIL_MOVE_DIR_SYNC.with(|slot| *slot.borrow_mut() = None);
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("Could not sync directory")
+    );
+    assert!(w.work.is_dir());
+    assert!(
+        !crate::files::move_directory_staging(&w.work)
+            .unwrap()
+            .exists()
+    );
+}
+
+#[test]
 fn a_replaced_new_directory_cannot_inherit_the_creators_receipt() {
     let w = world("foreign-directory");
     let mut disk = flaky();
@@ -2020,6 +2269,7 @@ struct OriginalMoveAdapter {
     dirs: usize,
     copies: usize,
     removals: usize,
+    substitute: Option<PathBuf>,
 }
 
 impl OriginalMoveAdapter {
@@ -2031,6 +2281,7 @@ impl OriginalMoveAdapter {
             dirs: 0,
             copies: 0,
             removals: 0,
+            substitute: None,
         }
     }
 }
@@ -2048,7 +2299,13 @@ impl Files for OriginalMoveAdapter {
     }
     fn create_new(&mut self, to: &Path, bytes: &[u8]) -> io::Result<()> {
         self.copies += 1;
-        self.disk.create_new(to, bytes)
+        self.disk.create_new(to, bytes)?;
+        if self.substitute.as_deref() == Some(to) {
+            let saved = to.with_extension("owned");
+            std::fs::rename(to, &saved)?;
+            std::fs::copy(saved, to)?;
+        }
+        Ok(())
     }
     fn read(&mut self, path: &Path) -> io::Result<Vec<u8>> {
         self.disk.read(path)
@@ -2087,22 +2344,63 @@ fn an_adapter_claiming_proofs_cannot_create_a_directory_with_the_legacy_hook() {
 fn the_original_move_entry_points_use_legacy_cross_volume_hooks() {
     let w = world("legacy-cross-volume");
     let mut disk = OriginalMoveAdapter::new(true, false);
+    let copy = w.work.join("Tokyo/a.md");
+    disk.substitute = Some(copy.clone());
     let req = group_plan(&w).request();
     let checked = write_with_locking(&req, &mut gate(), &mut disk, None, GateLocking::Toolkit);
     assert!(checked.start_error.is_some() && checked.record_path.is_none());
     let moved = write(&req, &mut gate(), &mut disk);
     assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
     assert_eq!((disk.copies, disk.removals), (2, 2));
+    let record = moved.record.unwrap();
+    assert!(move_progress(&record, &copy, "forward-copy-digest").is_some());
+    assert!(move_progress(&record, &copy, "forward-copy-owner").is_none());
     let back = undo(
         &moved.record_path.unwrap(),
-        &moved.record.unwrap(),
+        &record,
         &w.library,
         &mut gate(),
         &mut disk,
     );
-    assert_eq!(back.state(), Some(State::Undone), "{back:?}");
-    assert_eq!((disk.copies, disk.removals), (4, 4));
-    assert!(w.library.join("Work/Tokyo/a.md").exists());
+    assert_eq!(back.state(), Some(State::UndoPending), "{back:?}");
+    assert_eq!((disk.copies, disk.removals), (2, 2));
+    assert!(
+        back.kept
+            .iter()
+            .any(|(path, reason)| path == &copy && reason.contains("no creator identity"))
+    );
+    assert!(copy.exists() && copy.with_extension("owned").exists());
+    assert!(!w.library.join("Work/Tokyo/a.md").exists());
+}
+
+#[test]
+fn undo_reports_empty_folders_created_by_the_legacy_directory_hook() {
+    let w = world("legacy-folders");
+    let mut disk = OriginalMoveAdapter::new(false, false);
+    let moved = write(&group_plan(&w).request(), &mut gate(), &mut disk);
+    assert_eq!(moved.state(), Some(State::Done));
+    let record = moved.record.unwrap();
+    assert!(record.folders.contains(&w.work));
+    let back = undo(
+        &moved.record_path.unwrap(),
+        &record,
+        &w.library,
+        &mut gate(),
+        &mut disk,
+    );
+    assert_eq!(back.state(), Some(State::Undone));
+    assert!(
+        back.kept
+            .iter()
+            .any(|(path, reason)| path == &w.work
+                && reason.contains("no directory ownership receipt"))
+    );
+    assert!(
+        std::fs::read_dir(w.work.join("Tokyo"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
 }
 
 #[test]

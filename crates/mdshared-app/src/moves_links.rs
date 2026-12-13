@@ -46,43 +46,67 @@ pub(super) fn note_text(path: &Path) -> Option<String> {
     String::from_utf8(read_regular(path, TEXT_MAX, false)?).ok()
 }
 
-/// Marks the lines that contain a relative link outside code in the whole note.
-fn link_rows<'a>(text: &'a str, found: &'a [Link]) -> impl Iterator<Item = bool> + 'a {
-    let mut found = found.iter().peekable();
+/// Reverses recorded link lines in order, including a local absolute destination
+/// that a move wrote when no relative path could cross to the other drive.
+pub(super) fn reverse_reviewed(text: &str, edits: &[Edit]) -> Option<String> {
+    use std::collections::{BTreeMap, VecDeque};
+    let mut replacements = BTreeMap::<&str, VecDeque<&str>>::new();
+    for edit in edits {
+        replacements
+            .entry(&edit.before)
+            .or_default()
+            .push_back(&edit.after);
+    }
+    let mut offsets = Vec::new();
+    wikilink::scan(text, |link| {
+        if matches!(link.syntax, LinkSyntax::Inline | LinkSyntax::Definition) {
+            let path = link.target.split(['#', '?']).next().unwrap_or_default();
+            let decoded = wikilink::percent_decode(path);
+            let drive = matches!(decoded.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
+            if wikilink::relative_destination(path).is_some()
+                || Path::new(&decoded).is_absolute()
+                || drive
+            {
+                offsets.push(link.offset);
+            }
+        }
+        true
+    });
+    offsets.sort_unstable();
+    let mut offsets = offsets.into_iter().peekable();
     let mut end = 0;
-    text.split_inclusive('\n').map(move |line| {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
         end += line.len();
         let mut active = false;
-        while found.next_if(|link| link.start < end).is_some() {
+        while offsets.next_if(|offset| *offset < end).is_some() {
             active = true;
         }
-        active
-    })
-}
-
-pub(super) fn reverse_reviewed(text: &str, edits: &[Edit], base: &Path) -> Option<String> {
-    let mut found = links(text, base);
-    found.sort_by_key(|link| link.start);
-    let mut seen = vec![false; edits.len()];
-    let mut out = String::with_capacity(text.len());
-    for (line, active) in text.split_inclusive('\n').zip(link_rows(text, &found)) {
         let current = body(line);
-        if active
-            && let Some((index, edit)) = edits
-                .iter()
-                .enumerate()
-                .find(|(_, edit)| edit.before == current)
-        {
-            if std::mem::replace(&mut seen[index], true) {
-                return None;
-            }
-            out.push_str(&edit.after);
+        if active && let Some(queue) = replacements.get_mut(current) {
+            out.push_str(queue.pop_front()?);
             out.push_str(&line[current.len()..]);
         } else {
             out.push_str(line);
         }
     }
-    seen.iter().all(|seen| *seen).then_some(out)
+    replacements.values().all(VecDeque::is_empty).then_some(out)
+}
+
+pub(super) fn changed_destinations(edit: &Edit) -> usize {
+    fn destinations(text: &str) -> Vec<&str> {
+        let mut targets = Vec::new();
+        wikilink::scan(text, |link| {
+            if matches!(link.syntax, LinkSyntax::Inline | LinkSyntax::Definition) {
+                targets.push(link.target);
+            }
+            true
+        });
+        targets
+    }
+    let before = destinations(&edit.before);
+    let after = destinations(&edit.after);
+    before.iter().zip(&after).filter(|(a, b)| a != b).count() + before.len().abs_diff(after.len())
 }
 
 /// `rel` (decoded, `/`-separated) from `base`, part by part. `None` for a `..` past the root or
@@ -261,15 +285,13 @@ fn spelled(path: &str, written: &str, angle: bool) -> String {
 /// The text with every relative link of a note that moved from the folder `before` to the
 /// folder `after` leading where its file is now: `place` says where a file that was at a path
 /// is now (itself when it did not move). A link whose file is not there, before or after, is
-/// left as it is, and so is one that still leads to the right file. A line a record says this
-/// move wrote (`prefer`, [`ChangeKind::Link`]) goes back to the exact words it had, when those
-/// lead where the rewritten line does. Returns the text and how many links changed.
+/// left as it is, and so is one that still leads to the right file. Returns the text and
+/// how many links changed.
 pub(super) fn rewrite(
     text: &str,
     before: &Path,
     after: &Path,
     place: &dyn Fn(&Path) -> PathBuf,
-    prefer: &[Edit],
 ) -> (String, usize) {
     let mut found = links(text, before);
     found.sort_by_key(|l| l.start);
@@ -304,51 +326,7 @@ pub(super) fn rewrite(
         limit = link.start;
         n += 1;
     }
-    if !prefer.iter().any(|p| p.kind == ChangeKind::Link) {
-        return (out, n);
-    }
-    // The words a line had, when it is one this move wrote and they lead where the new one does.
-    // Also a line that needs no change to lead there: between two sibling folders
-    // `../Inbox/a.png` reads the same from both, and undo still owes the words it had.
-    let old_lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let new_lines: Vec<&str> = out.split_inclusive('\n').collect();
-    if old_lines.len() != new_lines.len() {
-        return (out, n);
-    }
-    let targets = |line: &str| -> Vec<PathBuf> {
-        links(line, after)
-            .into_iter()
-            .map(|l| canonical_or_absolute(&l.target))
-            .collect()
-    };
-    let mut fixed = String::with_capacity(out.len());
-    for ((o, nl), active) in old_lines
-        .iter()
-        .zip(&new_lines)
-        .zip(link_rows(text, &found))
-    {
-        let ob = body(o);
-        let nb = body(nl);
-        if active
-            && let Some(p) = prefer
-                .iter()
-                .find(|p| p.kind == ChangeKind::Link && p.after == ob)
-            && p.before != nb
-        {
-            let (a, b) = (targets(&p.before), targets(nb));
-            if !b.is_empty() && a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| same_path(x, y))
-            {
-                if ob == nb {
-                    n += 1;
-                }
-                fixed.push_str(&p.before);
-                fixed.push_str(&nl[nb.len()..]);
-                continue;
-            }
-        }
-        fixed.push_str(nl);
-    }
-    (fixed, n)
+    (out, n)
 }
 
 fn body(line: &str) -> &str {
@@ -539,7 +517,7 @@ mod tests {
             "![](\u{202e}.png)",
         ] {
             let _ = links(text, &base);
-            let _ = rewrite(text, &base, &base.join("x"), &|p| p.to_path_buf(), &[]);
+            let _ = rewrite(text, &base, &base.join("x"), &|p| p.to_path_buf());
         }
     }
 }

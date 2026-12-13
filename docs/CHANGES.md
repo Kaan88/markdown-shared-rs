@@ -125,6 +125,13 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- **`mdshared-app`** binds move reservations to the parent paths checked for containment
+  and requires copy persistence before retiring a source. Undo keeps digest-only legacy
+  copies, reports unproved folders and staging directories, and verifies the original note
+  digest after reversing recorded links. **[behaviour change: signed v1 recovery requires
+  the approval API]** **[action: migrate v1 review and confirmation together]**
+  [Library and run writes](features/release-library-run-writes.md).
+
 - **`mdshared-app`** checks both copies with the Undo gate, rechecks reserved parents at
   transfer and rollback, and reports missing groups and unproved directories.
   **[opt-in: `review_legacy_move_with_approval`, `undo_legacy_with_approval` and
