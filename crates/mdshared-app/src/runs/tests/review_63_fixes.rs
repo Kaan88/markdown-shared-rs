@@ -65,6 +65,38 @@ fn undo_is_refused_while_the_parts_source_is_being_written_and_changes_nothing()
 }
 
 #[test]
+fn a_parts_source_cut_can_retry_after_another_library_releases_move_admission() {
+    let m = Making::new();
+    let (path, mut record) = before_the_source(&m);
+    let other = m.dir.join("other-library");
+    std::fs::create_dir(&other).unwrap();
+    let endpoints: Vec<_> = (0..200).map(|i| other.join(format!("{i}.md"))).collect();
+    let before = record.clone();
+    crate::files::MOVE_ADMISSION_SCOPE
+        .with(|slot| *slot.borrow_mut() = Some("parts-cut-busy".into()));
+    let moving = crate::files::MoveTargets::acquire(
+        endpoints.iter().map(PathBuf::as_path),
+        &Default::default(),
+    )
+    .unwrap();
+    let error = record
+        .write_parts_source(&path, &m.library, &m.source.after, &[])
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(record, before);
+    assert_eq!(load(&path, &m.library).as_ref(), Some(&before));
+    assert_eq!(read(&m.source.path), m.source.before);
+    assert_eq!(read(&m.dest.file.path), m.dest.file.after);
+    drop(moving);
+    record
+        .write_parts_source(&path, &m.library, &m.source.after, &[])
+        .unwrap();
+    crate::files::MOVE_ADMISSION_SCOPE.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(read(&m.source.path), m.source.after);
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Done);
+}
+
+#[test]
 fn the_parts_source_is_not_cut_when_it_changed_and_the_call_can_be_made_again() {
     let m = Making::new();
     let (path, mut record) = before_the_source(&m);

@@ -2490,8 +2490,7 @@ fn run(
     report: &mut Report,
     locks: &mut MoveLocks<'_>,
 ) {
-    let batch = !journal.undo
-        && journal.skip_oversized
+    let batch = journal.skip_oversized
         && rows.len() >= 16
         && rows
             .iter()
@@ -2654,17 +2653,30 @@ fn run(
                 journal.remember(&row.to, "forward-source", &proof.owner, &proof.digest);
             }
         }
-        for (row, source) in rows.iter().zip(&batch_sources) {
-            if let Some(source) = source {
+    }
+    let (intent_step, source_step, renamed_step) = if journal.undo {
+        ("reverse", "reverse-source", "reverse-renamed")
+    } else {
+        ("forward-batch", "forward-source", "forward-renamed")
+    };
+    for (row, source) in rows.iter().zip(&batch_sources) {
+        if let Some(source) = source
+            && row.resumed.is_none()
+        {
+            if journal.undo {
+                // A retry may already have intent for this name. Replace it as one phase.
+                journal.remember(&row.to, intent_step, &row.sha256, &row.sha256);
+                journal.remember(&row.to, source_step, &source.owner, &source.digest);
+            } else {
                 journal.record.originals.extend([
-                    progress_entry(&row.to, "forward-batch", &row.sha256, &row.sha256),
-                    progress_entry(&row.to, "forward-source", &source.owner, &source.digest),
+                    progress_entry(&row.to, intent_step, &row.sha256, &row.sha256),
+                    progress_entry(&row.to, source_step, &source.owner, &source.digest),
                 ]);
             }
         }
-        if !journal.flush(report) {
-            return;
-        }
+    }
+    if (batch || !journal.undo) && !journal.flush(report) {
+        return;
     }
 
     // The files, one at a time; one that cannot move stays where it is and is reported.
@@ -2775,11 +2787,6 @@ fn run(
             continue;
         };
         let step = if journal.undo { "reverse" } else { "forward" };
-        let source_step = if journal.undo {
-            "reverse-source"
-        } else {
-            "forward-source"
-        };
         if !batch {
             journal.remember(&row.to, step, &row.sha256, &row.sha256);
             journal.remember(&row.to, source_step, &source.owner, &source.digest);
@@ -2835,7 +2842,8 @@ fn run(
         let parents: BTreeMap<_, _> = rows
             .iter()
             .zip(&via)
-            .filter(|(_, via)| **via == Some(Via::Renamed))
+            // Resumed rows were synced separately, which also handles removed directories.
+            .filter(|(row, via)| row.resumed.is_none() && **via == Some(Via::Renamed))
             .flat_map(|(row, _)| [&row.to, &row.from])
             .filter_map(|path| Some((path.parent()?, path)))
             .collect();
@@ -2858,8 +2866,8 @@ fn run(
             .map(|(row, _)| &row.to)
             .collect();
         for entry in &mut journal.record.originals {
-            if entry.text == "forward-batch" && renamed.contains(&entry.path) {
-                entry.text = "forward-renamed".into();
+            if entry.text == intent_step && renamed.contains(&entry.path) {
+                entry.text = renamed_step.into();
             }
         }
     }
@@ -3587,7 +3595,7 @@ fn run(
         let row = &rows[i];
         let verified = match &row.resumed {
             Some(resume) if resume.original_copy => resume.back.is_at(&row.to),
-            _ if batch && via[i] == Some(Via::Renamed) => batch_sources[i]
+            None if batch && via[i] == Some(Via::Renamed) => batch_sources[i]
                 .as_ref()
                 .is_some_and(|proof| proof.is_at(&row.to)),
             _ => journal.live_transfer_proof(row).is_some(),
@@ -6540,6 +6548,18 @@ fn plan_owned_undo(
                 true
             }
         });
+        // A signed v1 move can leave edited notes behind. Check links in both
+        // directions against their actual locations just as for kept imports.
+        let selected: BTreeSet<_> = plan.rows.iter().copied().collect();
+        for (i, file) in m.files.iter().enumerate() {
+            if file.done
+                && !selected.contains(&i)
+                && !reachable.stay.contains(&i)
+                && !missing(&file.to)
+            {
+                reachable.stay.push(i);
+            }
+        }
     }
     for folder in &record.folders {
         if !missing(folder) && recorded_proof(record, folder, "forward-folder-made").is_none() {
@@ -6703,8 +6723,7 @@ fn check_outside_note_links(moved: &Moved, stay: &[usize], rows: &[usize]) -> Op
         if !links_clear {
             return Some(Failure {
                 path,
-                why: "A note imported from outside may still link to a file Undo would return."
-                    .into(),
+                why: "A note staying in place may still link to a file Undo would return.".into(),
             });
         }
     }

@@ -125,6 +125,12 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-13
 
+- `<merge>` **mdshared-app** checkpoints ordinary same-volume Undo transfers in batches and
+  keeps signed v1 notes in place if returning them would break a link to or from a kept note.
+  Moves reserve the account lock before individual handles can exhaust a 256-descriptor limit.
+  Parts Undo skips oversized loose root notes, and a busy Parts cut can retry without a saved
+  outcome blocking it. [Library and run writes](features/release-library-run-writes.md).
+
 - `<merge>` **mdshared-app** batches checkpoints for ordinary note moves through the original
   writer. The original Undo preserves unrelated edits in stationary groups and can return
   unaffected notes from signed v1 moves with link carry. Split Undo skips oversized loose root

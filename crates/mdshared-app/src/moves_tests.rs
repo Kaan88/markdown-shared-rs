@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
-#[ignore = "manual timing of a 200-note same-volume move"]
-fn timed_original_move_of_two_hundred_notes() {
+#[ignore = "manual timing of a 200-note same-volume move and Undo"]
+fn timed_original_move_and_undo_of_two_hundred_notes() {
     let mut elapsed = Vec::new();
+    let mut returned = Vec::new();
     for _ in 0..5 {
         let w = world("same-volume-bench");
         let mut group = format!("# Work\n\nhome: {}\n\n", slashes(&w.work));
@@ -38,9 +39,19 @@ fn timed_original_move_of_two_hundred_notes() {
         elapsed.push(start.elapsed().as_millis());
         assert_eq!(result.moved.len(), 200, "{result:?}");
         assert!(result.closed);
+        let path = result.record_path.unwrap();
+        let record = runs::load(&path, &w.library).unwrap();
+        assert_eq!(prepare(&record, &w.library).rows.len(), 200);
+        let start = std::time::Instant::now();
+        let undone = undo(&path, &record, &w.library, &mut gate, &mut disk);
+        returned.push(start.elapsed().as_millis());
+        assert_eq!(undone.moved.len(), 200, "{undone:?}");
+        assert!(undone.closed);
     }
     elapsed.sort_unstable();
+    returned.sort_unstable();
     println!("MOVE200 samples_ms={elapsed:?} median_ms={}", elapsed[2]);
+    println!("UNDO200 samples_ms={returned:?} median_ms={}", returned[2]);
 }
 
 fn scratch(tag: &str) -> PathBuf {
@@ -493,6 +504,60 @@ fn an_interrupted_rename_batch_records_intent_once_and_recovers_untouched_rows()
     assert!(plan.gone.is_empty() && plan.kept.is_empty(), "{plan:?}");
     let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
     assert_eq!(back.state(), Some(State::Undone), "{back:?}");
+    assert_eq!(text(&w.file), group);
+}
+
+#[test]
+fn interrupted_reverse_batch_resumes_returned_and_unattempted_notes() {
+    use std::{cell::Cell, rc::Rc};
+    let w = world("reverse-batch-interruption");
+    let mut group = format!("# Work\n\nhome: {}\n\n", slashes(&w.work));
+    for i in 0..32 {
+        put(&w.library.join(format!("Work/n{i:02}.md")), "# Note\n");
+        group.push_str(&format!("- [Note {i}](Work/n{i:02}.md)\n"));
+    }
+    put(&w.file, &group);
+    let moved = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    let path = moved.record_path.unwrap();
+    let count = Rc::new(Cell::new(0));
+    let checkpoint_count = count.clone();
+    MOVE_CHECKPOINT.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |record| {
+            checkpoint_count.set(checkpoint_count.get() + 1);
+            !record
+                .originals
+                .iter()
+                .any(|entry| entry.text == "reverse-renamed")
+        }));
+    });
+    let mut disk = flaky();
+    disk.fail_renames_from = Some(17);
+    let stopped = undo(
+        &path,
+        &moved.record.unwrap(),
+        &w.library,
+        &mut gate(),
+        &mut disk,
+    );
+    MOVE_CHECKPOINT.with(|slot| *slot.borrow_mut() = None);
+    assert!(stopped.close_error.is_some(), "{:?}", stopped.close_error);
+    assert_eq!(disk.renames, 17);
+    assert!(count.get() < 10, "{} checkpoints", count.get());
+    let pending = runs::load(&path, &w.library).unwrap();
+    assert_eq!(pending.state, State::UndoPending);
+    let files = &pending.moved.as_ref().unwrap().files;
+    assert_eq!(files.iter().filter(|f| f.from.is_file()).count(), 16);
+    assert!(
+        files
+            .iter()
+            .all(|f| recorded_proof(&pending, &f.from, "reverse-source").is_some())
+    );
+    let mut disk = flaky();
+    let done = undo(&path, &pending, &w.library, &mut gate(), &mut disk);
+    assert_eq!(done.state(), Some(State::Undone), "{:?}", done.start_error);
+    assert_eq!(disk.renames, 16);
+    assert!(files.iter().all(|f| f.from.is_file() && !f.to.exists()));
     assert_eq!(text(&w.file), group);
 }
 
@@ -4244,6 +4309,48 @@ fn original_signed_v1_undo_returns_the_unaffected_note_when_link_carry_was_enabl
     assert!(w.library.join("Work/b.md").is_file(), "{back:?}");
     assert!(!w.library.join("Work/Tokyo/a.md").exists());
     assert_eq!(text(&a), "![](shared.png)\n\nMy saved paragraph.\n");
+}
+
+#[test]
+fn signed_v1_partial_undo_keeps_a_note_whose_link_to_an_edited_note_would_break() {
+    let original = "[B](b.md)\n";
+    let w = world_with("legacy-undo-kept-link-target", original, &[]);
+    let home_a = w.library.join("Work/Tokyo/a.md");
+    let home_b = w.library.join("Work/Tokyo/b.md");
+    put(&home_b, "# B\n");
+    put(
+        &w.file,
+        &w.original
+            .replace("\n## Food\n", "")
+            .replace("Work/b.md", "Work/Tokyo/b.md"),
+    );
+    let moved = do_write(&carried_plan(&w).request(), &mut gate(), &mut flaky());
+    assert_eq!(moved.state(), Some(State::Done), "{moved:?}");
+    assert!(moved.rewritten.is_empty(), "{moved:?}");
+    let current_a = w.work.join("Tokyo/a.md");
+    let current_b = w.work.join("Tokyo/b.md");
+    let (path, record, _) = old_move_revision(moved, &w.library);
+    put(&current_b, "# B\n\nAn edit after the move.\n");
+    let listing = text(&w.file);
+    let report = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert!(
+        report.kept.iter().any(|(path, why)| {
+            path == &current_a && why.contains("restored link") && why.contains("b.md")
+        }),
+        "{report:?}"
+    );
+    assert!(!home_a.exists() && !home_b.exists());
+    assert_eq!(text(&current_a), original);
+    assert_eq!(text(&current_b), "# B\n\nAn edit after the move.\n");
+    assert_eq!(text(&w.file), listing);
+
+    // A deleted target has no working link left to preserve. The original Undo
+    // can still return the unaffected note, as it could before link checks.
+    std::fs::remove_file(&current_b).unwrap();
+    let report = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert_eq!(report.state(), Some(State::Undone), "{report:?}");
+    assert_eq!(text(&home_a), original);
+    assert!(!current_a.exists() && !home_b.exists());
 }
 
 #[test]

@@ -1004,8 +1004,10 @@ impl MoveTargets {
     ) -> io::Result<Self> {
         use std::collections::BTreeSet;
         let paths: Vec<_> = paths.into_iter().collect();
-        let small = paths.len() <= 192;
-        let mut guards = vec![lock_move_admission(small)?];
+        // Leave 63 descriptors for the app under a 256-descriptor soft limit.
+        const INDIVIDUAL_LOCK_LIMIT: usize = 192;
+        let individual_possible = paths.len() <= INDIVIDUAL_LOCK_LIMIT;
+        let mut admission = lock_move_admission(individual_possible)?;
         let mut names = BTreeSet::new();
         let mut identities = BTreeSet::new();
         let mut resolved = Vec::new();
@@ -1031,7 +1033,7 @@ impl MoveTargets {
             let (target, owner) = match std::fs::canonicalize(path) {
                 Ok(target) => {
                     let file = open_regular(&target, false)?;
-                    let owner = if small {
+                    let owner = if individual_possible {
                         let owner = identity_for(&file, false)?;
                         identities.insert(owner.clone());
                         Some(owner)
@@ -1046,18 +1048,29 @@ impl MoveTargets {
                 ),
                 Err(e) => return Err(e),
             };
-            if small {
+            if individual_possible {
                 names.insert(target_name_key(&target));
                 resolved.push((path, target, owner, parent.clone()));
             } else {
                 resolutions.insert(path.to_path_buf(), (target, parent.clone()));
             }
         }
-        for key in &names {
-            guards.push(lock_target_file("name", key)?);
+        let individual =
+            individual_possible && names.len() + identities.len() <= INDIVIDUAL_LOCK_LIMIT;
+        if individual_possible && !individual {
+            // Drop the shared admission before trying exclusive admission. The
+            // resolutions below are rechecked after acquiring the new guard.
+            drop(admission);
+            admission = lock_move_admission(false)?;
         }
-        for key in &identities {
-            guards.push(lock_target_file("file", key)?);
+        let mut guards = vec![admission];
+        if individual {
+            for key in &names {
+                guards.push(lock_target_file("name", key)?);
+            }
+            for key in &identities {
+                guards.push(lock_target_file("file", key)?);
+            }
         }
         for (path, target, owner, parent) in resolved {
             let current = std::fs::canonicalize(path);
@@ -1732,6 +1745,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn a_ninety_note_move_reserves_one_handle_with_a_small_descriptor_budget() {
+        #[cfg(unix)]
+        if std::env::var_os("MDSHARED_MOVE_LOW_FD_CHILD").is_none() {
+            // Set the soft limit in a child so concurrently running tests retain their limit.
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", "ulimit -Sn 256 && exec \"$@\"", "move-descriptor-limit"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", "files::tests::a_ninety_note_move_reserves_one_handle_with_a_small_descriptor_budget"])
+                .env("MDSHARED_MOVE_LOW_FD_CHILD", "1")
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success(), "{status}");
+                    return;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    child.wait().unwrap();
+                    panic!("the limited-descriptor move test did not finish");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        let dir = scratch("mid-sized-move-targets");
+        let endpoints: Vec<_> = (0..90)
+            .flat_map(|i| {
+                let source = dir.join(format!("source-{i}.md"));
+                std::fs::write(&source, b"note").unwrap();
+                [source, dir.join(format!("destination-{i}.md"))]
+            })
+            .collect();
+        MOVE_ADMISSION_SCOPE
+            .with(|slot| *slot.borrow_mut() = Some("mid-sized-move-targets".into()));
+        let held =
+            MoveTargets::acquire(endpoints.iter().map(PathBuf::as_path), &Default::default())
+                .unwrap();
+        assert_eq!(held._guards.len(), 1);
+        drop(held);
+        MOVE_ADMISSION_SCOPE.with(|slot| *slot.borrow_mut() = None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(feature = "full")]

@@ -104,18 +104,29 @@ ancestry. The original directory hook supplies no receipt that distinguishes an 
 ancestor from one left by an earlier failed sync. A sync failure keeps both copies and is
 reported. Windows parent and ancestor persistence is best effort. [FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers), [MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw).
 
-The original writer checkpoints batches of ordinary notes before renaming them and syncs both
-sets of directories before checkpointing completion. The journal can distinguish a note that
-never started from one already renamed. Cross-volume copies still checkpoint their own progress.
-Large moves reserve one account-level lock. Other coordinated writers can receive a busy result
-on any target until the move releases it. The original gate checks the live group after staging
-and checkpointing, just before publication. The final check and rename are separate filesystem
-operations.
+The original Move and Undo calls checkpoint batches of ordinary notes before renaming them
+and sync both sets of directories before checkpointing completion. On restart the recorded
+file identities distinguish returned notes from notes whose transfer has yet to start.
+Cross-volume copies still checkpoint their own progress. The original gate checks the live
+group after staging and checkpointing, just before publication. The final check and rename
+are separate filesystem operations.
+
+## Target lock contention
+
+A move that would need more than 192 individual lock handles reserves one account-level lock.
+Coordinated writers can receive a busy result on any target until the move releases it.
+This affects Parts cuts today and ordinary document saves once an app adopts `TargetLock`.
+A Parts cut takes the target lock before saving the outcome, so a busy result leaves the
+record ready to retry. Parts Undo skips oversized loose root notes, as Split Undo does.
+
+## Version 1 move recovery
 
 The original `prepare` and `undo` can recover signed version 1 records, including an interrupted
 move whose copied or renamed files and group text can be verified. For ordinary note moves,
 the older entry points can still return unaffected notes and leave a changed note where it is.
-That includes signed v1 moves with link carry. A carried file returns only with its note.
+That includes signed v1 moves with link carry. Undo keeps files in place and reports the
+dependent note if returning it would break a link to or from a note that stays.
+A carried file returns only with its note.
 The original Undo can also reverse intact recorded listings in a stationary group while
 preserving unrelated paragraphs and listings added since the move. The explicit revision-bound entry
 point still uses `undo_legacy_with_approval` for version 1. `review_legacy_move` gives both
@@ -269,9 +280,19 @@ or work per keystroke or scroll frame.
 - Review refuses an unchanged UTF-16 note from an unsigned move made with link carry off and sends it to manual recovery.
 - If a restored link has a missing target and an unrelated imported note in the same folder has a non-ASCII name, Undo can report an ambiguous spelling and send the move to manual recovery.
 - Account-level target-lock files persist after their locks are released, so coordinated saves can accumulate empty lock files.
+- A move using the account-level lock can temporarily block a Parts cut in another library or a document save that uses `TargetLock`. [Target lock contention](#target-lock-contention)
 - Toolkit pin `9d016e82` labels a v3 journal over 4 MiB unreadable because it checks size before version. It preserves the journal.
 
 ## Verification
+
+The round 18 Windows release benchmark used the original Move and Undo calls on 200 short notes
+on one volume. In the back-to-back run after the release tests, the median of five samples was
+361 ms for Move and 210 ms for Undo on `main` at `5011bfb2`. This branch took 399 ms for Move and
+597 ms for Undo. Separate runs during development measured Undo medians of 182 ms on `main` and
+595–847 ms on the branch. Undo timing starts after the record is loaded and the plan is prepared.
+Reversion tests reproduced all five findings, including each of the three Parts library scans
+separately. The Unix test that lowers the child process's descriptor limit to 256 was type-checked
+on Linux and Intel macOS.
 
 The round 17 Windows release timing measured the original writer around a same-volume move of
 200 short notes and their group listing, including journal publication and excluding test setup
@@ -280,8 +301,8 @@ branch (1.37×). Ten reversion tests reproduced the original failures, including
 batch, a post-checkpoint group save, a removed-folder retry, and the missing-listing probe count.
 
 On Windows with Rust 1.99.1, formatting and all five release Clippy configurations
-passed. The workspace passed 6,105 release tests with 156 ignored. The standalone
-`mdshared-app` suite passed 1,412 with 5 ignored. The combined UI feature filters passed
+passed. The workspace passed 6,110 release tests with 156 ignored. The standalone
+`mdshared-app` suite passed 1,417 with 5 ignored. The combined UI feature filters passed
 667 with 11 ignored. The host-only and preview-server suites passed 396 and 65 respectively.
 The renderer golden used Cargo's intermediate engine executable through `MDV_ENGINE`.
 The catalogue, unsafe-use and application-docs checks passed.

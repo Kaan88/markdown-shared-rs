@@ -1859,9 +1859,12 @@ impl Record {
                 ),
             )
         };
-        if !self.originals.first().is_some_and(whole) {
+        let Some(source) = self.originals.first().filter(|source| whole(source)) else {
             return Err(changed(self));
-        }
+        };
+        // Lock the source before committing an outcome. An account-wide move may
+        // be busy even when this Parts run belongs to a different library.
+        let target = crate::files::TargetLock::try_acquire(&source.path)?;
         let before = self.clone();
         self.save_parts_outcome_locked(path, library, source_after, failed_notes, &lock)?;
         #[cfg(test)]
@@ -1876,9 +1879,10 @@ impl Record {
             return Err(io::Error::other("The run's record has no source original."));
         };
         let mut refused = false;
-        let written = crate::files::replace_checked(
+        let written = crate::files::replace_guarded(
             &source.path,
             &encoded(source_after, source.bom),
+            &target,
             |target| {
                 let receipts = self.parts_receipts_changed();
                 let result = if !receipts.is_empty() {
@@ -1892,6 +1896,7 @@ impl Record {
                 refused = result.is_err();
                 result
             },
+            |_| Ok(()),
         );
         if (refused || (written.is_err() && !whole(source)))
             && before.close_locked(path, library, &lock).is_ok()
