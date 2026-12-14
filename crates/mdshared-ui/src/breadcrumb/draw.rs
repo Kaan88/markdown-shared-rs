@@ -12,12 +12,14 @@ use crate::gfx::{Face, Painter, Path, Rect, Rgb, mix};
 use crate::glyph;
 use crate::textfield::FieldColors;
 use crate::theme::Palette;
-use crate::tokens::{self, Sizes};
+use crate::tokens;
 
-use super::layout::sane;
+use super::layout::{Hit, Layout, sane};
+use super::model::PathBar;
+use super::popup::OpenPopup;
 use super::{
-    FocusTarget, Hit, ICON_GAP, Layout, MESSAGE_TEXT, MessageTone, OpenPopup, PathBar, RADIUS,
-    SEGMENT_ICON, SEGMENT_PAD, SEGMENT_RADIUS, Separator, TEXT,
+    FocusTarget, ICON_GAP, MESSAGE_TEXT, MessageTone, SEGMENT_ICON, SEGMENT_PAD, SEGMENT_RADIUS,
+    Separator,
 };
 
 /// The 10 vertices of [`glyph::STAR`] on its 16×16 grid, used to fill the star when starred.
@@ -35,7 +37,10 @@ const STAR_POINTS: [(f32, f32); 10] = [
 ];
 
 /// Caller-supplied visual flags for [`draw_pathbar`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// Text size and corner radius come from [`PathBar::sizes`] so measurement, hit-testing and
+/// drawing always use the same metrics (L2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DrawLook {
     /// The path bar (or its edit field) holds keyboard focus.
     pub focused: bool,
@@ -48,35 +53,10 @@ pub struct DrawLook {
     pub high_contrast: bool,
     /// Optional segment index highlighted as an active drag-and-drop target.
     pub drop_target: Option<usize>,
-    /// Token sizes for radii and text (defaults to [`Sizes::DEFAULT`]).
-    pub sizes: Sizes,
-}
-
-impl Default for DrawLook {
-    fn default() -> DrawLook {
-        DrawLook {
-            focused: false,
-            ring_visible: false,
-            disabled: false,
-            high_contrast: false,
-            drop_target: None,
-            sizes: Sizes::DEFAULT,
-        }
-    }
-}
-
-impl DrawLook {
-    /// A resting look initialised with the token sizes `sizes`.
-    pub fn from_sizes(sizes: Sizes) -> DrawLook {
-        DrawLook {
-            sizes,
-            ..Default::default()
-        }
-    }
 }
 
 /// Draws the path bar (optional Up button, rounded frame, breadcrumb segments or inline edit
-/// field, optional Star button, and any message line under the field).
+/// field, scroll overflow indicators, optional Star button, and any message line under the field).
 ///
 /// Any open popup menu (chevron, overflow, completion list, or field edit menu) is drawn
 /// separately and last with [`draw_pathbar_popup`].
@@ -94,9 +74,10 @@ pub fn draw_pathbar<K: Clone + PartialEq, M: Clone>(
 
     let hc = button::high_contrast(pal, look.high_contrast);
     let err_ink = error_ink(pal, hc);
-    let radius = sane_dim(look.sizes.radius, RADIUS);
-    let text_size = sane_text(look.sizes.text, TEXT);
+    let radius = bar.frame_radius();
+    let text_size = bar.text_size();
     let seg_radius = (radius - 1.5).clamp(2.0, SEGMENT_RADIUS.max(radius));
+    let focus_target = bar.effective_focus(layout);
 
     // 1. Optional left Up button.
     if let Some(up) = layout.up_rect {
@@ -104,9 +85,7 @@ pub fn draw_pathbar<K: Clone + PartialEq, M: Clone>(
         let up_look = ButtonLook {
             hovered: !up_disabled && bar.hover() == Hit::Up,
             pressed: !up_disabled && bar.shows_pressed_up(),
-            focused: !up_disabled
-                && look.ring_visible
-                && bar.focused_item() == Some(FocusTarget::Up),
+            focused: !up_disabled && look.ring_visible && focus_target == Some(FocusTarget::Up),
             disabled: up_disabled,
             high_contrast: hc,
             ..Default::default()
@@ -170,14 +149,60 @@ pub fn draw_pathbar<K: Clone + PartialEq, M: Clone>(
                 );
             }
         } else if sane(layout.strip_rect) {
-            let prev_clip = p.clip(layout.strip_rect);
-            draw_breadcrumbs(p, pal, layout, bar, look, hc, text_size, seg_radius);
-            p.restore(prev_clip);
+            // M8: Leading/trailing scroll overflow indicators sit in their own reserved slots
+            // outside `scroll_view_rect`, so clipped segments never paint under them.
+            if let Some(sl) = layout.scroll_left_rect {
+                draw_scroll_indicator(
+                    p,
+                    pal,
+                    sl,
+                    true,
+                    !look.disabled && bar.hover() == Hit::ScrollLeft,
+                    !look.disabled && bar.shows_pressed_scroll_left(),
+                    look.disabled,
+                    hc,
+                    seg_radius,
+                );
+            }
+            if sane(layout.scroll_view_rect) {
+                let clip_r = Rect::new(
+                    layout.scroll_view_rect.x,
+                    layout.box_rect.y,
+                    layout.scroll_view_rect.w,
+                    layout.box_rect.h,
+                );
+                let prev_clip = p.clip(clip_r);
+                draw_breadcrumbs(
+                    p,
+                    pal,
+                    layout,
+                    bar,
+                    look,
+                    focus_target,
+                    hc,
+                    text_size,
+                    seg_radius,
+                );
+                p.restore(prev_clip);
+            }
+            if let Some(sr) = layout.scroll_right_rect {
+                draw_scroll_indicator(
+                    p,
+                    pal,
+                    sr,
+                    false,
+                    !look.disabled && bar.hover() == Hit::ScrollRight,
+                    !look.disabled && bar.shows_pressed_scroll_right(),
+                    look.disabled,
+                    hc,
+                    seg_radius,
+                );
+            }
         }
 
         // 3. Optional right Star toggle button.
         if let Some(star) = layout.star_rect {
-            draw_star(p, pal, star, bar, look, hc);
+            draw_star(p, pal, star, bar, look, focus_target, hc);
         }
     }
 
@@ -245,12 +270,62 @@ pub fn draw_pathbar_popup<K: Clone + PartialEq, M: Clone>(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_scroll_indicator(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    leading: bool,
+    hovered: bool,
+    pressed: bool,
+    disabled: bool,
+    hc: bool,
+    radius: f32,
+) {
+    let btn = if leading {
+        Rect::new(r.x, r.y, (r.w - 3.0).max(0.0), r.h)
+    } else {
+        Rect::new(r.x + 3.0, r.y, (r.w - 3.0).max(0.0), r.h)
+    };
+    if !disabled && btn.w >= 1.0 {
+        if pressed {
+            p.rbox(btn, radius, if hc { pal.accent } else { pal.press });
+        } else if hovered {
+            p.rbox(btn, radius, pal.hover);
+        }
+    }
+    // High-contrast-visible hairline with 2px breathing room before the clipped breadcrumb strip.
+    let divider_x = if leading { r.right() - 2.0 } else { r.x + 1.0 };
+    let divider_h = (r.h - 6.0).max(1.0);
+    p.fill(
+        Rect::new(divider_x, r.cy() - divider_h / 2.0, 1.0, divider_h),
+        if hc { pal.text } else { pal.line },
+    );
+    let ink = if disabled {
+        pal.faint
+    } else if pressed && hc {
+        pal.on_accent
+    } else if hovered || pressed || hc {
+        pal.text
+    } else {
+        pal.muted
+    };
+    let cx = btn.cx();
+    let cy = btn.cy();
+    if leading {
+        p.icon_rotated(glyph::RIGHT, 10.0, cx, cy, 180.0, ink);
+    } else {
+        p.icon(glyph::RIGHT, 10.0, cx, cy, ink);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_breadcrumbs<K: Clone + PartialEq, M: Clone>(
     p: &mut Painter,
     pal: &Palette,
     layout: &Layout,
     bar: &PathBar<K, M>,
     look: DrawLook,
+    focus_target: Option<FocusTarget>,
     hc: bool,
     text_size: f32,
     seg_radius: f32,
@@ -261,9 +336,8 @@ fn draw_breadcrumbs<K: Clone + PartialEq, M: Clone>(
     if let Some(ov) = layout.overflow_rect {
         let open = bar.is_overflow_open();
         let hovered = !look.disabled && bar.hover() == Hit::Overflow;
-        let focused = !look.disabled
-            && look.ring_visible
-            && bar.focused_item() == Some(FocusTarget::Overflow);
+        let focused =
+            !look.disabled && look.ring_visible && focus_target == Some(FocusTarget::Overflow);
         if !look.disabled {
             if open {
                 p.rbox(ov, seg_radius, if hc { pal.accent } else { pal.press });
@@ -280,7 +354,7 @@ fn draw_breadcrumbs<K: Clone + PartialEq, M: Clone>(
         };
         p.icon(glyph::MORE, 14.0, ov.cx(), ov.cy(), ink);
         if focused {
-            draw_ring(p, pal, ov, seg_radius);
+            draw_ring(p, pal, ov.inset(2.0), (seg_radius - 1.5).max(1.5));
         }
         if let Some(sep_r) = layout.overflow_sep_rect {
             draw_passive_separator(p, pal, sep_r, bar.separator(), look.disabled, text_size);
@@ -298,9 +372,8 @@ fn draw_breadcrumbs<K: Clone + PartialEq, M: Clone>(
         let is_drop = !look.disabled && look.drop_target == Some(idx);
         let pressed = !look.disabled && bar.shows_pressed_segment(idx);
         let hovered = !look.disabled && bar.hover() == Hit::Segment(idx);
-        let focused = !look.disabled
-            && look.ring_visible
-            && bar.focused_item() == Some(FocusTarget::Segment(idx));
+        let focused =
+            !look.disabled && look.ring_visible && focus_target == Some(FocusTarget::Segment(idx));
 
         if is_drop {
             p.rbox_a(r, seg_radius, pal.accent, 0.14);
@@ -348,7 +421,7 @@ fn draw_breadcrumbs<K: Clone + PartialEq, M: Clone>(
             }
         }
         if focused {
-            draw_ring(p, pal, r, seg_radius);
+            draw_ring(p, pal, r.inset(2.0), (seg_radius - 1.5).max(1.5));
         }
 
         // Clickable chevron button.
@@ -406,13 +479,13 @@ fn draw_star<K: Clone + PartialEq, M: Clone>(
     star: Rect,
     bar: &PathBar<K, M>,
     look: DrawLook,
+    focus_target: Option<FocusTarget>,
     hc: bool,
 ) {
     let fill = star.inset(3.0);
     let pressed = !look.disabled && bar.shows_pressed_star();
     let hovered = !look.disabled && bar.hover() == Hit::Star;
-    let focused =
-        !look.disabled && look.ring_visible && bar.focused_item() == Some(FocusTarget::Star);
+    let focused = !look.disabled && look.ring_visible && focus_target == Some(FocusTarget::Star);
     if !look.disabled && sane(fill) {
         if pressed {
             p.rbox(fill, 3.0, if hc { pal.accent } else { pal.press });
@@ -450,21 +523,5 @@ fn draw_star<K: Clone + PartialEq, M: Clone>(
     }
     if focused && sane(fill) {
         draw_ring(p, pal, fill, 3.0);
-    }
-}
-
-fn sane_dim(v: f32, fallback: f32) -> f32 {
-    if v.is_finite() && (0.0..=32.0).contains(&v) {
-        v
-    } else {
-        fallback
-    }
-}
-
-fn sane_text(v: f32, fallback: f32) -> f32 {
-    if v.is_finite() && (6.0..=48.0).contains(&v) {
-        v
-    } else {
-        fallback
     }
 }
