@@ -682,7 +682,9 @@ pointer routes (with the edit menu on the query box), its playlist rename field 
 and its Look dialog to the settings form's `pointer_press` route, so #71's colour hex field
 reaches it. It runs its own window loop rather than the toolkit's host, so a lost capture
 (`WM_CAPTURECHANGED`) calls each widget's `cancel` in place of `Event::PressLost`. mdedit
-(1.7.1) and mdview (1.3.0) pin `7613c96`; both have moved their palettes (and mdedit
+(1.8.0) and mdview (1.4.0), released 2026-12-14, pin `6f5532b2` (#387: library lock and
+coordinated writes, checked run revisions, checked Move/Undo, plus #385 picture panics and #386);
+both have moved their palettes (and mdedit
 its plan screen) to the pointer routes, and mdedit puts the palette's and its parts review's edit
 menus in its damage by `edit_menu_bounds`; they call each widget's `cancel` on `Focus(false)`, and keep Settings on its old
 `press` route, so #71's colour hex field does not reach them.
