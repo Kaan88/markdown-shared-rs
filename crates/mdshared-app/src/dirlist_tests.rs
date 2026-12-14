@@ -948,6 +948,10 @@ fn streaming_batches_arrive_before_completion_and_their_union_equals_the_full_li
     wait_until(|| !job.running());
 
     let rest = job.take_events();
+    assert!(
+        matches!(rest.last(), Some(ReadEvent::Complete { id, total: 9 }) if *id == job.id()),
+        "Complete must be the last event: {rest:?}"
+    );
     let mut saw_complete = None;
     for event in rest {
         assert_eq!(event.id(), job.id());
@@ -1292,4 +1296,242 @@ fn streaming_an_empty_folder_and_non_streaming_reads_behave_cleanly() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name, "one.txt");
     assert!(plain.take().is_none());
+}
+
+#[test]
+fn streaming_complete_is_not_lost_when_worker_finishes_mid_take_events() {
+    use std::sync::mpsc;
+
+    let d = Dir::new("stream-complete-race");
+    d.file("a.txt", b"a");
+    d.file("b.txt", b"b");
+    d.file("c.txt", b"c");
+
+    let (ready_tx, ready_rx) = mpsc::channel::<()>();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let (woke_tx, woke_rx) = mpsc::channel::<()>();
+    let wake_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker_done_flag = wake_flag.clone();
+    let dir_for_work = d.0.clone();
+
+    let mut job = FolderRead::start_streaming_with(
+        d.0.clone(),
+        BatchOptions::new().with_max_entries(2).with_max_wait(None),
+        move || {
+            if wake_flag.load(std::sync::atomic::Ordering::Acquire) {
+                let _ = woke_tx.send(());
+            }
+        },
+        move |cancel, opts, on_batch, on_error| {
+            let _ = ready_tx.send(());
+            let _ = go_rx.recv_timeout(Duration::from_secs(5));
+            let listing = fs::read_dir(&dir_for_work)?;
+            let entries = folder_read::read_iter_streaming(
+                listing.map(|item| item.and_then(|de| read_entry_checked(&de))),
+                cancel,
+                opts,
+                &mut Instant::now,
+                on_batch,
+                on_error,
+            );
+            worker_done_flag.store(true, std::sync::atomic::Ordering::Release);
+            let _ = done_tx.send(());
+            Ok(entries)
+        },
+    )
+    .unwrap();
+
+    ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker reached gate");
+
+    // Finish the worker right between `take_events`'s initial queue drain and `Job::finished()`.
+    // Waiting on `woke_rx` after `worker_done_flag` is set guarantees `Ending::drop` has already
+    // stored the final result before `Job::finished()` runs.
+    folder_read::test_hooks::set_after_initial_drain(move || {
+        go_tx.send(()).unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker finished reading");
+        woke_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("Ending::drop stored result and called wake");
+    });
+
+    let events = job.take_events();
+
+    assert!(
+        matches!(events.last(), Some(ReadEvent::Complete { id, total: 3 }) if *id == job.id()),
+        "Complete must arrive as the last event: {events:?}"
+    );
+    let streamed: Vec<Entry> = events
+        .into_iter()
+        .filter_map(|e| match e {
+            ReadEvent::Batch { entries, .. } => Some(entries),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(streamed.len(), 3);
+    let (_, full) = job
+        .take_checked()
+        .expect("full listing is immediately available after Complete");
+    assert_eq!(full.unwrap(), streamed);
+}
+
+#[test]
+fn streaming_backpressure_bounds_pending_batches_and_coalesces_wakes() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    let d = Dir::new("stream-backpressure");
+    for i in 0..20 {
+        d.file(&format!("f{i:02}.txt"), b"x");
+    }
+
+    // 20 files, 2 per batch (10 batches), queue bound = 2 pending batches.
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let woken = wakes.clone();
+    let options = BatchOptions::new()
+        .with_max_entries(2)
+        .with_max_wait(None)
+        .with_max_pending_batches(2);
+    assert_eq!(options.max_pending_batches(), 2);
+    assert_eq!(
+        BatchOptions::new()
+            .with_max_pending_batches(0)
+            .max_pending_batches(),
+        1
+    );
+
+    let mut job = FolderRead::start_streaming(d.0.clone(), options, move || {
+        woken.fetch_add(1, AtomicOrdering::Relaxed);
+    })
+    .unwrap();
+
+    // Wait until the worker fills the 2-batch bound and blocks on backpressure.
+    wait_until(|| job.pending_batches() == 2);
+    assert!(
+        job.running(),
+        "worker pauses on backpressure instead of queueing all 10 batches"
+    );
+    assert!(
+        job.pending_batches() <= 2,
+        "pending batches stay within the configured bound"
+    );
+    assert_eq!(
+        wakes.load(AtomicOrdering::Relaxed),
+        1,
+        "two queued batches coalesce into one wake for a slow consumer"
+    );
+
+    // Drain progressively until Complete; every drain stays within the bound.
+    let mut streamed = Vec::new();
+    let mut completed = false;
+    wait_until(|| {
+        assert!(job.pending_batches() <= 2);
+        let events = job.take_events();
+        let batch_count = events
+            .iter()
+            .filter(|e| matches!(e, ReadEvent::Batch { .. }))
+            .count();
+        assert!(batch_count <= 2, "at most 2 batches queued at once");
+        for event in events {
+            match event {
+                ReadEvent::Batch { entries, .. } => streamed.extend(entries),
+                ReadEvent::Complete { total, .. } => {
+                    assert_eq!(total, 20);
+                    completed = true;
+                }
+                ReadEvent::Error { error, .. } => panic!("unexpected error: {error}"),
+            }
+        }
+        completed
+    });
+    let (_, full) = job.take().expect("full listing ready after Complete");
+    assert_eq!(streamed, full);
+
+    // Slow consumer with max_entries(1) and enough queue room to finish without draining:
+    // wakes coalesce to at most 2 (one on empty -> non-empty, one on Job completion), never 20.
+    let slow_wakes = Arc::new(AtomicUsize::new(0));
+    let slow_woken = slow_wakes.clone();
+    let slow_opts = BatchOptions::new()
+        .with_max_entries(1)
+        .with_max_wait(None)
+        .with_max_pending_batches(32);
+    let mut slow_job = FolderRead::start_streaming(d.0.clone(), slow_opts, move || {
+        slow_woken.fetch_add(1, AtomicOrdering::Relaxed);
+    })
+    .unwrap();
+    wait_until(|| !slow_job.running());
+    let total_wakes = slow_wakes.load(AtomicOrdering::Relaxed);
+    assert!(
+        total_wakes <= 2,
+        "20 single-entry batches without draining woke {total_wakes} times, expected <= 2"
+    );
+    let events = slow_job.take_events();
+    assert!(matches!(
+        events.last(),
+        Some(ReadEvent::Complete { total: 20, .. })
+    ));
+}
+
+#[test]
+fn cancelling_or_dropping_a_streaming_read_unblocks_backpressure() {
+    use std::sync::mpsc;
+
+    let d = Dir::new("stream-cancel-backpressure");
+    for i in 0..12 {
+        d.file(&format!("f{i:02}.txt"), b"x");
+    }
+
+    // 1. Explicit cancel while blocked on backpressure.
+    let options = BatchOptions::new()
+        .with_max_entries(2)
+        .with_max_wait(None)
+        .with_max_pending_batches(2);
+    let mut job = FolderRead::start_streaming(d.0.clone(), options, || {}).unwrap();
+    wait_until(|| job.pending_batches() == 2);
+    assert!(job.running());
+    job.cancel();
+    wait_until(|| !job.running());
+    assert!(job.take_events().is_empty());
+    assert!(job.take().is_none());
+
+    // 2. Dropping the handle while blocked on backpressure also unblocks and exits the worker.
+    let (exited_tx, exited_rx) = mpsc::channel::<()>();
+    let dir_for_work = d.0.clone();
+    let job = FolderRead::start_streaming_with(
+        d.0.clone(),
+        options,
+        || {},
+        move |cancel, opts, on_batch, on_error| {
+            let listing = fs::read_dir(&dir_for_work)?;
+            let entries = folder_read::read_iter_streaming(
+                listing.map(|item| item.and_then(|de| read_entry_checked(&de))),
+                cancel,
+                opts,
+                &mut Instant::now,
+                on_batch,
+                on_error,
+            );
+            let _ = exited_tx.send(());
+            Ok(entries)
+        },
+    )
+    .unwrap();
+    wait_until(|| job.pending_batches() == 2);
+    drop(job);
+    exited_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker thread unblocks and exits promptly when FolderRead is dropped");
+}
+
+#[test]
+fn folder_read_keeps_send_sync_and_unwind_safety_traits() {
+    fn assert_traits<T: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+    assert_traits::<FolderRead>();
+    assert_traits::<ReadId>();
+    assert_traits::<BatchOptions>();
 }

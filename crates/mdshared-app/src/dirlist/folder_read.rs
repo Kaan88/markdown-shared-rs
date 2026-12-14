@@ -17,9 +17,10 @@ use super::{Entry, read_checked, read_entry_checked};
 use crate::job::Job;
 use std::fs;
 use std::io;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 static NEXT_READ_ID: AtomicU64 = AtomicU64::new(1);
@@ -47,26 +48,38 @@ impl ReadId {
 ///
 /// A batch is flushed as soon as it reaches [`max_entries`](Self::max_entries) entries, or when
 /// [`max_wait`](Self::max_wait) is `Some` and that duration has elapsed since the batch received
-/// its first entry. Empty batches are never emitted.
+/// its first entry. `max_wait` is best-effort and checked between filesystem reads: a single
+/// stalled OS call (for example on a slow network folder) cannot be interrupted and delays
+/// flushing until that call returns. Empty batches are never emitted.
+///
+/// Pending undrained batches are bounded by [`max_pending_batches`](Self::max_pending_batches);
+/// when the queue is full, the worker waits until [`FolderRead::take_events`] drains it or
+/// [`FolderRead::cancel`] (or drop) unblocks and stops the read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BatchOptions {
     max_entries: usize,
     max_wait: Option<Duration>,
+    max_pending_batches: usize,
 }
 
 impl BatchOptions {
     /// Default maximum number of entries in one streamed batch.
     pub const DEFAULT_MAX_ENTRIES: usize = 512;
 
-    /// Default time slice before flushing a partial batch.
+    /// Default best-effort time slice before flushing a partial batch between filesystem reads.
     pub const DEFAULT_MAX_WAIT: Duration = Duration::from_millis(16);
 
-    /// Default streaming options: up to 512 entries per batch, or 16 ms since the batch's first
-    /// entry.
+    /// Default maximum number of undrained batches kept in the stream queue before the worker
+    /// pauses for backpressure.
+    pub const DEFAULT_MAX_PENDING_BATCHES: usize = 4;
+
+    /// Default streaming options: up to 512 entries per batch, a 16 ms best-effort time slice
+    /// between reads, and at most 4 undrained batches queued at once.
     pub const fn new() -> BatchOptions {
         BatchOptions {
             max_entries: Self::DEFAULT_MAX_ENTRIES,
             max_wait: Some(Self::DEFAULT_MAX_WAIT),
+            max_pending_batches: Self::DEFAULT_MAX_PENDING_BATCHES,
         }
     }
 
@@ -77,10 +90,24 @@ impl BatchOptions {
         self
     }
 
-    /// Sets the maximum time to hold a partial batch before flushing it, or `None` to flush only
-    /// when `max_entries` is reached (and once when the read ends).
+    /// Sets the best-effort maximum time to hold a partial batch before flushing it, or `None` to
+    /// flush only when `max_entries` is reached (and once when the read ends).
+    ///
+    /// This limit is checked between filesystem reads; a single stalled `read_dir` or metadata
+    /// call delays flushing until the OS call returns.
     pub const fn with_max_wait(mut self, max_wait: Option<Duration>) -> BatchOptions {
         self.max_wait = max_wait;
+        self
+    }
+
+    /// Sets the maximum number of undrained batches held in the stream queue before the worker
+    /// waits for [`FolderRead::take_events`] to drain them. A value of `0` is treated as `1`.
+    pub const fn with_max_pending_batches(mut self, max_pending_batches: usize) -> BatchOptions {
+        self.max_pending_batches = if max_pending_batches == 0 {
+            1
+        } else {
+            max_pending_batches
+        };
         self
     }
 
@@ -89,9 +116,14 @@ impl BatchOptions {
         self.max_entries
     }
 
-    /// Maximum time to hold a partial batch before flushing it, if any.
+    /// Best-effort maximum time to hold a partial batch between reads, if any.
     pub const fn max_wait(&self) -> Option<Duration> {
         self.max_wait
+    }
+
+    /// Maximum number of undrained batches allowed in the stream queue (at least `1`).
+    pub const fn max_pending_batches(&self) -> usize {
+        self.max_pending_batches
     }
 }
 
@@ -152,14 +184,44 @@ impl ReadEvent {
     }
 }
 
+struct QueueState {
+    events: Vec<ReadEvent>,
+    pending_batches: usize,
+    cancelled: bool,
+}
+
+struct SharedQueue {
+    state: Mutex<QueueState>,
+    space: Condvar,
+}
+
+impl SharedQueue {
+    fn new() -> SharedQueue {
+        SharedQueue {
+            state: Mutex::new(QueueState {
+                events: Vec::new(),
+                pending_batches: 0,
+                cancelled: false,
+            }),
+            space: Condvar::new(),
+        }
+    }
+}
+
 /// Shared streaming state held only by a [`FolderRead`] started with
 /// [`FolderRead::start_streaming`].
 struct StreamState {
-    events: Arc<Mutex<Vec<ReadEvent>>>,
+    queue: Arc<SharedQueue>,
     /// Holds the finished full-listing result once [`FolderRead::take_events`] has observed the
-    /// worker's completion and emitted [`ReadEvent::Complete`], so a subsequent
-    /// [`FolderRead::take`] or [`FolderRead::take_checked`] always finds it immediately.
-    finished: Option<io::Result<Vec<Entry>>>,
+    /// worker's completion via [`Job::finished`] and emitted [`ReadEvent::Complete`], so a
+    /// subsequent [`FolderRead::take`] or [`FolderRead::take_checked`] always finds it
+    /// immediately.
+    ///
+    /// Wrapped in [`AssertUnwindSafe`] so [`FolderRead`] preserves `UnwindSafe` and
+    /// `RefUnwindSafe` (as it did before streaming was added). This slot only holds an
+    /// already-completed `io::Result<Vec<Entry>>` moved out atomically via `Option::take`, with
+    /// no internal invariants that an unwind could leave half-mutated.
+    finished: AssertUnwindSafe<Option<io::Result<Vec<Entry>>>>,
     complete_sent: bool,
 }
 
@@ -167,8 +229,9 @@ struct StreamState {
 ///
 /// [`FolderRead::start`] makes the thread; the wake it is given is called once when the work
 /// ends, so the window can ask [`FolderRead::take`] or [`FolderRead::take_checked`] then.
-/// [`FolderRead::start_streaming`] opts into incremental batches: the wake is also called as
-/// batches or errors arrive, the window drains them with [`FolderRead::take_events`], and once
+/// [`FolderRead::start_streaming`] opts into incremental batches: the wake is coalesced (called
+/// when the stream queue transitions from empty to non-empty, and once more when the read ends),
+/// the window drains batches and errors with [`FolderRead::take_events`], and once
 /// [`ReadEvent::Complete`] arrives the full listing is available via [`take`](Self::take) or
 /// [`take_checked`](Self::take_checked) as usual.
 ///
@@ -208,11 +271,19 @@ impl FolderRead {
     /// Starts reading `dir` on a worker thread, streaming usable entry batches as they are read
     /// according to `options`.
     ///
-    /// `wake` is called from the worker thread whenever a batch or error is queued and once more
-    /// when the read finishes; it must be cheap, must not block on anything the caller holds, and
-    /// must not panic. Call [`take_events`](Self::take_events) after each wake to drain batches,
-    /// errors and the final [`ReadEvent::Complete`], after which [`take`](Self::take) or
+    /// `wake` is coalesced: the worker calls it when the stream queue transitions from empty to
+    /// non-empty, and `Job` calls it once more when the read finishes. It must be cheap, must not
+    /// block on anything the caller holds, and must not panic. Call
+    /// [`take_events`](Self::take_events) after each wake to drain batches, errors and the final
+    /// [`ReadEvent::Complete`], after which [`take`](Self::take) or
     /// [`take_checked`](Self::take_checked) returns the full listing as usual.
+    ///
+    /// Memory and cloning cost: the worker retains the full `Vec<Entry>` for
+    /// [`take`](Self::take) / [`take_checked`](Self::take_checked) (preserving the path for
+    /// future off-thread preparation) and clones each entry into its streamed batch. Because
+    /// pending undrained batches are bounded by [`BatchOptions::max_pending_batches`], in-flight
+    /// queue memory stays bounded to at most `max_pending_batches * max_entries` entries rather
+    /// than duplicating the entire folder in the queue.
     ///
     /// The error is the thread's, when one cannot be made: nothing was read then.
     pub fn start_streaming(
@@ -251,27 +322,37 @@ impl FolderRead {
             + 'static,
     {
         let id = next_read_id();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let queue = events.clone();
+        let queue = Arc::new(SharedQueue::new());
+        let worker_queue = queue.clone();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let worker_wake = wake.clone();
         let job_wake = move || wake();
+        let max_pending = options.max_pending_batches().max(1);
+        let max_queued_events = max_pending.saturating_mul(4).max(16);
+
         let job = Job::start(job_wake, move |cancel, _| {
             let is_cancelled = || cancel.cancelled();
             let mut on_batch = |entries: Vec<Entry>| {
                 if is_cancelled() || entries.is_empty() {
                     return;
                 }
-                let pushed = {
-                    let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
-                    if is_cancelled() {
-                        false
-                    } else {
-                        q.push(ReadEvent::Batch { id, entries });
-                        true
+                let should_wake = {
+                    let mut q = worker_queue.state.lock().unwrap_or_else(|e| e.into_inner());
+                    while q.pending_batches >= max_pending && !q.cancelled && !is_cancelled() {
+                        q = worker_queue
+                            .space
+                            .wait(q)
+                            .unwrap_or_else(|e| e.into_inner());
                     }
+                    if q.cancelled || is_cancelled() {
+                        return;
+                    }
+                    let was_empty = q.events.is_empty();
+                    q.events.push(ReadEvent::Batch { id, entries });
+                    q.pending_batches += 1;
+                    was_empty
                 };
-                if pushed && !is_cancelled() {
+                if should_wake && !is_cancelled() {
                     worker_wake();
                 }
             };
@@ -279,16 +360,22 @@ impl FolderRead {
                 if is_cancelled() {
                     return;
                 }
-                let pushed = {
-                    let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
-                    if is_cancelled() {
-                        false
-                    } else {
-                        q.push(ReadEvent::Error { id, error });
-                        true
+                let should_wake = {
+                    let mut q = worker_queue.state.lock().unwrap_or_else(|e| e.into_inner());
+                    while q.events.len() >= max_queued_events && !q.cancelled && !is_cancelled() {
+                        q = worker_queue
+                            .space
+                            .wait(q)
+                            .unwrap_or_else(|e| e.into_inner());
                     }
+                    if q.cancelled || is_cancelled() {
+                        return;
+                    }
+                    let was_empty = q.events.is_empty();
+                    q.events.push(ReadEvent::Error { id, error });
+                    was_empty
                 };
-                if pushed && !is_cancelled() {
+                if should_wake && !is_cancelled() {
                     worker_wake();
                 }
             };
@@ -299,8 +386,8 @@ impl FolderRead {
             dir,
             job,
             stream: Some(StreamState {
-                events,
-                finished: None,
+                queue,
+                finished: AssertUnwindSafe(None),
                 complete_sent: false,
             }),
         })
@@ -323,17 +410,18 @@ impl FolderRead {
         self.job.running()
     }
 
-    /// Asks the read to stop. It returns at once and the read stops between two entries; any
-    /// queued batches and entries it had read are thrown away, so neither
-    /// [`take_events`](Self::take_events) nor [`take`](Self::take) gives anything.
+    /// Asks the read to stop. It returns at once, unblocks a worker paused on backpressure, and
+    /// the read stops between two entries; any queued batches and entries it had read are thrown
+    /// away, so neither [`take_events`](Self::take_events) nor [`take`](Self::take) gives
+    /// anything.
     pub fn cancel(&self) {
         self.job.cancel();
         if let Some(stream) = &self.stream {
-            stream
-                .events
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
+            let mut q = stream.queue.state.lock().unwrap_or_else(|e| e.into_inner());
+            q.cancelled = true;
+            q.events.clear();
+            q.pending_batches = 0;
+            stream.queue.space.notify_all();
         }
     }
 
@@ -344,44 +432,38 @@ impl FolderRead {
     /// nothing new has arrived, after [`ReadEvent::Complete`] has already been returned, or once
     /// the read has been cancelled.
     ///
-    /// When [`ReadEvent::Complete`] is present in the returned events, the full listing is
-    /// already in place for [`take`](Self::take) or [`take_checked`](Self::take_checked).
+    /// When [`ReadEvent::Complete`] is present in the returned events, it is the last event and
+    /// the full listing is already in place for [`take`](Self::take) or
+    /// [`take_checked`](Self::take_checked).
     pub fn take_events(&mut self) -> Vec<ReadEvent> {
         let Some(stream) = &mut self.stream else {
             return Vec::new();
         };
         if self.job.cancelled() {
-            stream
-                .events
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
-            stream.finished = None;
-            self.job.take();
+            self.discard_finished();
             return Vec::new();
         }
-        let mut out = std::mem::take(&mut *stream.events.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut out = drain_queue(&stream.queue);
+        #[cfg(test)]
+        test_hooks::after_initial_drain();
         if !stream.complete_sent {
-            let result = self.job.take().or_else(|| {
-                if !self.job.running() {
-                    self.job.take()
-                } else {
-                    None
+            match self.job.finished() {
+                None => {}
+                Some(Some(result)) => {
+                    // Drain once more after `Job::finished()` observed the worker's result so any
+                    // final batch or error pushed right before the worker returned always
+                    // precedes `Complete`.
+                    let mut tail = drain_queue(&stream.queue);
+                    out.append(&mut tail);
+                    let total = result.as_ref().map_or(0, Vec::len);
+                    stream.finished = AssertUnwindSafe(Some(result));
+                    stream.complete_sent = true;
+                    out.push(ReadEvent::Complete { id: self.id, total });
                 }
-            });
-            if let Some(result) = result {
-                // Drain once more after the job's result appeared so any final batch pushed right
-                // before the worker returned always precedes `Complete`.
-                let mut tail =
-                    std::mem::take(&mut *stream.events.lock().unwrap_or_else(|e| e.into_inner()));
-                out.append(&mut tail);
-                let total = result.as_ref().map_or(0, Vec::len);
-                stream.finished = Some(result);
-                stream.complete_sent = true;
-                out.push(ReadEvent::Complete { id: self.id, total });
-            } else if !self.job.running() {
-                // The worker panicked or the caller already took the result via `take()`.
-                stream.complete_sent = true;
+                Some(None) => {
+                    // The worker panicked or the caller already took the result via `take()`.
+                    stream.complete_sent = true;
+                }
             }
         }
         out
@@ -415,7 +497,7 @@ impl FolderRead {
 
     fn take_result(&mut self) -> Option<io::Result<Vec<Entry>>> {
         if let Some(stream) = &mut self.stream
-            && let Some(result) = stream.finished.take()
+            && let Some(result) = stream.finished.0.take()
         {
             return Some(result);
         }
@@ -424,21 +506,43 @@ impl FolderRead {
 
     fn discard_finished(&mut self) {
         if let Some(stream) = &mut self.stream {
-            stream.finished = None;
-            stream
-                .events
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
+            stream.finished.0 = None;
+            let mut q = stream.queue.state.lock().unwrap_or_else(|e| e.into_inner());
+            q.cancelled = true;
+            q.events.clear();
+            q.pending_batches = 0;
+            stream.queue.space.notify_all();
         }
         self.job.take();
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_batches(&self) -> usize {
+        self.stream.as_ref().map_or(0, |stream| {
+            stream
+                .queue
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_batches
+        })
     }
 }
 
 impl Drop for FolderRead {
     fn drop(&mut self) {
-        self.job.cancel();
+        self.cancel();
     }
+}
+
+fn drain_queue(queue: &SharedQueue) -> Vec<ReadEvent> {
+    let mut q = queue.state.lock().unwrap_or_else(|e| e.into_inner());
+    let drained = std::mem::take(&mut q.events);
+    q.pending_batches = 0;
+    if !drained.is_empty() {
+        queue.space.notify_all();
+    }
+    drained
 }
 
 /// Duplicates an `io::Error` so a folder-open failure can be reported both as a streamed
@@ -483,8 +587,9 @@ fn read_dir_streaming(
     Ok(entries)
 }
 
-/// Consumes an entry iterator with batch size and time-slice flushing. Factored out so unit tests
-/// can drive time slices with a manual clock and inject mid-read I/O errors deterministically.
+/// Consumes an entry iterator with batch size and best-effort time-slice flushing. Factored out
+/// so unit tests can drive time slices with a manual clock and inject mid-read I/O errors
+/// deterministically.
 pub(super) fn read_iter_streaming<I>(
     mut items: I,
     cancel: &dyn Fn() -> bool,
@@ -553,4 +658,27 @@ where
         on_batch(batch);
     }
     all
+}
+
+#[cfg(test)]
+pub(super) mod test_hooks {
+    use std::cell::RefCell;
+
+    type Hook = Option<Box<dyn FnOnce()>>;
+
+    thread_local! {
+        static AFTER_DRAIN: RefCell<Hook> = const { RefCell::new(None) };
+    }
+
+    pub(in crate::dirlist) fn set_after_initial_drain(hook: impl FnOnce() + 'static) {
+        AFTER_DRAIN.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(hook));
+        });
+    }
+
+    pub(super) fn after_initial_drain() {
+        if let Some(hook) = AFTER_DRAIN.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
+    }
 }
