@@ -1,10 +1,11 @@
 //! Linux volume enumeration, probing and mount-table watching.
 //!
-//! - [`enumerate_fast`] reads `/proc/self/mountinfo` (virtual procfs file, no blocking device I/O)
-//!   and checks `/sys/class/block/<dev>/removable` for local block devices.
-//! - [`probe_volume`] and [`probe_path`] run `libc::statvfs` on worker threads (under the
-//!   deadline watchdog) and read `/dev/disk/by-uuid` and `/dev/disk/by-label` for local block
-//!   devices.
+//! - [`enumerate_fast`] reads `/proc/self/mountinfo` as raw bytes (skipping only non-UTF-8 or
+//!   malformed lines) without canonicalizing `/dev` paths or reading sysfs on the caller thread.
+//! - [`probe_volume`] and [`probe_path`] run on worker threads under the deadline watchdog,
+//!   calling `libc::statvfs`, reading `/sys/class/block/<dev>/removable`, and looking up
+//!   `/dev/disk/by-uuid` and `/dev/disk/by-label`. Every identity and metadata field is replaced
+//!   from fresh OS results (absent values clear stale cached fields).
 //! - [`Watcher`] waits on `/proc/self/mountinfo` with `libc::poll(POLLPRI | POLLERR)` and a wake
 //!   pipe for immediate, idle-free mount arrival and removal notifications.
 
@@ -19,14 +20,19 @@ use std::sync::Arc;
 use std::thread;
 
 use super::mountinfo::{self, MountEntry};
+use super::worker::unc_share_root;
 use super::{EventInbox, Kind, ProbeStatus, Space, Volume, VolumeEvent};
 
 const MOUNTINFO_PATH: &str = "/proc/self/mountinfo";
 
 fn read_mountinfo() -> Vec<MountEntry> {
-    fs::read_to_string(MOUNTINFO_PATH)
-        .map(|text| mountinfo::parse(&text))
+    fs::read(MOUNTINFO_PATH)
+        .map(|bytes| mountinfo::parse_bytes(&bytes))
         .unwrap_or_default()
+}
+
+pub(crate) fn is_remote_path(path: &Path) -> bool {
+    unc_share_root(path).is_some()
 }
 
 /// Checks `/sys/class/block/<base_dev>/removable` for a `/dev/...` mount source.
@@ -61,7 +67,9 @@ fn block_base_device(name: &str) -> &str {
 
 pub(crate) fn enumerate_fast() -> Vec<Volume> {
     let entries = read_mountinfo();
-    mountinfo::volumes_from_entries(&entries, sysfs_removable)
+    // Never canonicalize `/dev` or read sysfs on the caller thread; probes classify removable
+    // block devices on worker threads.
+    mountinfo::volumes_from_entries(&entries, |_| None)
 }
 
 #[allow(clippy::unnecessary_cast)]
@@ -133,42 +141,46 @@ pub(crate) fn probe_volume(mut vol: Volume) -> Volume {
     let entries = read_mountinfo();
     let matched = entries.iter().rev().find(|e| e.mount_point == vol.root);
 
+    let mut fresh_fs = None;
+    let mut fresh_kind = vol.kind;
+    let mut fresh_remote = None;
+    let mut fresh_guid = None;
+    let mut fresh_label = None;
+
     if let Some(entry) = matched {
-        if vol.file_system.is_none() {
-            vol.file_system = Some(entry.fs_type.clone());
-        }
-        if vol.kind == Kind::Unknown {
-            vol.kind = mountinfo::classify_kind(entry, sysfs_removable(entry));
-        }
-        if vol.kind == Kind::Network && vol.remote_target.is_none() && !entry.source.is_empty() {
-            vol.remote_target = Some(entry.source.clone());
+        fresh_fs = Some(entry.fs_type.clone());
+        fresh_kind = mountinfo::classify_kind(entry, sysfs_removable(entry));
+        if fresh_kind == Kind::Network && !entry.source.is_empty() {
+            fresh_remote = Some(entry.source.clone());
         }
         if entry.source.starts_with("/dev/")
             && let Ok(canon_dev) = fs::canonicalize(&entry.source)
         {
-            if vol.guid.is_none() {
-                vol.guid = disk_by_lookup("/dev/disk/by-uuid", &canon_dev);
-            }
-            if vol.label.is_none() {
-                vol.label = disk_by_lookup("/dev/disk/by-label", &canon_dev);
-            }
+            fresh_guid = disk_by_lookup("/dev/disk/by-uuid", &canon_dev);
+            fresh_label = disk_by_lookup("/dev/disk/by-label", &canon_dev);
         }
     }
 
-    if vol.label.is_none()
+    if fresh_label.is_none()
         && vol.root != Path::new("/")
         && let Some(name) = vol.root.file_name().and_then(|n| n.to_str())
         && !name.is_empty()
     {
-        vol.label = Some(name.to_string());
+        fresh_label = Some(name.to_string());
     }
 
-    if let Some(space) = statvfs_space(&vol.root) {
-        vol.space = Some(space);
-        vol.status = ProbeStatus::Ready;
+    let space = statvfs_space(&vol.root);
+    vol.kind = fresh_kind;
+    vol.file_system = fresh_fs;
+    vol.remote_target = fresh_remote;
+    vol.guid = fresh_guid;
+    vol.label = fresh_label;
+    vol.space = space;
+    vol.status = if space.is_some() {
+        ProbeStatus::Ready
     } else {
-        vol.status = ProbeStatus::Unavailable;
-    }
+        ProbeStatus::Unavailable
+    };
     vol
 }
 

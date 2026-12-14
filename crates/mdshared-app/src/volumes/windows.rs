@@ -16,7 +16,7 @@ use std::mem::size_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use windows_sys::Win32::Foundation::{
@@ -244,48 +244,56 @@ fn ensure_trailing_backslash(path: &Path) -> PathBuf {
     PathBuf::from(OsString::from_wide(&units))
 }
 
-/// Probes a single volume's slow metadata on a worker thread.
+/// Cheap, non-blocking check whether `path` targets a UNC path or mapped network drive.
+pub(crate) fn is_remote_path(path: &Path) -> bool {
+    if unc_share_root(path).is_some() {
+        return true;
+    }
+    if let Some(letter) = leading_drive_letter(path) {
+        let root_wide = [letter as u16, b':' as u16, b'\\' as u16, 0];
+        return drive_type_of(&root_wide) == Kind::Network;
+    }
+    false
+}
+
+/// Probes a single volume's slow metadata on a worker thread, replacing all cached identity and
+/// metadata fields with fresh results (absent values are cleared).
 pub(crate) fn probe_volume(mut vol: Volume) -> Volume {
     let _guard = ErrorModeGuard::suppress();
     let root = ensure_trailing_backslash(&vol.root);
     let root_wide = wide_path(&root);
 
-    if vol.kind == Kind::Unknown {
-        vol.kind = drive_type_of(&root_wide);
-    }
-    if vol.letter.is_none() {
-        vol.letter = drive_letter_of(&root);
+    let detected_kind = drive_type_of(&root_wide);
+    let mut fresh_kind = if detected_kind != Kind::Unknown {
+        detected_kind
+    } else {
+        vol.kind
+    };
+    let letter = drive_letter_of(&root).or(vol.letter);
+
+    // Query mapped network target (classifies mapped drives as remote; absent clears stale UNC).
+    let fresh_remote = if let Some(ch) = letter {
+        wnet_connection(ch)
+    } else {
+        unc_share_root(&root)
+    };
+    if fresh_remote.is_some() {
+        fresh_kind = Kind::Network;
     }
 
-    // Check mapped network target (also classifies mapped drives as remote).
-    if let Some(letter) = vol.letter {
-        if let Some(unc) = wnet_connection(letter) {
-            vol.remote_target = Some(unc);
-            vol.kind = Kind::Network;
-        }
-    } else if vol.remote_target.is_none()
-        && let Some(unc) = unc_share_root(&root)
-    {
-        vol.remote_target = Some(unc);
-        vol.kind = Kind::Network;
-    }
-
-    // Volume GUID path (succeeds on local volumes and mount points; fails on network shares).
-    if let Some(guid) = volume_guid(&root_wide) {
-        vol.guid = Some(guid);
-    }
+    // Query volume GUID path (succeeds on local volumes/mount points; absent clears stale GUID).
+    let fresh_guid = volume_guid(&root_wide);
 
     let info = volume_information(&root_wide);
-    if let Some((label, fs_name)) = &info {
-        vol.label = label.clone();
-        vol.file_system = fs_name.clone();
-    }
-
     let space = disk_space(&root_wide);
-    if let Some(sp) = space {
-        vol.space = Some(sp);
-    }
 
+    vol.letter = letter;
+    vol.kind = fresh_kind;
+    vol.remote_target = fresh_remote;
+    vol.guid = fresh_guid;
+    vol.label = info.as_ref().and_then(|(label, _)| label.clone());
+    vol.file_system = info.as_ref().and_then(|(_, fs_name)| fs_name.clone());
+    vol.space = space;
     vol.status = if info.is_some() || space.is_some() {
         ProbeStatus::Ready
     } else {
@@ -505,8 +513,6 @@ fn handle_device_change(state: &WindowState, wparam: WPARAM, lparam: LPARAM) {
     match event {
         DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE => {
             let arrived = event == DBT_DEVICEARRIVAL;
-            // SAFETY: `GetLogicalDrives` takes no arguments.
-            state.last_drive_mask.set(unsafe { GetLogicalDrives() });
             if lparam != 0 {
                 // SAFETY: for `DBT_DEVICEARRIVAL` / `DBT_DEVICEREMOVECOMPLETE`, a non-null
                 // `lparam` points to a `DEV_BROADCAST_HDR`.
@@ -519,6 +525,9 @@ fn handle_device_change(state: &WindowState, wparam: WPARAM, lparam: LPARAM) {
                     let vol = unsafe { &*(lparam as *const DEV_BROADCAST_VOLUME) };
                     let media = (vol.dbcv_flags & DBTF_MEDIA) != 0;
                     let network = (vol.dbcv_flags & DBTF_NET) != 0;
+                    // SAFETY: `GetLogicalDrives` takes no arguments; update cached mask only
+                    // after we know we are handling the explicit volume broadcast.
+                    state.last_drive_mask.set(unsafe { GetLogicalDrives() });
                     let letters = decode_drive_mask(vol.dbcv_unitmask);
                     if letters.is_empty() {
                         push_arrival_or_removal(&state.inbox, arrived, None, media, network);
@@ -531,7 +540,8 @@ fn handle_device_change(state: &WindowState, wparam: WPARAM, lparam: LPARAM) {
                     return;
                 }
             }
-            // Non-volume arrival/removal or null lparam: diff logical drives to avoid noise.
+            // Non-volume arrival/removal or null lparam: diff against the previous drive mask
+            // BEFORE storing the new mask so arrivals/removals are never lost.
             emit_drive_mask_diff(state);
         }
         DBT_DEVNODES_CHANGED => {
@@ -543,26 +553,42 @@ fn handle_device_change(state: &WindowState, wparam: WPARAM, lparam: LPARAM) {
     }
 }
 
+/// Computes `(added, removed)` drive letters between two Windows 26-bit logical drive bitmasks.
+pub(crate) fn diff_drive_masks(prev_mask: u32, now_mask: u32) -> (Vec<char>, Vec<char>) {
+    let added = decode_drive_mask(now_mask & !prev_mask);
+    let removed = decode_drive_mask(prev_mask & !now_mask);
+    (added, removed)
+}
+
 fn emit_drive_mask_diff(state: &WindowState) {
     // SAFETY: `GetLogicalDrives` takes no arguments.
     let now_mask = unsafe { GetLogicalDrives() };
-    let prev_mask = state.last_drive_mask.replace(now_mask);
-    let added = now_mask & !prev_mask;
-    let removed = prev_mask & !now_mask;
-    for letter in decode_drive_mask(added) {
+    let prev_mask = state.last_drive_mask.get();
+    emit_drive_mask_diff_with(&state.inbox, prev_mask, now_mask, |root| {
+        let w = wide_path(root);
+        drive_type_of(&w) == Kind::Network
+    });
+    state.last_drive_mask.set(now_mask);
+}
+
+pub(crate) fn emit_drive_mask_diff_with(
+    inbox: &EventInbox,
+    prev_mask: u32,
+    now_mask: u32,
+    is_network: impl Fn(&Path) -> bool,
+) {
+    let (added, removed) = diff_drive_masks(prev_mask, now_mask);
+    for letter in added {
         let root = windows_drive_root(letter);
-        let network = root.as_deref().is_some_and(|r| {
-            let w = wide_path(r);
-            drive_type_of(&w) == Kind::Network
-        });
-        state.inbox.push(VolumeEvent::Arrived {
+        let network = root.as_deref().is_some_and(&is_network);
+        inbox.push(VolumeEvent::Arrived {
             root,
             media: false,
             network,
         });
     }
-    for letter in decode_drive_mask(removed) {
-        state.inbox.push(VolumeEvent::Removed {
+    for letter in removed {
+        inbox.push(VolumeEvent::Removed {
             root: windows_drive_root(letter),
             media: false,
             network: false,
@@ -628,11 +654,10 @@ fn handle_sh_notify(state: &WindowState, wparam: WPARAM, lparam: LPARAM) {
     // SAFETY: unlocks the handle returned by `SHChangeNotification_Lock`.
     unsafe { SHChangeNotification_Unlock(lock) };
 
-    // SAFETY: refreshes cached drive mask so subsequent `DBT_DEVNODES_CHANGED` diffs stay accurate.
-    state.last_drive_mask.set(unsafe { GetLogicalDrives() });
-
     let ev = event_id as u32;
     if (ev & (SHCNE_DRIVEADD | SHCNE_DRIVEADDGUI)) != 0 {
+        // SAFETY: updates cached mask after handling an explicit drive arrival.
+        state.last_drive_mask.set(unsafe { GetLogicalDrives() });
         let network = path.as_deref().is_some_and(|p| {
             let w = wide_path(&ensure_trailing_backslash(p));
             drive_type_of(&w) == Kind::Network
@@ -643,6 +668,8 @@ fn handle_sh_notify(state: &WindowState, wparam: WPARAM, lparam: LPARAM) {
             network,
         });
     } else if (ev & SHCNE_DRIVEREMOVED) != 0 {
+        // SAFETY: updates cached mask after handling an explicit drive removal.
+        state.last_drive_mask.set(unsafe { GetLogicalDrives() });
         state.inbox.push(VolumeEvent::Removed {
             root: path,
             media: false,
@@ -661,12 +688,16 @@ fn handle_sh_notify(state: &WindowState, wparam: WPARAM, lparam: LPARAM) {
             network: false,
         });
     } else if (ev & SHCNE_NETSHARE) != 0 {
+        // SAFETY: updates cached mask after handling a network share arrival.
+        state.last_drive_mask.set(unsafe { GetLogicalDrives() });
         state.inbox.push(VolumeEvent::Arrived {
             root: path,
             media: false,
             network: true,
         });
     } else if (ev & SHCNE_NETUNSHARE) != 0 {
+        // SAFETY: updates cached mask after handling a network share removal.
+        state.last_drive_mask.set(unsafe { GetLogicalDrives() });
         state.inbox.push(VolumeEvent::Removed {
             root: path,
             media: false,
@@ -713,16 +744,28 @@ fn register_shell_notify(hwnd: HWND) -> u32 {
     reg_id
 }
 
+struct WindowHandle {
+    hwnd: isize,
+    closed: bool,
+}
+
 pub(crate) struct Watcher {
     inbox: Arc<EventInbox>,
-    hwnd: isize,
+    handle: Arc<Mutex<WindowHandle>>,
 }
 
 impl Watcher {
+    /// Spawns the hidden-window STA thread and returns immediately without blocking on Win32
+    /// window creation or `SHChangeNotifyRegister` (which talks to Explorer). If background setup
+    /// fails, [`VolumeEvent::WatcherFailed`] is pushed and `wake` is called.
     pub(crate) fn start(wake: Box<dyn Fn() + Send + Sync>) -> io::Result<Watcher> {
         let inbox = EventInbox::new(wake);
         let thread_inbox = inbox.clone();
-        let (tx, rx) = mpsc::channel::<io::Result<isize>>();
+        let handle = Arc::new(Mutex::new(WindowHandle {
+            hwnd: 0,
+            closed: false,
+        }));
+        let thread_handle = handle.clone();
 
         thread::Builder::new()
             .name("mdshared-vol-watch".into())
@@ -735,8 +778,8 @@ impl Watcher {
 
                 let class = match register_class() {
                     Ok(atom) => atom,
-                    Err(e) => {
-                        let _ = tx.send(Err(e));
+                    Err(_) => {
+                        thread_inbox.push(VolumeEvent::WatcherFailed);
                         if com_init {
                             // SAFETY: matches successful `CoInitializeEx` on this thread.
                             unsafe { CoUninitialize() };
@@ -748,7 +791,7 @@ impl Watcher {
                 // SAFETY: `GetLogicalDrives` takes no arguments.
                 let initial_mask = unsafe { GetLogicalDrives() };
                 let state_ptr = Box::into_raw(Box::new(WindowState {
-                    inbox: thread_inbox,
+                    inbox: thread_inbox.clone(),
                     sh_notify_id: Cell::new(0),
                     last_drive_mask: Cell::new(initial_mask),
                 }));
@@ -772,10 +815,9 @@ impl Watcher {
                     )
                 };
                 if hwnd.is_null() {
-                    let err = io::Error::last_os_error();
                     // SAFETY: window creation failed, so nothing else holds `state_ptr`.
                     drop(unsafe { Box::from_raw(state_ptr) });
-                    let _ = tx.send(Err(err));
+                    thread_inbox.push(VolumeEvent::WatcherFailed);
                     if com_init {
                         // SAFETY: matches successful `CoInitializeEx` on this thread.
                         unsafe { CoUninitialize() };
@@ -783,18 +825,39 @@ impl Watcher {
                     return;
                 }
 
-                // Best-effort shell registration; even if Explorer is absent, `WM_DEVICECHANGE`
-                // still works.
-                let sh_id = register_shell_notify(hwnd);
-                // SAFETY: `state_ptr` lives on this thread until after the message loop below.
-                unsafe { (*state_ptr).sh_notify_id.set(sh_id) };
+                // Publish `hwnd` unless the caller already dropped `Watcher` before window
+                // creation finished.
+                let already_closed = {
+                    let mut h = thread_handle.lock().unwrap_or_else(|e| e.into_inner());
+                    if h.closed {
+                        true
+                    } else {
+                        h.hwnd = hwnd as isize;
+                        false
+                    }
+                };
 
-                if tx.send(Ok(hwnd as isize)).is_err() {
-                    // Caller vanished before taking ownership: tear down immediately.
-                    // SAFETY: called on the creating thread.
-                    unsafe {
-                        deregister_shell_notify(&*state_ptr);
-                        DestroyWindow(hwnd);
+                if already_closed {
+                    // SAFETY: called on the creating thread; `WM_DESTROY` clears `GWLP_USERDATA`
+                    // and posts `WM_QUIT`.
+                    unsafe { DestroyWindow(hwnd) };
+                } else {
+                    // Best-effort shell registration; even if Explorer is absent, `WM_DEVICECHANGE`
+                    // still works. Re-check `closed` in case `Drop` ran during registration.
+                    let sh_id = register_shell_notify(hwnd);
+                    // SAFETY: `state_ptr` lives on this thread until after the message loop below.
+                    unsafe { (*state_ptr).sh_notify_id.set(sh_id) };
+
+                    let closed_during_reg = thread_handle
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .closed;
+                    if closed_during_reg {
+                        // SAFETY: called on the creating thread.
+                        unsafe {
+                            deregister_shell_notify(&*state_ptr);
+                            DestroyWindow(hwnd);
+                        }
                     }
                 }
 
@@ -813,10 +876,7 @@ impl Watcher {
                 }
             })?;
 
-        let hwnd = rx
-            .recv()
-            .map_err(|_| io::Error::other("volume watcher thread exited before startup"))??;
-        Ok(Watcher { inbox, hwnd })
+        Ok(Watcher { inbox, handle })
     }
 
     pub(crate) fn take(&self) -> Vec<VolumeEvent> {
@@ -827,11 +887,18 @@ impl Watcher {
 impl Drop for Watcher {
     fn drop(&mut self) {
         self.inbox.close();
-        if self.hwnd != 0 {
+        let hwnd = {
+            let mut h = self.handle.lock().unwrap_or_else(|e| e.into_inner());
+            h.closed = true;
+            let hwnd = h.hwnd;
+            h.hwnd = 0;
+            hwnd
+        };
+        if hwnd != 0 {
             // SAFETY: `PostMessageW` is thread-safe and returns immediately without blocking on
             // the watcher thread; if the window already closed, it simply returns 0.
             unsafe {
-                PostMessageW(self.hwnd as HWND, WM_QUIT_WATCH, 0, 0);
+                PostMessageW(hwnd as HWND, WM_QUIT_WATCH, 0, 0);
             }
         }
     }

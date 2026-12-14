@@ -126,13 +126,14 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 ### 2026-12-14
 
 - **mdshared-app**. New `volumes` module (roadmap F4) for mounted drives and volumes: fast local
-  enumeration (`enumerate_fast`), first-frame cache format (`encode_cache`/`decode_cache`,
-  `write_cache`/`read_cache`, `seed_from_cache`), per-volume deadline-bounded worker probes
-  (`VolumeProbe`, reporting `ProbeStatus::NotResponding` instead of blocking on dead network or
-  optical drives, with Windows volume GUID paths and `WNetGetConnectionW` UNC targets), single-path
-  volume free-space queries (`PathVolumeQuery`), and opt-in arrival/removal notifications
-  (`VolumeWatcher`, never started implicitly). **[opt-in: `mdshared_app::volumes` (requires default
-  `full` feature)]** [Feature note](features/f4-volumes.md).
+  enumeration (`enumerate_fast`), bounded first-frame cache format (`encode_cache`/`decode_cache`,
+  `write_cache`/`read_cache`, `seed_from_cache`, capped at 256 entries / 256 KiB), process-wide
+  bounded & deduplicated deadline worker probes (`VolumeProbe`, `PathVolumeQuery`, with a local
+  reserve so dead network or optical drives report `ProbeStatus::NotResponding` without blocking
+  or starving local drives; Windows volume GUID paths and `WNetGetConnectionW` UNC targets), and
+  opt-in non-blocking arrival/removal notifications (`VolumeWatcher`, never started implicitly;
+  reports background init failure via `VolumeEvent::WatcherFailed`). **[opt-in:
+  `mdshared_app::volumes` (requires default `full` feature)]** [Feature note](features/f4-volumes.md).
 
 - **mdshared-ui**. Frosted menus can show pointer hover with just the usual fading fill. Keyboard
   highlights retain the low-contrast cue. **[opt-in: `Glass::with_pointer_hover_fill_only()`]**

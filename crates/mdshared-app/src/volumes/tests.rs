@@ -4,7 +4,9 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use super::mountinfo;
-use super::worker::{fallback_volume_for_path, leading_drive_letter, unc_share_root};
+use super::worker::{
+    ProbeRegistry, fallback_volume_for_path, leading_drive_letter, unc_share_root,
+};
 use super::*;
 
 fn wait_for(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
@@ -111,6 +113,37 @@ fn guid_identity_matches_same_usb_stick_across_different_drive_letters() {
     let current = vec![different_stick_as_e.clone(), stick_as_f.clone()];
     let found = find_same_volume(&current, &stick_as_e).expect("stick found under F:");
     assert_eq!(found.letter, Some('F'));
+}
+
+#[test]
+fn find_same_volume_prefers_exact_guid_and_remote_matches_over_earlier_root_fallback() {
+    let mut target_stick = Volume::fast(PathBuf::from(r"E:\"), Kind::Removable);
+    target_stick.guid = Some(r"\\?\Volume{11111111-2222-3333-4444-555555555555}\".into());
+
+    // An unprobed entry at E:\ sits earlier than the probed stick now at F:\.
+    let unprobed_e = Volume::fast(PathBuf::from(r"E:\"), Kind::Removable);
+    let mut moved_f = Volume::fast(PathBuf::from(r"F:\"), Kind::Removable);
+    moved_f.guid = Some(r"\\?\Volume{11111111-2222-3333-4444-555555555555}\".into());
+    moved_f.status = ProbeStatus::Ready;
+
+    let candidates = [unprobed_e, moved_f];
+    let found = find_same_volume(&candidates, &target_stick)
+        .expect("exact GUID match must win over earlier unprobed root fallback");
+    assert_eq!(found.letter, Some('F'));
+
+    // Same priority for remote UNC target over an earlier unprobed drive at Z:\.
+    let mut target_share = Volume::fast(PathBuf::from(r"Z:\"), Kind::Network);
+    target_share.remote_target = Some(r"\\nas\media".into());
+
+    let unprobed_z = Volume::fast(PathBuf::from(r"Z:\"), Kind::Network);
+    let mut mapped_y = Volume::fast(PathBuf::from(r"Y:\"), Kind::Network);
+    mapped_y.remote_target = Some(r"\\NAS\Media\".into());
+    mapped_y.status = ProbeStatus::Ready;
+
+    let remote_candidates = [unprobed_z, mapped_y];
+    let found = find_same_volume(&remote_candidates, &target_share)
+        .expect("exact remote match must win over earlier unprobed root fallback");
+    assert_eq!(found.letter, Some('Y'));
 }
 
 #[test]
@@ -266,6 +299,25 @@ fn mountinfo_mount_for_path_picks_deepest_ancestor_without_prefix_confusion() {
         PathBuf::from("/"),
         "/mnt/data must not match sibling /mnt/data2"
     );
+}
+
+#[test]
+fn mountinfo_parse_bytes_skips_only_invalid_utf8_lines_and_keeps_valid_mounts() {
+    let mut raw = Vec::new();
+    raw.extend_from_slice(b"28 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw\n");
+    raw.extend_from_slice(b"29 28 8:17 / /mnt/bad");
+    raw.push(0xFF);
+    raw.extend_from_slice(b"name rw - ext4 /dev/sdb1 rw\n");
+    raw.extend_from_slice(b"30 28 8:33 / /mnt/good rw - xfs /dev/sdc1 rw\n");
+
+    let entries = mountinfo::parse_bytes(&raw);
+    assert_eq!(
+        entries.len(),
+        2,
+        "only the non-UTF-8 line should be skipped"
+    );
+    assert_eq!(entries[0].mount_point, PathBuf::from("/"));
+    assert_eq!(entries[1].mount_point, PathBuf::from("/mnt/good"));
 }
 
 // -----------------------------------------------------------------------------------------------
@@ -424,7 +476,56 @@ fn cache_file_write_and_read_round_trip_and_missing_file_is_empty() {
     assert_eq!(loaded[0].label.as_deref(), Some("System"));
     assert_eq!(loaded[0].status, ProbeStatus::Cached);
 
+    // Oversized cache file (> MAX_CACHE_BYTES) is rejected with InvalidData before reading.
+    let oversized = dir.join("oversized.cache");
+    std::fs::write(&oversized, vec![b'a'; MAX_CACHE_BYTES + 1024]).unwrap();
+    let err = read_cache(&oversized).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+    // Oversized in-memory text returns an empty list.
+    let big_text = format!(
+        "[volumes]\nversion=1\n# {}\n",
+        "x".repeat(MAX_CACHE_BYTES + 64)
+    );
+    assert!(decode_cache(&big_text).is_empty());
+
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn seed_from_cache_ignores_cached_entry_when_drive_kind_changed() {
+    // Yesterday E: was a mapped network share; today E: is a removable USB stick.
+    let mut cached_net = Volume::fast(PathBuf::from(r"E:\"), Kind::Network);
+    cached_net.label = Some("NAS Backup".into());
+    cached_net.remote_target = Some(r"\\nas\backup".into());
+    cached_net.status = ProbeStatus::Cached;
+
+    let fresh_usb = Volume::fast(PathBuf::from(r"E:\"), Kind::Removable);
+    let seeded = seed_from_cache(vec![fresh_usb], &[cached_net]);
+    assert_eq!(seeded.len(), 1);
+    assert_eq!(
+        seeded[0].kind,
+        Kind::Removable,
+        "fresh kind wins over cache"
+    );
+    assert_eq!(seeded[0].remote_target, None);
+    assert_eq!(seeded[0].label, None);
+    assert_eq!(seeded[0].status, ProbeStatus::Pending);
+
+    // Reverse case: yesterday E: was a USB stick with a GUID; today E: is a mapped network drive.
+    let mut cached_usb = Volume::fast(PathBuf::from(r"E:\"), Kind::Removable);
+    cached_usb.guid = Some(r"\\?\Volume{11111111-2222-3333-4444-555555555555}\".into());
+    cached_usb.status = ProbeStatus::Cached;
+
+    let fresh_net = Volume::fast(PathBuf::from(r"E:\"), Kind::Network);
+    let seeded = seed_from_cache(vec![fresh_net], &[cached_usb]);
+    assert_eq!(seeded.len(), 1);
+    assert_eq!(seeded[0].kind, Kind::Network);
+    assert_eq!(
+        seeded[0].guid, None,
+        "stale GUID must not seed a network drive"
+    );
+    assert_eq!(seeded[0].status, ProbeStatus::Pending);
 }
 
 #[test]
@@ -733,6 +834,201 @@ fn cancelling_probe_and_path_query_stops_immediately_without_waiting_or_waking()
     assert_eq!(p_wakes.load(Ordering::Relaxed), 0);
 }
 
+#[test]
+fn repeated_refreshes_against_stalled_share_reuse_one_thread_and_drop_abandoned_wakes() {
+    let registry = ProbeRegistry::new(4, 1);
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+    let prober_calls = Arc::new(AtomicUsize::new(0));
+
+    let make_prober = || {
+        let rx = release_rx.clone();
+        let calls = prober_calls.clone();
+        Arc::new(move |mut vol: Volume| -> Volume {
+            calls.fetch_add(1, Ordering::Relaxed);
+            let _ = rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            vol.status = ProbeStatus::Ready;
+            vol
+        })
+    };
+
+    // Refresh #1: capture a sentinel in the wake closure so we can verify it is dropped once the
+    // batch times out and is dropped, even while the hung OS call is still blocked.
+    let wake_sentinel = Arc::new(());
+    let sentinel_in_wake = wake_sentinel.clone();
+    let probe1 = VolumeProbe::start_with_registry(
+        registry.clone(),
+        vec![Volume::fast(PathBuf::from(r"Z:\"), Kind::Network)],
+        Duration::from_millis(40),
+        move || {
+            let _keep = &sentinel_in_wake;
+        },
+        make_prober(),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !probe1.running()));
+    let out1 = probe1.take();
+    assert_eq!(out1.len(), 1);
+    assert_eq!(out1[0].status, ProbeStatus::NotResponding);
+    drop(probe1);
+
+    // Wait briefly for the watchdog thread to exit; the hung probe thread must NOT retain wake.
+    assert!(
+        wait_for(Duration::from_secs(2), || Arc::strong_count(&wake_sentinel)
+            == 1),
+        "abandoned hung probe thread must not retain the batch or wake closure"
+    );
+    assert_eq!(
+        registry.live_thread_count(),
+        1,
+        "hung thread still holds its process-wide slot until it returns"
+    );
+
+    // Refreshes #2 and #3 against the same stalled Z:\ must reuse the existing in-flight probe
+    // instead of spawning additional hung threads.
+    for _ in 0..2 {
+        let probe = VolumeProbe::start_with_registry(
+            registry.clone(),
+            vec![Volume::fast(PathBuf::from(r"Z:\"), Kind::Network)],
+            Duration::from_millis(30),
+            || {},
+            make_prober(),
+        )
+        .unwrap();
+        assert!(wait_for(Duration::from_secs(2), || !probe.running()));
+        let out = probe.take();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].status, ProbeStatus::NotResponding);
+        assert_eq!(prober_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(registry.live_thread_count(), 1);
+    }
+
+    // Once the stuck share finally returns, the single live thread releases its slot.
+    let _ = release_tx.send(());
+    assert!(
+        wait_for(Duration::from_secs(2), || registry.live_thread_count() == 0),
+        "slot is released once the hung thread exits"
+    );
+    assert_eq!(registry.in_flight_count(), 0);
+}
+
+#[test]
+fn dead_remote_shares_do_not_starve_local_drives_and_large_batches_queue_cleanly() {
+    // 4 total slots, 1 reserved for local => at most 3 remote threads may run concurrently.
+    let registry = ProbeRegistry::new(4, 1);
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let gate = Arc::new(std::sync::Mutex::new(gate_rx));
+
+    // Saturate all 3 remote slots using both VolumeProbe and PathVolumeQuery.
+    let mut blocked_batches = Vec::new();
+    for share in [r"\\dead1\s\", r"\\dead2\s\"] {
+        let g = gate.clone();
+        let p = VolumeProbe::start_with_registry(
+            registry.clone(),
+            vec![Volume::fast(PathBuf::from(share), Kind::Network)],
+            Duration::from_secs(5),
+            || {},
+            Arc::new(move |mut v| {
+                let _ = g.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                v.status = ProbeStatus::Ready;
+                v
+            }),
+        )
+        .unwrap();
+        blocked_batches.push(p);
+    }
+    let blocked_path = {
+        let g = gate.clone();
+        PathVolumeQuery::start_with_registry(
+            registry.clone(),
+            PathBuf::from(r"\\dead3\s\folder"),
+            true,
+            Duration::from_secs(5),
+            || {},
+            Box::new(move |_| {
+                let _ = g.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                Volume::fast(PathBuf::from(r"\\dead3\s\"), Kind::Network)
+            }),
+        )
+        .unwrap()
+    };
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 3
+    }));
+
+    // A 4th remote share must queue rather than taking the reserved local slot.
+    let extra_remote = VolumeProbe::start_with_registry(
+        registry.clone(),
+        vec![Volume::fast(PathBuf::from(r"\\dead4\s\"), Kind::Network)],
+        Duration::from_millis(60),
+        || {},
+        Arc::new(|mut v| {
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        registry.live_thread_count(),
+        3,
+        "4th remote share must not consume the local reserve"
+    );
+
+    // Meanwhile, a healthy batch of 10 local drives (exceeding both the 1 remaining slot and the
+    // total cap of 4!) AND a local PathVolumeQuery must all complete as Ready via queueing.
+    let local_vols: Vec<Volume> = (0..10)
+        .map(|i| Volume::fast(PathBuf::from(format!("/local/vol{i}")), Kind::Fixed))
+        .collect();
+    let local_batch = VolumeProbe::start_with_registry(
+        registry.clone(),
+        local_vols,
+        Duration::from_secs(2),
+        || {},
+        Arc::new(|mut v| {
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !local_batch.running()));
+    let local_results = local_batch.take();
+    assert_eq!(local_results.len(), 10);
+    assert!(
+        local_results.iter().all(|v| v.status == ProbeStatus::Ready),
+        "all queued local drives complete as Ready even while remote slots are saturated"
+    );
+
+    let mut local_path = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from("/local/folder"),
+        false,
+        Duration::from_secs(2),
+        || {},
+        Box::new(|_| {
+            let mut v = Volume::fast(PathBuf::from("/local"), Kind::Fixed);
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !local_path.running()));
+    assert_eq!(local_path.take().unwrap().status, ProbeStatus::Ready);
+
+    // The 4th remote share timed out cleanly while remote slots stayed saturated.
+    assert!(wait_for(Duration::from_secs(2), || !extra_remote.running()));
+    assert_eq!(extra_remote.take()[0].status, ProbeStatus::NotResponding);
+
+    // Release all 3 blocked remote workers so threads exit cleanly.
+    drop(blocked_batches);
+    drop(blocked_path);
+    for _ in 0..3 {
+        let _ = gate_tx.send(());
+    }
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0
+    }));
+}
+
 // -----------------------------------------------------------------------------------------------
 // Windows-only real OS enumeration, probe, single-path query and watcher tests
 // -----------------------------------------------------------------------------------------------
@@ -797,13 +1093,71 @@ fn windows_probe_and_path_query_resolve_temp_drive_space_fs_and_guid() {
         by_path.same_volume(probed),
         "path query resolves the same volume as the drive probe"
     );
+    // 3. Stale cached identity fields (e.g. a bogus UNC target or stale label) are cleared on a
+    // successful live probe of a local drive.
+    let mut stale = Volume::fast(expected_root.clone(), Kind::Network);
+    stale.remote_target = Some(r"\\stale-server\old-share".into());
+    stale.label = Some("Stale Cached Label".into());
+    stale.status = ProbeStatus::Cached;
+    let reprobe = VolumeProbe::start(vec![stale], || {}).unwrap();
+    assert!(wait_for(Duration::from_secs(5), || !reprobe.running()));
+    let reprobed = reprobe.take();
+    assert_eq!(reprobed.len(), 1);
+    assert_eq!(reprobed[0].status, ProbeStatus::Ready);
+    if !probed.is_remote() {
+        assert_eq!(
+            reprobed[0].remote_target, None,
+            "successful local probe must clear stale cached UNC target"
+        );
+        assert_eq!(reprobed[0].kind, probed.kind);
+        assert_eq!(reprobed[0].guid, probed.guid);
+    }
 }
 
 #[cfg(windows)]
 #[test]
-fn windows_volume_watcher_starts_and_drops_cleanly() {
-    let watcher = VolumeWatcher::start(|| {}).expect("watcher hidden window starts");
-    assert!(watcher.take().is_empty());
+fn windows_drive_mask_diff_reports_arrivals_and_removals_without_losing_events() {
+    let inbox = EventInbox::new(Box::new(|| {}));
+    // Previous mask had C (bit 2) and D (bit 3); new mask has C (bit 2) and E (bit 4).
+    let prev = (1 << 2) | (1 << 3);
+    let now = (1 << 2) | (1 << 4);
+    assert_eq!(windows::diff_drive_masks(prev, now), (vec!['E'], vec!['D']));
+
+    windows::emit_drive_mask_diff_with(&inbox, prev, now, |p| p == Path::new(r"E:\"));
+    let events = inbox.take();
+    assert_eq!(
+        events,
+        vec![
+            VolumeEvent::Arrived {
+                root: Some(PathBuf::from(r"E:\")),
+                media: false,
+                network: true,
+            },
+            VolumeEvent::Removed {
+                root: Some(PathBuf::from(r"D:\")),
+                media: false,
+                network: false,
+            },
+        ]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_volume_watcher_starts_non_blocking_and_drops_cleanly() {
+    // Immediate drop exercises drop-before/during background window initialization.
+    for _ in 0..3 {
+        let watcher = VolumeWatcher::start(|| {}).expect("watcher spawns immediately");
+        assert!(watcher.take().is_empty());
+        drop(watcher);
+    }
+    let watcher = VolumeWatcher::start(|| {}).expect("watcher spawns immediately");
+    std::thread::sleep(Duration::from_millis(30));
+    let events = watcher.take();
+    assert!(
+        !events.contains(&VolumeEvent::WatcherFailed),
+        "watcher initialized cleanly: {events:?}"
+    );
     drop(watcher);
 }
 

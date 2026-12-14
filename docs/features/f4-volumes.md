@@ -12,46 +12,61 @@ the `windows-sys` and `libc` crates already in `mdshared-app`.
 - **Fast enumeration (`enumerate_fast`).** Uses only cheap, local OS queries so a sidebar can
   populate drive rows before slow probes finish:
   - Windows: `GetLogicalDrives` + `GetDriveTypeW` (zero disk or network I/O).
-  - Linux: reads `/proc/self/mountinfo` through the pure, cross-platform `volumes::mountinfo`
-    parser (with octal unescaping, over-mount shadowing, pseudo-filesystem filtering and cheap
-    sysfs `removable` hints).
-  - macOS: `getmntinfo(MNT_NOWAIT)` serialised under a mutex.
+  - Linux: reads `/proc/self/mountinfo` as raw bytes through the pure, cross-platform
+    `volumes::mountinfo::parse_bytes` parser (skipping only non-UTF-8 or malformed lines, with
+    octal unescaping, over-mount shadowing and pseudo-filesystem filtering) without calling
+    `canonicalize` or reading sysfs on the caller thread.
+  - macOS: `getfsstat(MNT_NOWAIT)` into caller-owned storage (avoiding `getmntinfo`'s shared
+    static buffer).
 - **First-frame cache (`encode_cache`, `decode_cache`, `write_cache`, `read_cache`,
   `seed_from_cache`).** A small human-readable UTF-8 INI-style format (`[volumes] version=1`,
-  one `[volume]` section per entry) storing roots, letters, kinds, labels, file systems,
-  total/available/free bytes, volume GUIDs and remote UNC targets. The application owns the file
-  path and when to save. Malformed, hand-edited or future-version input degrades cleanly without
-  panicking; decoded entries carry `ProbeStatus::Cached`.
-- **Per-volume worker probes with deadlines (`VolumeProbe`).** Spawns one worker thread per
-  volume (capped at `MAX_CONCURRENT_PROBES = 64`) plus one shared deadline watchdog thread
-  (`DEFAULT_PROBE_DEADLINE = 2s`). Fast local volumes finish immediately and arrive on the first
-  wake (`take()`), while a hung network share or slow optical drive reports
-  `ProbeStatus::NotResponding` when its deadline expires without stalling fast drives or the
-  window. Dropping or cancelling a probe stops further wakes immediately without blocking on hung
-  OS calls.
-- **Single-path volume query (`PathVolumeQuery`).** Runs the same non-blocking, deadline-bounded
-  probe for the volume containing an arbitrary file or folder path (for example, Inbound's
-  "This PC" free-space bar): `GetVolumePathNameW` + `GetDiskFreeSpaceExW` on Windows,
-  `/proc/self/mountinfo` longest-prefix match + `statvfs` on Linux, `statfs` on macOS.
+  one `[volume]` section per entry, capped at `MAX_CACHED_VOLUMES = 256` entries and
+  `MAX_CACHE_BYTES = 256 KiB`) storing roots, letters, kinds, labels, file systems,
+  total/available/free bytes, volume GUIDs and remote UNC targets. `read_cache` checks file size
+  before reading and rejects oversized files with `InvalidData`. The application owns the file
+  path and when to save. `seed_from_cache` seeds display metadata only when the cached `Kind`
+  matches the freshly detected `Kind` (so a drive letter reused for a different kind never
+  inherits stale metadata), and any successful probe replaces every identity and metadata field
+  outright (absent values clear stale cached fields).
+- **Process-wide bounded worker probes with deadlines (`VolumeProbe`, `PathVolumeQuery`).** All
+  probes across the process share one scheduler capped at `MAX_CONCURRENT_PROBES = 64` live OS
+  threads, with `LOCAL_PROBE_RESERVE = 16` slots reserved exclusively for non-remote targets so
+  dead network shares cannot starve healthy local drives. Probes are deduplicated per mount root
+  (or queried path): repeated refreshes against a stalled share attach as weak waiters onto the
+  existing in-flight probe instead of spawning additional hung threads. Waiters detach on
+  timeout, cancellation or drop, so abandoned OS calls never retain a batch or `wake` closure
+  and release their thread slot only when the OS call actually returns. Batches larger than the
+  live cap queue excess targets and run them on returning workers. Fast local drives report
+  `ProbeStatus::Ready` immediately, while hung network or optical drives report
+  `ProbeStatus::NotResponding` at `DEFAULT_PROBE_DEADLINE` (2 s). `PathVolumeQuery` runs the
+  same non-blocking, deadline-bounded query for the volume containing an arbitrary file or folder
+  path (`GetVolumePathNameW` + `GetDiskFreeSpaceExW` on Windows, `/proc/self/mountinfo`
+  longest-prefix match + `statvfs` on Linux, `statfs` on macOS).
 - **Stable identity (`Volume::id`, `Volume::same_volume`, `find_same_volume`).** On Windows,
   local volumes are identified by `GetVolumeNameForVolumeMountPointW` (`\\?\Volume{...}\`), so
   the same USB stick is recognised if it reappears under another drive letter and a different
-  stick on the same letter is distinguished. Mapped network drives resolve their UNC target via
-  `WNetGetConnectionW` (including remembered disconnected shares via `ERROR_CONNECTION_UNAVAIL`),
-  which both identifies the share across drive letters and classifies mapped drives as remote
-  (`Volume::is_remote`). On Windows worker threads, `SetThreadErrorMode(SEM_FAILCRITICALERRORS |
-  SEM_NOOPENFILEERRORBOX)` suppresses modal "Insert a disk" dialogs for empty optical drives.
+  stick on the same letter is distinguished. `find_same_volume` checks exact GUID matches across
+  all volumes first, then exact remote targets, and only falls back to mount root last. Mapped
+  network drives resolve their UNC target via `WNetGetConnectionW` (including remembered
+  disconnected shares via `ERROR_CONNECTION_UNAVAIL`), which both identifies the share across
+  drive letters and classifies mapped drives as remote (`Volume::is_remote`). On Windows worker
+  threads, `SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX)` suppresses
+  modal "Insert a disk" dialogs for empty optical drives. On Linux, sysfs `removable` checks and
+  `/dev/disk/by-uuid` / `/dev/disk/by-label` lookups run on worker threads.
 - **Change notifications (`VolumeWatcher`).** Nothing starts implicitly at startup: an
   application calls `VolumeWatcher::start(wake)` once it wants live updates (for example, after
   its first frame).
-  - Windows: a hidden top-level Win32 message window on its own STA thread listening to
-    `WM_DEVICECHANGE` (`DBT_DEVICEARRIVAL`, `DBT_DEVICEREMOVECOMPLETE`, and
-    `DBT_DEVNODES_CHANGED` diffed against `GetLogicalDrives` to catch virtual/mapped drives
-    without PnP spam) plus `SHChangeNotifyRegister` (`CSIDL_DRIVES`, `SHCNRF_NewDelivery`) for
-    drive, media, network share and free-space notifications.
+  - Windows: `VolumeWatcher::start` spawns a dedicated STA thread and returns immediately (never
+    blocking on Win32 window creation or Explorer's `SHChangeNotifyRegister`); if background
+    setup fails, it queues `VolumeEvent::WatcherFailed` and wakes the caller. The thread creates
+    a hidden top-level message window listening to `WM_DEVICECHANGE` (`DBT_DEVICEARRIVAL`,
+    `DBT_DEVICEREMOVECOMPLETE`, and `DBT_DEVNODES_CHANGED` diffed against the previous
+    `GetLogicalDrives` mask before storing the new mask) plus `SHChangeNotifyRegister`
+    (`CSIDL_DRIVES`, `SHCNRF_NewDelivery`) for drive, media, network share and free-space
+    notifications.
   - Linux: `poll(POLLPRI | POLLERR)` on `/proc/self/mountinfo` paired with a wakeup pipe for
     clean shutdown on drop, staying idle until the mount table changes.
-  - macOS: polls `getmntinfo(MNT_NOWAIT)` every two seconds on a background thread with a
+  - macOS: polls `getfsstat(MNT_NOWAIT)` every two seconds on a background thread with a
     condition variable for instant shutdown on drop. TODO: replace with DiskArbitration callbacks
     when a macOS file manager needs instant mount notifications.
 
@@ -64,13 +79,13 @@ In `mdshared_app::volumes` (requires `mdshared-app`'s default `full` feature):
   `decode_drive_mask`, `drive_letter_of`, `windows_drive_root`.
 - Workers: `VolumeProbe` (`start`, `start_with_deadline`, `running`, `pending`, `take`, `cancel`),
   `PathVolumeQuery` (`start`, `start_with_deadline`, `path`, `running`, `take`, `cancel`),
-  `DEFAULT_PROBE_DEADLINE`, `MAX_CONCURRENT_PROBES`.
+  `DEFAULT_PROBE_DEADLINE`, `MAX_CONCURRENT_PROBES`, `LOCAL_PROBE_RESERVE`.
 - Watcher: `VolumeWatcher` (`start`, `take`), `MAX_WATCHER_EVENTS`.
 - Cache: `encode_cache`, `decode_cache`, `write_cache`, `read_cache`, `CACHE_VERSION`,
-  `MAX_CACHED_VOLUMES`.
-- Pure Linux mountinfo parser: `mountinfo::{MountEntry, parse, parse_line, unescape_bytes,
-  is_network_fs, is_optical_fs, is_pseudo_fs, is_user_volume, classify_kind,
-  volumes_from_entries, mount_for_path}`.
+  `MAX_CACHED_VOLUMES`, `MAX_CACHE_BYTES`.
+- Pure Linux mountinfo parser: `mountinfo::{MountEntry, parse, parse_bytes, parse_line,
+  parse_line_bytes, unescape_bytes, is_network_fs, is_optical_fs, is_pseudo_fs, is_user_volume,
+  classify_kind, volumes_from_entries, mount_for_path}`.
 
 ## Verification
 

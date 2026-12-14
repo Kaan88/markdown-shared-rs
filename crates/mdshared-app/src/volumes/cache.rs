@@ -4,10 +4,11 @@
 //! is encoded onto one line using [`crate::settings`] escaping, and hand-edited or corrupted
 //! lines are skipped without panicking.
 
-use std::io;
+use std::fs::File;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
-use crate::settings::{decode_path, encode_path, escape, read, unescape, write_atomic};
+use crate::settings::{decode_path, encode_path, escape, unescape, write_atomic};
 
 use super::{Kind, ProbeStatus, Space, Volume, drive_letter_of};
 
@@ -16,6 +17,9 @@ pub const CACHE_VERSION: u32 = 1;
 
 /// Maximum number of volumes [`decode_cache`] will return from one cache file.
 pub const MAX_CACHED_VOLUMES: usize = 256;
+
+/// Maximum cache size in bytes (256 KiB) accepted by [`read_cache`] and [`decode_cache`].
+pub const MAX_CACHE_BYTES: usize = 256 * 1024;
 
 /// Serialises `volumes` into a small UTF-8 text cache holding roots, letters, kinds, labels,
 /// file systems, GUIDs, remote targets and last known free/total space.
@@ -69,11 +73,14 @@ pub fn encode_cache(volumes: &[Volume]) -> String {
 
 /// Parses cache text written by [`encode_cache`].
 ///
-/// Every decoded volume has [`ProbeStatus::Cached`]. Returns an empty list for empty text,
-/// unknown format versions or garbage input; malformed fields inside a `[volume]` section are
-/// ignored, and entries missing a non-empty `root` are skipped. At most [`MAX_CACHED_VOLUMES`]
-/// volumes are returned.
+/// Every decoded volume has [`ProbeStatus::Cached`]. Returns an empty list for empty text, input
+/// larger than [`MAX_CACHE_BYTES`], unknown format versions or garbage input; malformed fields
+/// inside a `[volume]` section are ignored, and entries missing a non-empty `root` are skipped.
+/// At most [`MAX_CACHED_VOLUMES`] volumes are returned.
 pub fn decode_cache(text: &str) -> Vec<Volume> {
+    if text.len() > MAX_CACHE_BYTES {
+        return Vec::new();
+    }
     enum Section {
         None,
         Header,
@@ -154,12 +161,31 @@ pub fn write_cache(path: &Path, volumes: &[Volume]) -> io::Result<()> {
 /// Reads and decodes a cache file written by [`write_cache`].
 ///
 /// Returns `Ok(Vec::new())` when `path` does not exist yet (or contains unreadable/unknown cache
-/// text). Returns `Err` on other I/O errors.
+/// text). Rejects files larger than [`MAX_CACHE_BYTES`] with [`io::ErrorKind::InvalidData`]
+/// before reading them into memory, and returns `Err` on other I/O errors.
 pub fn read_cache(path: &Path) -> io::Result<Vec<Volume>> {
-    match read(path)? {
-        Some(text) => Ok(decode_cache(&text)),
-        None => Ok(Vec::new()),
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    if file.metadata()?.len() > MAX_CACHE_BYTES as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "volumes cache exceeds maximum byte size",
+        ));
     }
+    let mut bytes = Vec::new();
+    file.take(MAX_CACHE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_CACHE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "volumes cache exceeds maximum byte size",
+        ));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(decode_cache(&text))
 }
 
 #[derive(Default)]

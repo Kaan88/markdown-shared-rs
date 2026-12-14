@@ -43,6 +43,22 @@ pub fn parse(text: &str) -> Vec<MountEntry> {
     text.lines().filter_map(parse_line).collect()
 }
 
+/// Parses raw bytes read from `/proc/self/mountinfo`, skipping any individual line that is not
+/// valid UTF-8 or is malformed rather than discarding the entire mount table.
+pub fn parse_bytes(bytes: &[u8]) -> Vec<MountEntry> {
+    bytes
+        .split(|&b| b == b'\n')
+        .filter_map(parse_line_bytes)
+        .collect()
+}
+
+/// Parses one raw line of `/proc/self/mountinfo`. Returns `None` if the line is not valid UTF-8
+/// or cannot be parsed.
+pub fn parse_line_bytes(line: &[u8]) -> Option<MountEntry> {
+    let text = std::str::from_utf8(line).ok()?;
+    parse_line(text)
+}
+
 /// Parses one line of `/proc/self/mountinfo`.
 pub fn parse_line(line: &str) -> Option<MountEntry> {
     let line = line.trim_end_matches(['\r', '\n']);

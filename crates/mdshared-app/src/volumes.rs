@@ -42,18 +42,22 @@
 //! - **Windows:** [`enumerate_fast`] calls `GetLogicalDrives` and `GetDriveTypeW`. Probes call
 //!   `GetVolumeInformationW`, `GetDiskFreeSpaceExW`, `GetVolumeNameForVolumeMountPointW` and
 //!   `WNetGetConnectionW` with `SetThreadErrorMode` suppressing modal "Insert a disk" dialogs.
-//!   [`VolumeWatcher`] runs a hidden top-level message window on its own thread that listens to
-//!   `WM_DEVICECHANGE` (`DBT_DEVICEARRIVAL`, `DBT_DEVICEREMOVECOMPLETE`, and `DBT_DEVNODES_CHANGED`
-//!   diffed against `GetLogicalDrives`) plus `SHChangeNotifyRegister` for drive, media, network
-//!   share and free-space events.
-//! - **Linux:** [`enumerate_fast`] parses `/proc/self/mountinfo` (exposed purely in [`mountinfo`]
-//!   for cross-platform testing). Probes call `statvfs` on workers and read `/dev/disk/by-uuid`
-//!   and `/dev/disk/by-label` locally. [`VolumeWatcher`] waits on `/proc/self/mountinfo` with
-//!   `poll(POLLPRI | POLLERR)` and a wakeup pipe, so it stays idle until the mount table changes.
-//! - **macOS:** [`enumerate_fast`] calls `getmntinfo(MNT_NOWAIT)`. Probes call `statfs` on
-//!   workers. [`VolumeWatcher`] polls `getmntinfo(MNT_NOWAIT)` every two seconds on a background
-//!   thread until dropped (TODO: DiskArbitration callbacks when a macOS file manager needs instant
-//!   wakeups).
+//!   [`VolumeWatcher::start`] spawns a dedicated STA thread and returns immediately (never
+//!   blocking on Explorer or `SHChangeNotifyRegister`); that thread creates a hidden top-level
+//!   message window that listens to `WM_DEVICECHANGE` (`DBT_DEVICEARRIVAL`,
+//!   `DBT_DEVICEREMOVECOMPLETE`, and `DBT_DEVNODES_CHANGED` diffed against `GetLogicalDrives`)
+//!   plus `SHChangeNotifyRegister` for drive, media, network share and free-space events,
+//!   emitting [`VolumeEvent::WatcherFailed`] if window creation fails.
+//! - **Linux:** [`enumerate_fast`] parses `/proc/self/mountinfo` as raw bytes (skipping only
+//!   malformed or non-UTF-8 lines, exposed purely in [`mountinfo`] for cross-platform testing)
+//!   without calling `canonicalize` or reading sysfs on the caller thread. Probes call `statvfs`,
+//!   check sysfs `removable`, and read `/dev/disk/by-uuid` and `/dev/disk/by-label` on worker
+//!   threads. [`VolumeWatcher`] waits on `/proc/self/mountinfo` with `poll(POLLPRI | POLLERR)`
+//!   and a wakeup pipe, so it stays idle until the mount table changes.
+//! - **macOS:** [`enumerate_fast`] calls `getfsstat(MNT_NOWAIT)` into caller-owned storage.
+//!   Probes call `statfs` on workers. [`VolumeWatcher`] polls `getfsstat(MNT_NOWAIT)` every two
+//!   seconds on a background thread until dropped (TODO: DiskArbitration callbacks when a macOS
+//!   file manager needs instant wakeups).
 //!
 //! # Deliberately not here
 //!
@@ -84,9 +88,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use cache::{
-    CACHE_VERSION, MAX_CACHED_VOLUMES, decode_cache, encode_cache, read_cache, write_cache,
+    CACHE_VERSION, MAX_CACHE_BYTES, MAX_CACHED_VOLUMES, decode_cache, encode_cache, read_cache,
+    write_cache,
 };
-pub use worker::{DEFAULT_PROBE_DEADLINE, MAX_CONCURRENT_PROBES, PathVolumeQuery, VolumeProbe};
+pub use worker::{
+    DEFAULT_PROBE_DEADLINE, LOCAL_PROBE_RESERVE, MAX_CONCURRENT_PROBES, PathVolumeQuery,
+    VolumeProbe,
+};
 
 /// Maximum queued events held by a [`VolumeWatcher`] before coalescing to a general refresh.
 pub const MAX_WATCHER_EVENTS: usize = 256;
@@ -325,16 +333,16 @@ impl Volume {
         same_root(&self.root, &other.root)
     }
 
-    /// Applies cached metadata from `cached` onto this freshly enumerated volume while keeping
-    /// `self.root`, `self.letter` and any fresher probed state.
+    /// Applies cached metadata from `cached` onto this freshly enumerated volume for first-frame
+    /// display, only when `self` is still [`ProbeStatus::Pending`] and `cached.kind == self.kind`.
+    ///
+    /// The freshly detected `self.kind`, `self.root` and `self.letter` always win over the cache:
+    /// if a drive letter changed from a network share to a removable USB stick, its stale cached
+    /// metadata is ignored. Any seeded identity fields are replaced outright once a probe
+    /// completes.
     pub fn merge_cached(&mut self, cached: &Volume) {
-        if self.status != ProbeStatus::Pending {
+        if self.status != ProbeStatus::Pending || self.kind != cached.kind {
             return;
-        }
-        if self.kind == Kind::Unknown && cached.kind != Kind::Unknown {
-            self.kind = cached.kind;
-        } else if cached.is_remote() && self.kind == Kind::Unknown {
-            self.kind = Kind::Network;
         }
         if self.label.is_none() {
             self.label = cached.label.clone();
@@ -350,9 +358,6 @@ impl Volume {
         }
         if self.remote_target.is_none() {
             self.remote_target = cached.remote_target.clone();
-            if self.remote_target.is_some() {
-                self.kind = Kind::Network;
-            }
         }
         self.status = ProbeStatus::Cached;
     }
@@ -389,6 +394,10 @@ pub enum VolumeEvent {
         /// Mount root path when reported by the system, or `None` for a general refresh.
         root: Option<PathBuf>,
     },
+    /// The background watcher failed to initialize or stopped unexpectedly (for example, creating
+    /// the hidden Windows message window failed). The caller can drop the watcher and fall back
+    /// to explicit refreshes.
+    WatcherFailed,
 }
 
 /// Lists the currently mounted volumes using only cheap, local OS queries that do not touch
@@ -404,21 +413,68 @@ pub fn enumerate_fast() -> Vec<Volume> {
 /// Overlays cached labels, file systems, space and identities onto a freshly enumerated `fast`
 /// list so the first frame can display known drive details before probes finish.
 ///
-/// Entries in `fast` are matched against `cached` by mount root (and kept in `fast`'s order).
-/// Cached entries whose root is not present in `fast` are omitted.
+/// Entries in `fast` are matched against `cached` by mount root and matching [`Kind`] (kept in
+/// `fast`'s order). If a drive letter's freshly detected kind differs from the cache (for example,
+/// a mapped network share replaced by a USB stick), it is not seeded and remains
+/// [`ProbeStatus::Pending`]. Cached entries whose root is not present in `fast` are omitted.
 pub fn seed_from_cache(mut fast: Vec<Volume>, cached: &[Volume]) -> Vec<Volume> {
     for vol in &mut fast {
-        if let Some(hit) = cached.iter().find(|c| same_root(&c.root, &vol.root)) {
+        if let Some(hit) = cached
+            .iter()
+            .find(|c| same_root(&c.root, &vol.root) && c.kind == vol.kind)
+        {
             vol.merge_cached(hit);
         }
     }
     fast
 }
 
-/// Finds the first volume in `volumes` that represents the same underlying volume as `target`
-/// (matching by GUID across drive letters, then by remote target, then by mount root).
+/// Finds the volume in `volumes` that best identifies the same underlying volume as `target`.
+///
+/// Checks exact identities across all entries before falling back to mount root:
+///
+/// - Pass 1: if `target` has a `guid`, returns the first volume with a matching `guid` (ASCII
+///   case-insensitive), even if an unprobed entry sits earlier at `target`'s old root.
+/// - Pass 2: if `target` has a `remote_target`, returns the first volume with a matching
+///   `remote_target` (ASCII case-insensitive, ignoring trailing slashes).
+/// - Pass 3: falls back to the first volume with a matching `root` that does not carry a
+///   conflicting identity (`same_volume`).
 pub fn find_same_volume<'a>(volumes: &'a [Volume], target: &Volume) -> Option<&'a Volume> {
-    volumes.iter().find(|v| v.same_volume(target))
+    if let Some(target_guid) = target
+        .guid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Some(hit) = volumes.iter().find(|v| {
+            v.guid
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some_and(|g| eq_ascii_trimmed(g, target_guid))
+        })
+    {
+        return Some(hit);
+    }
+
+    if let Some(target_remote) = target
+        .remote_target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Some(hit) = volumes.iter().find(|v| {
+            v.remote_target
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some_and(|r| eq_remote(r, target_remote))
+        })
+    {
+        return Some(hit);
+    }
+
+    volumes
+        .iter()
+        .find(|v| same_root(&v.root, &target.root) && v.same_volume(target))
 }
 
 /// Decodes a Windows 26-bit logical drive bitmask (bit 0 = `'A'`, ..., bit 25 = `'Z'`) into
@@ -497,6 +553,10 @@ impl VolumeWatcher {
     /// Starts watching for volume changes. `wake` is called from the background thread whenever
     /// queued events transition from empty to non-empty; it must be cheap, must not block on
     /// anything the caller holds, and must not panic.
+    ///
+    /// On Windows this returns immediately once the watcher thread is spawned and never blocks on
+    /// Explorer (`SHChangeNotifyRegister`) or Win32 window creation; if background setup fails,
+    /// [`VolumeEvent::WatcherFailed`] is queued and `wake` is called.
     ///
     /// Call [`take`](Self::take) on each wake to drain queued events and re-arm the wake.
     pub fn start(wake: impl Fn() + Send + Sync + 'static) -> io::Result<VolumeWatcher> {

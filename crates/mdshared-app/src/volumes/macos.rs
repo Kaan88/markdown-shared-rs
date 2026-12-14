@@ -1,9 +1,10 @@
 //! macOS volume enumeration, probing and polling change watcher.
 //!
-//! - [`enumerate_fast`] calls `libc::getmntinfo(MNT_NOWAIT)` under a mutex (the C API returns a
-//!   process-wide static buffer) so it never blocks on unreachable network mounts.
+//! - [`enumerate_fast`] calls `libc::getfsstat(MNT_NOWAIT)` into caller-owned storage (avoiding
+//!   `getmntinfo`'s shared static buffer) so it never blocks on unreachable network mounts and is
+//!   safe alongside any other library in the process.
 //! - [`probe_volume`] and [`probe_path`] call thread-safe `libc::statfs` on worker threads under
-//!   the deadline watchdog.
+//!   the deadline watchdog, replacing all identity and metadata fields from fresh results.
 //! - [`Watcher`] polls `enumerate_fast()` every [`POLL_INTERVAL`] (2 seconds) on a background
 //!   thread until dropped (TODO: replace with DiskArbitration callbacks when a macOS file manager
 //!   needs instant mount notifications).
@@ -11,20 +12,22 @@
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::io;
-use std::mem::MaybeUninit;
+use std::mem::{MaybeUninit, size_of};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use super::worker::unc_share_root;
 use super::{EventInbox, Kind, ProbeStatus, Space, Volume, VolumeEvent};
 
 /// Polling interval used by the macOS [`Watcher`].
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Serialises calls to `libc::getmntinfo`, which returns a pointer to a static buffer in libSystem.
-static MNTINFO_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) fn is_remote_path(path: &Path) -> bool {
+    unc_share_root(path).is_some()
+}
 
 fn c_buf_to_string(buf: &[libc::c_char]) -> String {
     let bytes: Vec<u8> = buf
@@ -141,20 +144,36 @@ fn volume_from_statfs(st: &libc::statfs, status: ProbeStatus) -> Volume {
 
 #[allow(clippy::unnecessary_cast)]
 pub(crate) fn enumerate_fast() -> Vec<Volume> {
-    let _guard = MNTINFO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut ptr: *mut libc::statfs = std::ptr::null_mut();
-    // SAFETY: `ptr` is valid storage for `getmntinfo`'s static buffer pointer, serialised by
-    // `MNTINFO_LOCK`. `MNT_NOWAIT` returns cached kernel mount info without blocking.
-    let count = unsafe { libc::getmntinfo(&mut ptr, libc::MNT_NOWAIT) };
-    if count <= 0 || ptr.is_null() {
+    // SAFETY: `getfsstat(NULL, 0, MNT_NOWAIT)` queries the number of mounted filesystems without
+    // writing to any buffer and without blocking on network mounts.
+    let count = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+    if count <= 0 {
         return Vec::new();
     }
-    // SAFETY: `getmntinfo` returned `count` valid `libc::statfs` entries at `ptr`, and
-    // `MNTINFO_LOCK` prevents concurrent mutation while we copy them out.
-    let entries = unsafe { std::slice::from_raw_parts(ptr, count as usize) };
+    // Allocate caller-owned storage with small headroom in case a mount arrives between calls.
+    let cap = (count as usize).saturating_add(8);
+    let entry_size = size_of::<libc::statfs>();
+    let Some(byte_len) = cap.checked_mul(entry_size) else {
+        return Vec::new();
+    };
+    let Ok(bufsize) = libc::c_int::try_from(byte_len) else {
+        return Vec::new();
+    };
+    let mut buf: Vec<MaybeUninit<libc::statfs>> = Vec::with_capacity(cap);
+    // SAFETY: `buf` has capacity for `cap` `libc::statfs` structs (`bufsize` bytes), and
+    // `getfsstat` writes at most `cap` initialized entries and returns the count written.
+    let written = unsafe { libc::getfsstat(buf.as_mut_ptr().cast(), bufsize, libc::MNT_NOWAIT) };
+    if written <= 0 {
+        return Vec::new();
+    }
+    let written = (written as usize).min(cap);
+    // SAFETY: `getfsstat` initialized the first `written` elements of `buf`.
+    unsafe { buf.set_len(written) };
 
     let mut out = Vec::new();
-    for st in entries {
+    for slot in &buf {
+        // SAFETY: every element in `buf[..written]` was initialized by `getfsstat`.
+        let st = unsafe { slot.assume_init_ref() };
         let root = c_buf_to_path(&st.f_mntonname);
         let fs_type = c_buf_to_string(&st.f_fstypename);
         let is_root = root == Path::new("/");
@@ -180,17 +199,14 @@ fn statfs_path(path: &Path) -> Option<libc::statfs> {
 
 pub(crate) fn probe_volume(mut vol: Volume) -> Volume {
     if let Some(st) = statfs_path(&vol.root) {
-        let probed = volume_from_statfs(&st, ProbeStatus::Ready);
-        vol.kind = probed.kind;
-        vol.label = probed.label.or(vol.label);
-        vol.file_system = probed.file_system.or(vol.file_system);
-        vol.space = probed.space;
-        vol.guid = probed.guid.or(vol.guid);
-        vol.remote_target = probed.remote_target.or(vol.remote_target);
-        vol.status = ProbeStatus::Ready;
-    } else {
-        vol.status = ProbeStatus::Unavailable;
+        return volume_from_statfs(&st, ProbeStatus::Ready);
     }
+    vol.label = None;
+    vol.file_system = None;
+    vol.space = None;
+    vol.guid = None;
+    vol.remote_target = None;
+    vol.status = ProbeStatus::Unavailable;
     vol
 }
 
