@@ -539,7 +539,7 @@ other pieces of this stretch are the K rows above.
 ## mdedit's frosted menus and info bar (2026-12-11)
 
 Found while mdedit took up the menu pieces at `ce0a195` (mdedit#49, its DESIGN section 102 and
-D-320 to D-322) and the info bar (mdedit#46). Each is open.
+D-320 to D-322) and the info bar (mdedit#46).
 
 - **A joined menu taller than the room under its control:** `Around::Clear`, the way the
   toolkit's drop-downs cut a menu to the room below its control and scroll it, is not public, so
@@ -555,11 +555,9 @@ D-320 to D-322) and the info bar (mdedit#46). Each is open.
   machine (4.0 ms at scale 1), over the 4 ms frame budget once per opening, in mdedit and
   mdview alike. Wanted: a cheaper first copy (a smaller blur source, or the copy taken off the
   frame that opens the menu), measured on a quiet machine first.
-- **The lit row's strokes during the hover fade:** on a frosted menu a lit row is marked with
-  two strokes while its fill is too faint to tell from the glass, which includes the first
-  frames of every row's hover fade: the strokes show while a row fades in and go once its
-  fill can be seen (mdedit tests the fade on an opaque menu for this reason). Wanted: decide
-  whether the strokes should fade with the fill; the owner looks at it first.
+- **The lit row's strokes during the hover fade:** implemented on `fix/glass-row-cue`.
+  `Glass::with_pointer_hover_fill_only()` lets an app use just the fill for pointer hover.
+  [Feature note](features/menu-glass-pointer-hover.md).
 - **The info bar's action in a narrow window:** `InfoBar` keeps its action on the title row only
   while the title has `MIN_INLINE_TEXT` (160 px) beside it, so under about 440 px mdedit's AI
   bar grows to a second row (80 px). Wanted: an `inline_actions` option that lets the title

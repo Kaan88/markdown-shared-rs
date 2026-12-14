@@ -32,6 +32,176 @@ fn frame(scale: f32, ground: Rgb, draw: impl FnOnce(&mut Painter)) -> Bitmap {
     bmp
 }
 
+fn cue_pixels(bmp: &Bitmap, scale: f32, row: Rect) -> [Rgb; 2] {
+    let x = (row.cx() * scale).round() as usize;
+    let bottom = (row.bottom() * scale).round() as usize;
+    [dev(bmp, x, bottom - 3), dev(bmp, x, bottom - 2)]
+}
+
+#[test]
+fn pointer_hover_can_fade_without_strokes_while_the_default_still_draws_them() {
+    for pal in [&LIGHT, &DARK] {
+        for scale in [1.0, 1.5] {
+            let menu = |glass| rows(vec![Item::new(1, "").into()], Some(glass));
+            let mut legacy = menu(Glass::DEFAULT);
+            let mut pointer = menu(Glass::DEFAULT.with_pointer_hover_fill_only());
+            let mut keyboard = pointer.clone();
+            let mut animators = std::array::from_fn::<_, 3, _>(|_| Animator::new());
+            let clock = ManualClock::new();
+            let mut draw = |mut menus: [&mut Menu<u8>; 3]| {
+                std::array::from_fn::<_, 3, _>(|i| {
+                    let anim = &mut animators[i];
+                    anim.begin_frame(clock.now());
+                    let bmp = frame(scale, pal.page, |p| {
+                        menus[i].draw_in_animated(p, pal, AREA, anim, "menu");
+                    });
+                    anim.end_frame();
+                    bmp
+                })
+            };
+            let [idle, _, _] = draw([&mut legacy, &mut pointer, &mut keyboard]);
+            let row = pointer.row_rect(0);
+            legacy.pointer(row.cx(), row.cy());
+            pointer.pointer(row.cx(), row.cy());
+            keyboard.step(true);
+
+            let fill = |bmp: &Bitmap| at(bmp, scale, row.cx(), row.cy());
+            let mut saw_cue = false;
+            let mut fills = Vec::new();
+            for _ in 0..18 {
+                let [old, plain, keyed] = draw([&mut legacy, &mut pointer, &mut keyboard]);
+                assert_eq!(
+                    old.pixels, keyed.pixels,
+                    "the keyboard keeps the old drawing"
+                );
+                let cue = [[0; 3], [255; 3]];
+                assert_ne!(cue_pixels(&plain, scale, row), cue);
+                assert_eq!(fill(&old), fill(&plain), "the cue does not affect the fill");
+                saw_cue |= cue_pixels(&old, scale, row) == cue;
+                fills.push(fill(&plain));
+                clock.advance(Duration::from_millis(8));
+            }
+            assert!(saw_cue, "the original fade drew the low-contrast cue");
+            let rest = *fills.last().unwrap();
+            assert_ne!(rest, fill(&idle));
+            assert!(fills.iter().any(|&c| c != fill(&idle) && c != rest));
+        }
+    }
+}
+
+#[test]
+fn pointer_hover_fill_only_preserves_opaque_highlights_and_keyboard_handoff() {
+    let pal = LIGHT;
+    let glass = Glass::new(0.0, 0.0).with_pointer_hover_fill_only();
+    let mut menu = rows(vec![Item::new(1, "").into()], Some(glass));
+    let draw = |menu: &mut Menu<u8>| frame(1.0, pal.hover, |p| menu.draw_in(p, &pal, AREA));
+    let idle = draw(&mut menu);
+    let row = menu.row_rect(0);
+    assert!(menu.pointer(row.cx(), row.cy()));
+    assert_eq!(draw(&mut menu).pixels, idle.pixels);
+    assert!(menu.highlight(0));
+    assert_eq!(cue_pixels(&draw(&mut menu), 1.0, row), [[0; 3], [255; 3]]);
+    assert!(
+        menu.pointer(row.cx(), row.cy()),
+        "same row, different input"
+    );
+    assert_eq!(draw(&mut menu).pixels, idle.pixels);
+
+    for high_contrast in [false, true] {
+        let mut old = rows(vec![Item::new(1, "").into()], None);
+        old.set_high_contrast(high_contrast);
+        let mut chosen = menu.clone();
+        chosen.set_high_contrast(high_contrast);
+        if !high_contrast {
+            let mut look = chosen.look();
+            look.glass = None; // An opaque menu, for example with reduced transparency.
+            chosen.set_look(look);
+        }
+        draw(&mut old);
+        old.pointer(row.cx(), row.cy());
+        let actual = draw(&mut chosen);
+        assert_eq!(actual.pixels, draw(&mut old).pixels);
+        assert_eq!(
+            at(&actual, 1.0, row.cx(), row.cy()),
+            if high_contrast { pal.accent } else { pal.hover }
+        );
+    }
+}
+
+#[test]
+fn a_frosted_cascade_tracks_pointer_and_keyboard_highlights() {
+    let mut look = frosted();
+    look.glass = Some(Glass::new(0.0, 0.0).with_pointer_hover_fill_only());
+    let mut cascade = Cascade::new_marked(
+        vec![MarkedNode::new(Item::new(1, ""))],
+        Rect::new(60.0, 60.0, 0.0, 0.0),
+    )
+    .with_look(look);
+    let idle = frame(1.0, LIGHT.hover, |p| cascade.draw_in(p, &LIGHT, AREA));
+    let row = cascade.menu(0).unwrap().row_rect(0);
+    let clock = ManualClock::new();
+    assert!(cascade.pointer(row.cx(), row.cy(), clock.now()));
+    let pointer = frame(1.0, LIGHT.hover, |p| cascade.draw_in(p, &LIGHT, AREA));
+    assert_eq!(pointer.pixels, idle.pixels);
+    assert_eq!(cascade.key(&KeyName::Down), Outcome::Changed);
+    let keyed = frame(1.0, LIGHT.hover, |p| cascade.draw_in(p, &LIGHT, AREA));
+    assert_eq!(cue_pixels(&keyed, 1.0, row), [[0; 3], [255; 3]]);
+    assert!(cascade.pointer(row.cx(), row.cy(), clock.now()));
+}
+
+/// Shows the original pointer cue on the left and the fill-only style on the right.
+#[test]
+#[ignore = "writes specimens for a person to look at"]
+fn frosted_pointer_hover_sheet() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    std::fs::create_dir_all(&out).unwrap();
+    for (scale, suffix) in [(1.0, ""), (1.5, "-150")] {
+        let (w, h) = (284.0, 112.0);
+        let mut bmp = Bitmap::new((2.0 * w * scale) as u32, (2.0 * h * scale) as u32);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+        for (i, pal) in [LIGHT, DARK].iter().enumerate() {
+            for (j, glass) in [
+                Glass::DEFAULT,
+                Glass::DEFAULT.with_pointer_hover_fill_only(),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let area = Rect::new(j as f32 * w, i as f32 * h, w, h);
+                let mut look = frosted();
+                look.glass = Some(glass);
+                let mut menu = Menu::new(
+                    vec![Item::new(1, "Shorten"), Item::new(2, "Tidy headings")],
+                    area.x + 20.0,
+                    area.y + 16.0,
+                    false,
+                )
+                .min_width(244.0)
+                .with_look(look);
+                let clip = p.clip(area);
+                menu.place_in(&mut p, area);
+                let row = menu.row_rect(0);
+                let clock = ManualClock::new();
+                let mut anim = Animator::new();
+                for (phase, ms) in [0, 0, 17].into_iter().enumerate() {
+                    if phase == 1 {
+                        menu.pointer(row.cx(), row.cy());
+                    }
+                    clock.advance(Duration::from_millis(ms));
+                    anim.begin_frame(clock.now());
+                    p.fill(area, pal.page);
+                    menu.draw_in_animated(&mut p, pal, area, &mut anim, "menu");
+                    anim.end_frame();
+                }
+                p.restore(clip);
+            }
+        }
+        bmp.write_png(&out.join(format!("menu-frosted-pointer-hover{suffix}.png")))
+            .unwrap();
+    }
+}
+
 #[test]
 fn danger_labels_and_icons_keep_their_contrast_on_plain_and_lit_glass() {
     let mut failures = Vec::new();
