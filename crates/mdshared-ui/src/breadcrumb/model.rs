@@ -52,6 +52,10 @@ pub struct PathBar<K = String, M = String> {
     /// The active completion request `(RequestId, query_text)` (H1 / M2).
     pub(crate) completion_request: Option<(RequestId, String)>,
     pub(crate) completion_pending: bool,
+    /// Set only when `reconcile` suspends an open completion popup because `field_rect` collapsed
+    /// to empty, so widening reopens it while explicit dismissal (`close_popup`, `cancel`, Enter
+    /// submit, text change, end of edit) stays closed.
+    pub(crate) completions_suspended: bool,
     pub(crate) extra_row: Option<ExtraRow>,
     pub(crate) popup: Option<OpenPopup<K, M>>,
     /// Row index a primary press went down on inside an open popup menu.
@@ -105,6 +109,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
             completions_for: None,
             completion_request: None,
             completion_pending: false,
+            completions_suspended: false,
             extra_row: None,
             popup: None,
             popup_pressed: None,
@@ -394,6 +399,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         self.completions_for = None;
         self.completion_request = None;
         self.completion_pending = false;
+        self.completions_suspended = false;
         self.extra_row = None;
         self.message = None;
         self.armed.cancel();
@@ -485,6 +491,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         self.armed.cancel();
         self.completions.clear();
         self.completions_for = None;
+        self.completions_suspended = false;
         self.extra_row = None;
         self.message = None;
         self.field.set_text(initial);
@@ -510,6 +517,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         self.completions_for = None;
         self.completion_request = None;
         self.completion_pending = false;
+        self.completions_suspended = false;
         self.extra_row = None;
         self.message = None;
         self.field_input.cancel();
@@ -724,6 +732,9 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
                 changed = true;
             }
         }
+        let suspend_completions = matches!(self.popup, Some(OpenPopup::Completions { .. }))
+            && self.editing
+            && !sane(layout.field_rect);
         let close_popup = match &self.popup {
             Some(OpenPopup::Chevron { segment_index, .. }) => {
                 self.editing || layout.chevron_rect(*segment_index).is_none()
@@ -738,17 +749,23 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         };
         if close_popup {
             self.close_popup();
+            if suspend_completions {
+                self.completions_suspended = true;
+            }
             changed = true;
         }
-        // Round-4 M1: Reopen stored fresh completions when the edit field becomes visible again.
-        if self.editing
-            && self.popup.is_none()
-            && !self.field_input.menu_open()
-            && sane(layout.field_rect)
-            && (self.has_fresh_completions() || self.extra_row.is_some())
-        {
-            self.rebuild_completion_menu();
-            changed |= self.popup.is_some();
+        // Only reopen a completion popup that was suspended by a collapsed field_rect (never
+        // after explicit close_popup, cancel, Enter submit, or text change).
+        if self.completions_suspended && sane(layout.field_rect) {
+            self.completions_suspended = false;
+            if self.editing
+                && self.popup.is_none()
+                && !self.field_input.menu_open()
+                && (self.has_fresh_completions() || self.extra_row.is_some())
+            {
+                self.rebuild_completion_menu();
+                changed |= self.popup.is_some();
+            }
         }
         changed
     }

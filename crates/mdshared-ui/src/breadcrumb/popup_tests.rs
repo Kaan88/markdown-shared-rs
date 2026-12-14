@@ -338,3 +338,83 @@ fn collapsing_edit_field_closes_completion_popup_blocks_stale_clicks_and_reopens
     );
     let _ = wide2;
 }
+
+// Final M1 + L1: Explicit dismissal (close_popup, cancel, Enter-submit) followed by an unchanged
+// layout_with_mut must NEVER reopen the completion popup; and a11y combo box expanded state
+// requires sane(layout.field_rect).
+#[test]
+fn explicitly_dismissed_completion_popup_stays_closed_across_reconcile() {
+    let mut bar = local_bar().with_up(true);
+    let wide_area = Rect::new(10.0, 10.0, 560.0, HEIGHT);
+    let plain = Mods::default();
+
+    // 1. close_popup() -> layout_with_mut() stays closed.
+    bar.begin_edit_with("C:\\Pr");
+    let _ = bar.layout_with_mut(wide_area, approx_measure);
+    let r1 = bar.completion_request().unwrap();
+    assert!(bar.set_completions(r1, vec![Completion::new("C:\\Projects")]));
+    assert!(bar.is_completion_open());
+    assert!(bar.close_popup());
+    let _ = bar.layout_with_mut(wide_area, approx_measure);
+    assert!(
+        !bar.is_completion_open(),
+        "close_popup must not reopen on next layout_with_mut"
+    );
+
+    // 2. cancel() (e.g. focus loss) -> layout_with_mut() stays closed.
+    bar.begin_edit_with("C:\\Pr");
+    let _ = bar.layout_with_mut(wide_area, approx_measure);
+    let r2 = bar.completion_request().unwrap();
+    assert!(bar.set_completions(r2, vec![Completion::new("C:\\Projects")]));
+    assert!(bar.is_completion_open());
+    assert!(bar.cancel());
+    let _ = bar.layout_with_mut(wide_area, approx_measure);
+    assert!(
+        !bar.is_completion_open(),
+        "cancel() must not reopen completion popup on next layout_with_mut"
+    );
+
+    // 3. Enter submitting typed text (no row highlighted) -> layout_with_mut() stays closed.
+    bar.begin_edit_with("C:\\Pr");
+    let wide = bar.layout_with_mut(wide_area, approx_measure);
+    let r3 = bar.completion_request().unwrap();
+    assert!(bar.set_completions(r3, vec![Completion::new("C:\\Projects")]));
+    assert!(bar.is_completion_open());
+    assert_eq!(
+        bar.key(&wide, &KeyName::Enter, plain, None, false),
+        Outcome::Event(Event::Submitted("C:\\Pr".into()))
+    );
+    assert!(!bar.is_completion_open());
+    let _ = bar.layout_with_mut(wide_area, approx_measure);
+    assert!(
+        !bar.is_completion_open(),
+        "Enter submit must not reopen completion popup on next layout_with_mut"
+    );
+
+    // 4. L1: Collapsed field_rect must report expanded=false on the a11y EditableComboBox even
+    //    before reconcile() runs.
+    #[cfg(feature = "a11y")]
+    {
+        bar.begin_edit_with("C:\\Pr");
+        let r4 = bar.completion_request().unwrap();
+        assert!(bar.set_completions(r4, vec![Completion::new("C:\\Projects")]));
+        let collapsed = bar.layout_with(Rect::new(10.0, 10.0, 32.0, HEIGHT), approx_measure);
+        assert_eq!(collapsed.field_rect().w, 0.0);
+        let mut tree = crate::a11y::Tree::new(crate::a11y::id("Root"));
+        tree.begin();
+        let nodes = bar.a11y(&mut tree, &collapsed, "Path", "Path");
+        tree.add(tree.root(), crate::a11y::window("T", 1.0, vec![nodes.bar]));
+        let update = tree.end(nodes.focus);
+        let field_node = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == crate::a11y::id("PathField"))
+            .map(|(_, n)| n)
+            .expect("field node");
+        assert_eq!(
+            field_node.is_expanded(),
+            Some(false),
+            "collapsed field must not advertise expanded=true in a11y"
+        );
+    }
+}

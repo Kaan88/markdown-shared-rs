@@ -103,7 +103,9 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
                 &f_author,
                 layout.field_rect,
                 self.field.text(),
-                self.is_completion_open() && !self.field_input.menu_open(),
+                self.is_completion_open()
+                    && !self.field_input.menu_open()
+                    && sane(layout.field_rect),
             );
             if !self.placeholder.is_empty() {
                 node.set_placeholder(self.placeholder.as_str());

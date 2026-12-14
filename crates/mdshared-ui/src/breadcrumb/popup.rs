@@ -339,6 +339,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
 
     /// Closes any open chevron, overflow or completion popup. Returns `true` if one was open.
     pub fn close_popup(&mut self) -> bool {
+        self.completions_suspended = false;
         self.popup_pressed = None;
         self.popup.take().is_some()
     }
@@ -477,6 +478,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
     pub(crate) fn invalidate_completions(&mut self) {
         self.completions.clear();
         self.completions_for = None;
+        self.completions_suspended = false;
         self.extra_row = None;
         if matches!(self.popup, Some(OpenPopup::Completions { .. })) {
             self.popup = None;
