@@ -125,7 +125,7 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
-- **mdshared-ui**. New breadcrumb path bar module (`breadcrumb::PathBar`) with generic
+- `<merge>` **mdshared-ui** New breadcrumb path bar module (`breadcrumb::PathBar`) with generic
   `(label, key)` segments, per-segment hit rects for drop targets, generation-tracked (`RequestId`)
   asynchronous chevron menus, middle collapse (`"…"`) or horizontal scroll with whole-segment
   resting alignment and keyboard-reachable leading/trailing overflow indicators,
