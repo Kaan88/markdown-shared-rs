@@ -755,3 +755,25 @@ fn mdmix_glyph_sheet() {
         bmp.write_png(&out.join(file)).unwrap();
     }
 }
+
+#[test]
+fn star_and_arrow_up_glyphs_are_listed_centered_and_ink_in_both_themes() {
+    for name in ["STAR", "ARROW_UP"] {
+        assert_eq!(ALL.iter().filter(|(n, _)| *n == name).count(), 1, "{name}");
+        let path = path_of(name);
+        let (x0, x1, y0, y1) = ink_box(path, 0.1);
+        assert!(
+            x0 >= 0 && y0 >= 0 && x1 <= 15 && y1 <= 15,
+            "{name} leaves the grid: {x0}..={x1}, {y0}..={y1}"
+        );
+        let (cx, cy) = ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0);
+        assert!((cx - 7.5).abs() <= 1.0, "{name}: across {cx}");
+        assert!((cy - 7.5).abs() <= 1.0, "{name}: down {cy}");
+        for pal in [&LIGHT, &DARK] {
+            let bmp = drawn(1.0, pal.page, |p| p.icon(path, 16.0, 16.0, 16.0, pal.text));
+            let ground = [pal.page[2], pal.page[1], pal.page[0]];
+            let inked = bmp.pixels.chunks(4).filter(|px| px[..3] != ground).count();
+            assert!(inked > 15, "{name}: {inked} inked pixels");
+        }
+    }
+}

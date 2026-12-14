@@ -5,7 +5,8 @@
 //! lists and toggle switches ([`dropdown`], [`toggle`]), a colour picker ([`colour_picker`]),
 //! everyday controls ([`controls`]: push, icon, menu and split buttons, framed text fields,
 //! check boxes, radio groups, removable chips, badges, cards, dividers and avatars),
-//! expanders, anchored flyouts, a menu bar inside the window ([`menu_strip`]), a date picker
+//! expanders, anchored flyouts, a menu bar inside the window ([`menu_strip`]), a breadcrumb
+//! path bar ([`breadcrumb`]), a date picker
 //! ([`datepicker`]), a label and value grid
 //! ([`propgrid`]), a navigation rail that collapses to icons ([`rail`]), table
 //! columns and splitters, link buttons, the cursors the widgets ask for, the models
@@ -25,6 +26,7 @@ pub mod a11y;
 pub mod anim;
 pub mod appearance;
 pub mod blur;
+pub mod breadcrumb;
 pub mod cf_html;
 pub mod check;
 #[cfg(feature = "host")]
