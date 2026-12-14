@@ -58,6 +58,7 @@ requests adding different features do not touch the same lines.
 - [cs19-windows-update-lock.md](features/cs19-windows-update-lock.md): One Windows install lock for staging, swapping, cleanup and companion recovery (`updater::Guarded`)
 - [cs20-windows-executable-replacement.md](features/cs20-windows-executable-replacement.md): Replace the running executable without leaving the installed name empty (`selfupdate`)
 - [cs2-terminal-cursor-style.md](features/cs2-terminal-cursor-style.md): A cursor style the application chooses (`termview`)
+- [cs5-chrome-pane-metrics.md](features/cs5-chrome-pane-metrics.md): Metric-driven chrome and side panes, and placed/styled tabs (`chrome::Metrics`, `chrome::TabStyle`, `pane::Metrics`)
 - [cs9-propgrid.md](features/cs9-propgrid.md): A label and value grid (`propgrid`)
 - [d4-title-row-hover-flash.md](features/d4-title-row-hover-flash.md): No one-frame hover flash on the title row (`chrome`)
 - [datepicker-time-list.md](features/datepicker-time-list.md): A list of times for the date picker's time field, and adding and removing a time (`datepicker`)

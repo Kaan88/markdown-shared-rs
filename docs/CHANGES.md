@@ -125,6 +125,13 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
+- **mdshared-ui**. Chrome (title row, tabs, command bar, caption buttons) and side panes accept
+  caller-supplied sizes and corner radii through `chrome::Metrics` and `pane::Metrics`, and tabs
+  accept per-tab placement (`y`), icon, close-button visibility and fills through `chrome::TabStyle`
+  (roadmap CS5). Existing constants and functions are unchanged and delegate with defaults.
+  **[opt-in: `chrome::Metrics`, `chrome::TabStyle`, `pane::Metrics`, and `*_with` functions]**
+  [Feature note](features/cs5-chrome-pane-metrics.md).
+
 - **mdshared-ui**. Frosted menus can show pointer hover with just the usual fading fill. Keyboard
   highlights retain the low-contrast cue. **[opt-in: `Glass::with_pointer_hover_fill_only()`]**
   [Feature note](features/menu-glass-pointer-hover.md).
