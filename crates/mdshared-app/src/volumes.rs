@@ -558,11 +558,11 @@ pub(crate) fn same_root(a: &Path, b: &Path) -> bool {
     a == b
 }
 
-fn eq_ascii_trimmed(a: &str, b: &str) -> bool {
+pub(crate) fn eq_ascii_trimmed(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-fn eq_remote(a: &str, b: &str) -> bool {
+pub(crate) fn eq_remote(a: &str, b: &str) -> bool {
     fn clean(s: &str) -> &str {
         s.trim().trim_end_matches(['\\', '/'])
     }

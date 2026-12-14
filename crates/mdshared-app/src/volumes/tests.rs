@@ -1209,7 +1209,7 @@ fn many_paths_on_stalled_nfs_usb_or_optical_mounts_cap_per_volume_and_preserve_f
 }
 
 #[test]
-fn replacement_drive_on_same_letter_does_not_reuse_hung_obsolete_probe() {
+fn replacement_drive_on_same_letter_never_spawns_second_thread_and_discards_obsolete_result() {
     let registry = ProbeRegistry::new(4, 1);
     registry.record_snapshot(&[Volume::fast(PathBuf::from(r"E:\"), Kind::Network)]);
 
@@ -1241,7 +1241,33 @@ fn replacement_drive_on_same_letter_does_not_reuse_hung_obsolete_probe() {
     // Mapping removed, USB stick takes E:\ (Kind::Removable => generation bumped).
     registry.record_snapshot(&[Volume::fast(PathBuf::from(r"E:\"), Kind::Removable)]);
 
-    let new_probe = VolumeProbe::start_with_registry(
+    // While the old thread on E:\ is STILL stuck, a new probe with a short deadline must NOT
+    // spawn a second thread and must NOT attach to the obsolete network probe.
+    let blocked_new = VolumeProbe::start_with_registry(
+        registry.clone(),
+        vec![Volume::fast(PathBuf::from(r"E:\"), Kind::Removable)],
+        Duration::from_millis(40),
+        || {},
+        Arc::new(|mut v| {
+            v.guid = Some(r"\\?\Volume{99999999-aaaa-bbbb-cccc-dddddddddddd}\".into());
+            v.identity_confirmed = true;
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        registry.live_thread_count(),
+        1,
+        "at most one live OS thread per physical root across generations"
+    );
+    assert!(wait_for(Duration::from_secs(2), || !blocked_new.running()));
+    assert_eq!(blocked_new.take()[0].status, ProbeStatus::NotResponding);
+
+    // Start a waiting replacement probe, then release the old network probe: the old probe's
+    // stale result is discarded and the waiting replacement probe immediately runs on the freed
+    // slot and returns Ready with the USB GUID.
+    let waiting_new = VolumeProbe::start_with_registry(
         registry.clone(),
         vec![Volume::fast(PathBuf::from(r"E:\"), Kind::Removable)],
         Duration::from_secs(2),
@@ -1254,19 +1280,312 @@ fn replacement_drive_on_same_letter_does_not_reuse_hung_obsolete_probe() {
         }),
     )
     .unwrap();
-    assert!(wait_for(Duration::from_secs(2), || !new_probe.running()));
-    let got = new_probe.take();
+    assert_eq!(registry.live_thread_count(), 1);
+
+    let _ = old_gate_tx.send(());
+    assert!(wait_for(Duration::from_secs(2), || !waiting_new.running()));
+    let got = waiting_new.take();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].status, ProbeStatus::Ready);
     assert_eq!(got[0].kind, Kind::Removable);
     assert_eq!(got[0].remote_target, None);
     assert!(got[0].guid.is_some());
-
-    // Abandoned old network probe still holds its global slot until it returns, then exits and
-    // its stale result is discarded.
-    assert_eq!(registry.live_thread_count(), 1);
-    let _ = old_gate_tx.send(());
     assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0
+    }));
+}
+
+#[test]
+fn changed_root_none_events_and_refreshes_never_exceed_one_thread_per_stalled_root() {
+    let registry = ProbeRegistry::new(8, 2);
+    registry.record_snapshot(&[Volume::fast(PathBuf::from(r"Z:\"), Kind::Network)]);
+
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let gate = Arc::new(std::sync::Mutex::new(gate_rx));
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    let make_prober = || {
+        let g = gate.clone();
+        let c = calls.clone();
+        Arc::new(move |mut v: Volume| {
+            c.fetch_add(1, Ordering::Relaxed);
+            let _ = g.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            v.status = ProbeStatus::Ready;
+            v
+        })
+    };
+
+    let first = VolumeProbe::start_with_registry(
+        registry.clone(),
+        vec![Volume::fast(PathBuf::from(r"Z:\"), Kind::Network)],
+        Duration::from_millis(30),
+        || {},
+        make_prober(),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !first.running()));
+    assert_eq!(first.take()[0].status, ProbeStatus::NotResponding);
+    assert_eq!(registry.live_thread_count(), 1);
+
+    // Flood Changed { root: None } events + repeated refreshes: unchanged Z:\ must NEVER bump
+    // generation or spawn additional threads.
+    for _ in 0..10 {
+        registry.notify_event(&VolumeEvent::Changed { root: None });
+        registry.notify_event(&VolumeEvent::Changed { root: None });
+        registry.record_snapshot(&[Volume::fast(PathBuf::from(r"Z:\"), Kind::Network)]);
+        let p = VolumeProbe::start_with_registry(
+            registry.clone(),
+            vec![Volume::fast(PathBuf::from(r"Z:\"), Kind::Network)],
+            Duration::from_millis(20),
+            || {},
+            make_prober(),
+        )
+        .unwrap();
+        assert_eq!(registry.live_thread_count(), 1);
+        assert!(wait_for(Duration::from_secs(2), || !p.running()));
+        assert_eq!(p.take()[0].status, ProbeStatus::NotResponding);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    let _ = gate_tx.send(());
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0
+    }));
+}
+
+#[test]
+fn same_kind_network_replacement_discards_mismatched_remote_target_and_allows_fresh_probe() {
+    let registry = ProbeRegistry::new(4, 1);
+    let mut old_z = Volume::fast(PathBuf::from(r"Z:\"), Kind::Network);
+    old_z.remote_target = Some(r"\\nas\old".into());
+    registry.record_snapshot(&[old_z.clone()]);
+
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let gate = Arc::new(std::sync::Mutex::new(gate_rx));
+
+    // Old Z:\ (\\nas\old) probe hangs.
+    let old_probe = VolumeProbe::start_with_registry(
+        registry.clone(),
+        vec![old_z],
+        Duration::from_secs(2),
+        || {},
+        {
+            let g = gate.clone();
+            Arc::new(move |mut v| {
+                let _ = g.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                v.remote_target = Some(r"\\nas\old".into());
+                v.identity_confirmed = true;
+                v.status = ProbeStatus::Ready;
+                v
+            })
+        },
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 1
+    }));
+
+    // Same-kind replacement: Z:\ is still Kind::Network, but now expects \\nas\new.
+    let mut new_z = Volume::fast(PathBuf::from(r"Z:\"), Kind::Network);
+    new_z.remote_target = Some(r"\\nas\new".into());
+    let waiter = VolumeProbe::start_with_registry(
+        registry.clone(),
+        vec![new_z.clone()],
+        Duration::from_secs(2),
+        || {},
+        Arc::new(|mut v| {
+            v.remote_target = Some(r"\\nas\new".into());
+            v.identity_confirmed = true;
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    // Still at most 1 live thread on Z:\!
+    assert_eq!(registry.live_thread_count(), 1);
+
+    // Release old thread returning \\nas\old: waiter expecting \\nas\new must discard it
+    // (Unavailable, NOT Ready with \\nas\old).
+    let _ = gate_tx.send(());
+    assert!(wait_for(Duration::from_secs(2), || !waiter.running()));
+    let out = waiter.take();
+    assert_eq!(out.len(), 1);
+    assert_eq!(
+        out[0].status,
+        ProbeStatus::Unavailable,
+        "stale remote_target from same-kind replacement must be discarded"
+    );
+    drop(old_probe);
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0
+    }));
+
+    // Now that the slot is free, a fresh probe for Z:\ succeeds with \\nas\new.
+    let fresh = VolumeProbe::start_with_registry(
+        registry.clone(),
+        vec![new_z],
+        Duration::from_secs(2),
+        || {},
+        Arc::new(|mut v| {
+            v.remote_target = Some(r"\\nas\new".into());
+            v.identity_confirmed = true;
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !fresh.running()));
+    let got = fresh.take();
+    assert_eq!(got[0].status, ProbeStatus::Ready);
+    assert_eq!(got[0].remote_target.as_deref(), Some(r"\\nas\new"));
+}
+
+#[test]
+fn windows_nested_mount_beats_drive_letter_survives_fast_enum_and_uncertain_path_does_not_block_c()
+{
+    let registry = ProbeRegistry::new(4, 1);
+    registry.record_snapshot(&[Volume::fast(PathBuf::from(r"C:\"), Kind::Fixed)]);
+
+    // Probe a nested NTFS mount point under C:\; the registry learns `C:\mnt\archive\`.
+    let mut learn = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from(r"C:\mnt\archive\photos\a.jpg"),
+        Duration::from_secs(2),
+        || {},
+        Box::new(|_| {
+            let mut v = Volume::fast(PathBuf::from(r"C:\mnt\archive\"), Kind::Removable);
+            v.guid = Some(r"\\?\Volume{nested-1}\".into());
+            v.identity_confirmed = true;
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !learn.running()));
+    assert_eq!(learn.take().unwrap().status, ProbeStatus::Ready);
+
+    // Nested mount root must beat drive-letter C:\, while sibling C:\mnt\archive2 matches C:\.
+    assert_eq!(
+        registry.longest_match_root(Path::new(r"C:\mnt\archive\sub\b.jpg")),
+        Some(PathBuf::from(r"C:\mnt\archive\"))
+    );
+    assert_eq!(
+        registry.longest_match_root(Path::new(r"C:\mnt\archive2\c.jpg")),
+        Some(PathBuf::from(r"C:\"))
+    );
+
+    // Subsequent drive-letter `enumerate_fast()` keeps the learned nested mount while C:\ stays.
+    registry.record_snapshot(&[Volume::fast(PathBuf::from(r"C:\"), Kind::Fixed)]);
+    assert_eq!(
+        registry.longest_match_root(Path::new(r"C:\mnt\archive\sub\b.jpg")),
+        Some(PathBuf::from(r"C:\mnt\archive\"))
+    );
+
+    // A stalled uncertain path query under C:\ (`C:\mnt\unknown\file`) runs under its own path
+    // key in the non-reserved pool and must NOT take C:\'s slot.
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let uncertain = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from(r"C:\mnt\unknown\file"),
+        Duration::from_secs(5),
+        || {},
+        Box::new(move |_| {
+            let _ = gate_rx.recv_timeout(Duration::from_secs(5));
+            Volume::fast(PathBuf::from(r"C:\mnt\unknown\"), Kind::Network)
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 1
+    }));
+
+    // Probing C:\ itself must still succeed immediately without being blocked by the uncertain
+    // path query.
+    let c_probe = VolumeProbe::start_with_registry(
+        registry.clone(),
+        vec![Volume::fast(PathBuf::from(r"C:\"), Kind::Fixed)],
+        Duration::from_secs(2),
+        || {},
+        Arc::new(|mut v| {
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !c_probe.running()));
+    assert_eq!(c_probe.take()[0].status, ProbeStatus::Ready);
+
+    drop(uncertain);
+    let _ = gate_tx.send(());
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0
+    }));
+}
+
+#[test]
+fn cache_seeded_fixed_drive_keeps_fixed_local_reserve_under_48_stalled_non_reserved_probes() {
+    let registry = ProbeRegistry::new(MAX_CONCURRENT_PROBES, LOCAL_PROBE_RESERVE);
+    let mut snapshot = vec![Volume::fast(PathBuf::from(r"C:\"), Kind::Fixed)];
+    let mut stalled_shares = Vec::new();
+    for i in 0..(MAX_CONCURRENT_PROBES - LOCAL_PROBE_RESERVE) {
+        let share = Volume::fast(PathBuf::from(format!(r"\\dead{i}\s\")), Kind::Network);
+        snapshot.push(share.clone());
+        stalled_shares.push(share);
+    }
+    registry.record_snapshot(&snapshot);
+
+    // Saturate all 48 non-reserved slots with stalled network probes.
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let gate = Arc::new(std::sync::Mutex::new(gate_rx));
+    let stalled = VolumeProbe::start_with_registry(
+        registry.clone(),
+        stalled_shares,
+        Duration::from_secs(5),
+        || {},
+        {
+            let g = gate.clone();
+            Arc::new(move |mut v| {
+                let _ = g.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                v.status = ProbeStatus::Ready;
+                v
+            })
+        },
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(3), || {
+        registry.live_thread_count() == MAX_CONCURRENT_PROBES - LOCAL_PROBE_RESERVE
+    }));
+
+    // Cache-seed C:\ (status becomes ProbeStatus::Cached, kind stays Kind::Fixed matching live
+    // snapshot): it must STILL get a reserved Fixed-local slot and complete immediately.
+    let mut cached_c = Volume::fast(PathBuf::from(r"C:\"), Kind::Fixed);
+    cached_c.label = Some("Windows".into());
+    cached_c.status = ProbeStatus::Cached;
+    let seeded = seed_from_cache(
+        vec![Volume::fast(PathBuf::from(r"C:\"), Kind::Fixed)],
+        &[cached_c],
+    );
+    assert_eq!(seeded[0].status, ProbeStatus::Cached);
+
+    let c_probe = VolumeProbe::start_with_registry(
+        registry.clone(),
+        seeded,
+        Duration::from_secs(2),
+        || {},
+        Arc::new(|mut v| {
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !c_probe.running()));
+    assert_eq!(c_probe.take()[0].status, ProbeStatus::Ready);
+
+    drop(stalled);
+    for _ in 0..(MAX_CONCURRENT_PROBES - LOCAL_PROBE_RESERVE) {
+        let _ = gate_tx.send(());
+    }
+    assert!(wait_for(Duration::from_secs(3), || {
         registry.live_thread_count() == 0
     }));
 }

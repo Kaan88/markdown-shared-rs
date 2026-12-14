@@ -1,26 +1,29 @@
-//! Per-volume and single-path worker probes with deadlines, mount-generation deduplication,
-//! per-volume concurrency caps, and a process-wide thread bound.
+//! Per-volume and single-path worker probes with deadlines, a strict per-physical-target thread
+//! cap across generations, an in-memory mount snapshot, and a process-wide thread bound.
 //!
 //! Every probe (both [`VolumeProbe`] batches and [`PathVolumeQuery`] single-path lookups) runs
 //! through a process-wide scheduler capped at [`MAX_CONCURRENT_PROBES`] live OS threads:
 //!
-//! - **In-memory mount snapshot (no caller-thread I/O):** [`enumerate_fast`] and completed probes
-//!   update a lightweight in-memory mount table tracking each mount's root, [`Kind`] and
-//!   monotonic generation. [`PathVolumeQuery::start`] maps paths to their volume purely from this
-//!   snapshot and path syntax, never calling filesystem or drive APIs on the caller thread.
-//! - **Fixed-local fast lane:** only known [`Kind::Fixed`] local volumes may use the
-//!   [`LOCAL_PROBE_RESERVE`] reserved slots. Network, removable, optical, RAM-disk and
+//! - **At most one live OS thread per physical target, ever:** concurrency is bounded per
+//!   normalized physical target (mount root string, case-normalised on Windows, or path string
+//!   for an uncertain path query) *across generations*. If a thread for that target is already
+//!   running — even an abandoned old-generation one — a new probe or query never spawns a second
+//!   thread: it attaches as a waiter if generation and kind still match, or waits in the queue
+//!   (timing out at its own deadline as [`ProbeStatus::NotResponding`]) until the old thread
+//!   exits and frees the slot.
+//! - **Minimal generation bumps:** a mount's generation bumps only on an actual change to that
+//!   root (removal, arrival, [`Kind`] change, or confirmed identity change). General refreshes or
+//!   `VolumeEvent::Changed { root: None }` never bump unchanged mounts.
+//! - **In-memory mount snapshot (no caller-thread I/O):** [`enumerate_fast`], completed probes
+//!   (which also teach nested mount roots such as `C:\mnt\archive\`), and watcher events update
+//!   an in-memory mount table. [`PathVolumeQuery::start`] matches longer nested mount roots
+//!   before drive-letter roots without calling filesystem or drive APIs on the caller thread;
+//!   uncertain path queries run under their own path key in the non-reserved pool until resolved.
+//! - **Fixed-local fast lane:** only targets whose root and [`Kind::Fixed`] match the live mount
+//!   snapshot (including cache-seeded rows whose root and kind match fresh enumeration) may use
+//!   the [`LOCAL_PROBE_RESERVE`] reserved slots. Network, removable, optical, RAM-disk and
 //!   unclassified targets share the non-reserved pool (`MAX_CONCURRENT_PROBES -
-//!   LOCAL_PROBE_RESERVE`) and can never starve healthy fixed local drives.
-//! - **Per-volume concurrency cap:** at most [`MAX_IN_FLIGHT_PER_VOLUME`] live probe runs per
-//!   active `(volume, generation)` at a time, so querying dozens of directories on one stalled
-//!   NFS, SMB, USB or optical mount occupies at most one worker thread while further queries wait
-//!   in the queue (or time out cleanly).
-//! - **Generation- and kind-scoped deduplication:** deduplication keys include the mount's
-//!   generation (bumped on removal, replacement or kind change) and freshly detected [`Kind`].
-//!   A replacement drive on the same letter never attaches to a hung probe for the previous
-//!   volume; obsolete-generation workers keep counting against the global thread cap until they
-//!   return, and their results are discarded.
+//!   LOCAL_PROBE_RESERVE`).
 //! - **No retained batches or wakes:** workers hold only weak waiter handles, which are detached
 //!   on timeout, cancellation or drop.
 
@@ -33,7 +36,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Kind, ProbeStatus, Volume, VolumeEvent, drive_letter_of, platform};
+use super::{
+    Kind, ProbeStatus, Volume, VolumeEvent, drive_letter_of, eq_ascii_trimmed, eq_remote, platform,
+};
 
 /// Default per-volume probe deadline before a non-answering volume is reported as
 /// [`ProbeStatus::NotResponding`].
@@ -47,10 +52,12 @@ pub const MAX_CONCURRENT_PROBES: usize = 64;
 /// volumes so stalled network, removable, optical or unclassified targets cannot starve them.
 pub const LOCAL_PROBE_RESERVE: usize = 16;
 
-/// Maximum number of concurrent live probe threads allowed per active `(volume, generation)`.
+/// Maximum number of concurrent live probe threads allowed per physical target across all
+/// generations.
 pub const MAX_IN_FLIGHT_PER_VOLUME: usize = 1;
 
-/// Maximum number of distinct targets queued while all eligible live probe threads are busy.
+/// Maximum number of distinct targets queued while their physical target or the global pool is
+/// busy.
 const MAX_PENDING_PROBES: usize = 512;
 
 // -----------------------------------------------------------------------------------------------
@@ -63,6 +70,11 @@ struct KnownMount {
     root_key: String,
     kind: Kind,
     generation: u64,
+    /// True when added by `enumerate_fast`, false when learned from a probe (e.g. a Windows
+    /// nested NTFS mount point `C:\mnt\archive\`) so drive-letter `enumerate_fast` keeps it.
+    from_fast_enum: bool,
+    confirmed_guid: Option<String>,
+    confirmed_remote: Option<String>,
 }
 
 #[derive(Default)]
@@ -80,19 +92,38 @@ impl MountSnapshot {
         self.next_gen
     }
 
+    /// Updates active mounts from a fresh [`super::enumerate_fast`] call.
+    ///
+    /// Bumps generations ONLY for roots that were removed, newly arrived, changed `Kind`, or
+    /// changed a known `remote_target`. Learned nested mounts (`from_fast_enum == false`, such as
+    /// `C:\mnt\archive\`) are preserved as long as their enclosing mount root is still present.
     fn record_fast(&mut self, volumes: &[Volume]) {
-        let mut present = HashMap::with_capacity(volumes.len());
+        let mut present: HashMap<String, (PathBuf, Kind, Option<String>)> =
+            HashMap::with_capacity(volumes.len());
         for vol in volumes {
             let key = normalize_key(&vol.root);
-            present.insert(key, (vol.root.clone(), vol.kind));
+            present.insert(key, (vol.root.clone(), vol.kind, vol.remote_target.clone()));
         }
 
-        // Any previously active mount that disappeared gets its generation bumped on removal.
+        // Remove fast-enumerated mounts that disappeared, plus any learned nested mount whose
+        // enclosing drive/ancestor disappeared.
         let removed_keys: Vec<String> = self
             .active
-            .keys()
-            .filter(|k| !present.contains_key(*k))
-            .cloned()
+            .iter()
+            .filter(|(k, m)| {
+                if present.contains_key(*k) {
+                    return false;
+                }
+                if m.from_fast_enum {
+                    return true;
+                }
+                // Learned nested mount: keep while its parent drive/root is still present.
+                let parent_present = present
+                    .values()
+                    .any(|(p_root, _, _)| is_path_ancestor(p_root, &m.root));
+                !parent_present
+            })
+            .map(|(k, _)| k.clone())
             .collect();
         for key in removed_keys {
             self.active.remove(&key);
@@ -100,15 +131,24 @@ impl MountSnapshot {
             self.last_gen.insert(key, g);
         }
 
-        for (key, (root, kind)) in present {
-            let needs_new_gen = match self.active.get(&key) {
-                Some(existing) => existing.kind != kind,
-                None => true,
-            };
-            let generation = if needs_new_gen {
-                self.bump_gen()
-            } else {
-                self.active[&key].generation
+        for (key, (root, kind, remote)) in present {
+            let (generation, confirmed_guid, confirmed_remote) = match self.active.get(&key) {
+                Some(existing) => {
+                    let remote_changed = matches!(
+                        (existing.confirmed_remote.as_deref(), remote.as_deref()),
+                        (Some(a), Some(b)) if !eq_remote(a, b)
+                    );
+                    if existing.kind != kind || remote_changed {
+                        (self.bump_gen(), None, remote)
+                    } else {
+                        (
+                            existing.generation,
+                            existing.confirmed_guid.clone(),
+                            existing.confirmed_remote.clone().or(remote),
+                        )
+                    }
+                }
+                None => (self.bump_gen(), None, remote),
             };
             self.last_gen.insert(key.clone(), generation);
             self.active.insert(
@@ -118,61 +158,105 @@ impl MountSnapshot {
                     root_key: key,
                     kind,
                     generation,
+                    from_fast_enum: true,
+                    confirmed_guid,
+                    confirmed_remote,
                 },
             );
         }
     }
 
+    /// Bumps generation ONLY for an explicitly named arrived/removed root (and nested mounts
+    /// under a removed root). General refreshes (`Changed { root: None }`) never bump unchanged
+    /// mounts.
     fn notify_event(&mut self, event: &VolumeEvent) {
         match event {
-            VolumeEvent::Arrived { root, .. } | VolumeEvent::Removed { root, .. } => {
-                if let Some(r) = root {
-                    let key = normalize_key(r);
-                    self.active.remove(&key);
-                    let g = self.bump_gen();
-                    self.last_gen.insert(key, g);
-                } else {
-                    self.bump_all();
+            VolumeEvent::Arrived { root: Some(r), .. }
+            | VolumeEvent::Removed { root: Some(r), .. } => {
+                let key = normalize_key(r);
+                let removed = matches!(event, VolumeEvent::Removed { .. });
+                self.active.remove(&key);
+                let g = self.bump_gen();
+                self.last_gen.insert(key, g);
+                if removed {
+                    let nested: Vec<String> = self
+                        .active
+                        .iter()
+                        .filter(|(_, m)| is_path_ancestor(r, &m.root))
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    for nk in nested {
+                        self.active.remove(&nk);
+                        let ng = self.bump_gen();
+                        self.last_gen.insert(nk, ng);
+                    }
                 }
             }
-            VolumeEvent::Changed { root: None } => {
-                self.bump_all();
-            }
-            VolumeEvent::Changed { root: Some(_) } | VolumeEvent::WatcherFailed => {}
+            VolumeEvent::Arrived { root: None, .. }
+            | VolumeEvent::Removed { root: None, .. }
+            | VolumeEvent::Changed { .. }
+            | VolumeEvent::WatcherFailed => {}
         }
     }
 
-    fn bump_all(&mut self) {
-        let g = self.bump_gen();
-        for (key, mount) in &mut self.active {
-            mount.generation = g;
-            self.last_gen.insert(key.clone(), g);
-        }
-    }
-
-    fn record_probed(&mut self, vol: &Volume, expected_gen: u64) {
+    /// Records a completed probe's fresh mount root, `Kind`, and confirmed identity.
+    /// Returns `true` if the result conflicts with an already-confirmed identity for this root
+    /// (same-kind replacement detected).
+    fn record_probed(&mut self, vol: &Volume, expected_gen: u64) -> bool {
         let key = normalize_key(&vol.root);
         if self.is_stale(&key, expected_gen) {
-            return;
+            return true;
         }
-        if vol.kind == Kind::Unknown {
-            return;
+        if vol.kind == Kind::Unknown && !vol.identity_confirmed {
+            return false;
         }
-        let current_gen = self.last_gen.get(&key).copied().unwrap_or(expected_gen);
-        let gen_to_store = match self.active.get(&key) {
-            Some(existing) if existing.kind != vol.kind => self.bump_gen(),
-            _ => current_gen,
+
+        let prev = self.active.get(&key);
+        let identity_changed = prev.is_some_and(|existing| {
+            let guid_diff = matches!(
+                (existing.confirmed_guid.as_deref(), vol.guid.as_deref()),
+                (Some(a), Some(b)) if vol.identity_confirmed && !eq_ascii_trimmed(a, b)
+            );
+            let remote_diff = matches!(
+                (existing.confirmed_remote.as_deref(), vol.remote_target.as_deref()),
+                (Some(a), Some(b)) if vol.identity_confirmed && !eq_remote(a, b)
+            );
+            guid_diff || remote_diff
+        });
+
+        let kind_changed = prev.is_some_and(|existing| existing.kind != vol.kind);
+        let from_fast_enum = prev.is_some_and(|existing| existing.from_fast_enum);
+        let confirmed_guid = if vol.identity_confirmed {
+            vol.guid.clone()
+        } else {
+            prev.and_then(|e| e.confirmed_guid.clone())
         };
-        self.last_gen.insert(key.clone(), gen_to_store);
+        let confirmed_remote = if vol.identity_confirmed {
+            vol.remote_target.clone()
+        } else {
+            prev.and_then(|e| e.confirmed_remote.clone())
+        };
+
+        let generation = if kind_changed || identity_changed {
+            self.bump_gen()
+        } else {
+            self.last_gen.get(&key).copied().unwrap_or(expected_gen)
+        };
+
+        self.last_gen.insert(key.clone(), generation);
         self.active.insert(
             key.clone(),
             KnownMount {
                 root: vol.root.clone(),
                 root_key: key,
                 kind: vol.kind,
-                generation: gen_to_store,
+                generation,
+                from_fast_enum,
+                confirmed_guid,
+                confirmed_remote,
             },
         );
+        false
     }
 
     fn is_stale(&self, volume_key: &str, generation: u64) -> bool {
@@ -181,20 +265,25 @@ impl MountSnapshot {
             .is_some_and(|&latest| generation < latest)
     }
 
-    /// Resolves `(volume_key, kind, generation, is_fixed_local)` for a `VolumeProbe` target.
-    /// If a freshly enumerated (`status != ProbeStatus::Cached`) volume's kind conflicts with the
-    /// previously recorded kind for `root`, bumps generation immediately so the probe never merges
-    /// with an obsolete probe for the previous drive.
+    /// Resolves `(slot_key, kind, generation, is_fixed_local)` for a `VolumeProbe` target.
+    ///
+    /// Reserve eligibility is decided from the live mount snapshot: a cache-seeded row whose root
+    /// and `Kind::Fixed` match the live snapshot keeps Fixed-local reserve eligibility.
     fn resolve_volume(
         &mut self,
         root: &Path,
-        fresh_kind: Kind,
+        kind: Kind,
         is_cached: bool,
     ) -> (String, Kind, u64, bool) {
         let key = normalize_key(root);
-        let generation = match self.active.get(&key) {
-            Some(existing) if existing.kind == fresh_kind => existing.generation,
-            Some(existing) if is_cached => existing.generation,
+        let (generation, is_fixed_local) = match self.active.get(&key) {
+            Some(existing) if existing.kind == kind => {
+                (existing.generation, existing.kind == Kind::Fixed)
+            }
+            Some(existing) if is_cached => {
+                // Stale cached kind does not overwrite the live snapshot and does not get reserve.
+                (existing.generation, false)
+            }
             Some(_) => {
                 let g = self.bump_gen();
                 self.last_gen.insert(key.clone(), g);
@@ -203,40 +292,66 @@ impl MountSnapshot {
                     KnownMount {
                         root: root.to_path_buf(),
                         root_key: key.clone(),
-                        kind: fresh_kind,
+                        kind,
                         generation: g,
+                        from_fast_enum: true,
+                        confirmed_guid: None,
+                        confirmed_remote: None,
                     },
                 );
-                g
+                (g, kind == Kind::Fixed)
             }
             None => {
                 let g = *self.last_gen.entry(key.clone()).or_insert_with(|| {
                     self.next_gen = self.next_gen.saturating_add(1).max(1);
                     self.next_gen
                 });
-                if !is_cached && fresh_kind != Kind::Unknown {
+                if !is_cached && kind != Kind::Unknown {
                     self.active.insert(
                         key.clone(),
                         KnownMount {
                             root: root.to_path_buf(),
                             root_key: key.clone(),
-                            kind: fresh_kind,
+                            kind,
                             generation: g,
+                            from_fast_enum: true,
+                            confirmed_guid: None,
+                            confirmed_remote: None,
                         },
                     );
                 }
-                g
+                (g, !is_cached && kind == Kind::Fixed)
             }
         };
-        let is_fixed_local = !is_cached && fresh_kind == Kind::Fixed;
-        (key, fresh_kind, generation, is_fixed_local)
+        (key, kind, generation, is_fixed_local)
     }
 
-    /// Maps an arbitrary `path` to `(volume_key, kind, generation, is_fixed_local)` purely from
+    /// Maps an arbitrary `path` to `(slot_key, kind, generation, is_fixed_local)` purely from
     /// the cached mount snapshot and path syntax (no filesystem or OS drive API calls).
-    /// Unclassified paths default to `Kind::Unknown` (`is_fixed_local = false`).
+    ///
+    /// Searches known nested mount roots before drive-letter roots. If a path's volume is
+    /// uncertain (not in the snapshot, or a subdirectory under a Windows `Fixed` drive-letter
+    /// root that does not match a known nested mount), it runs under its own `path_key` in the
+    /// non-reserved pool so it never takes the drive-letter root's slot or the fixed-local
+    /// reserve.
     fn resolve_path(&mut self, path: &Path) -> (String, Kind, u64, bool) {
+        let path_key = normalize_key(path);
         if let Some(hit) = self.longest_prefix_match(path) {
+            let exact_root = path_key == hit.root_key;
+            let is_windows_drive_root = drive_letter_of(&hit.root).is_some();
+
+            // On Windows, a subdirectory under a Fixed drive-letter root (`C:\mnt\unknown\...`)
+            // could be an uncached NTFS directory mount point to a stalled USB/network volume.
+            // Run it under its own path key in the non-reserved pool until a probe resolves it
+            // and teaches any nested mount root.
+            if is_windows_drive_root && hit.kind == Kind::Fixed && !exact_root {
+                let g = *self.last_gen.entry(path_key.clone()).or_insert_with(|| {
+                    self.next_gen = self.next_gen.saturating_add(1).max(1);
+                    self.next_gen
+                });
+                return (path_key, Kind::Unknown, g, false);
+            }
+
             return (
                 hit.root_key.clone(),
                 hit.kind,
@@ -245,38 +360,28 @@ impl MountSnapshot {
             );
         }
 
-        // Not in snapshot: derive synthetic volume key purely from path syntax and classify
-        // conservatively (non-reserved pool).
-        let (volume_key, kind) = if let Some(unc) = unc_share_root(path) {
+        // Not in snapshot: uncertain volume runs under its own path key in the non-reserved pool
+        // (or shares the UNC share root for explicit `\\server\share\...` paths).
+        let (slot_key, kind) = if let Some(unc) = unc_share_root(path) {
             (normalize_key(Path::new(&format!("{unc}\\"))), Kind::Network)
-        } else if let Some(letter) = leading_drive_letter(path) {
-            (format!("{letter}:\\"), Kind::Unknown)
         } else {
-            (synthetic_unix_volume_key(path), Kind::Unknown)
+            (path_key, Kind::Unknown)
         };
-        let generation = *self.last_gen.entry(volume_key.clone()).or_insert_with(|| {
+        let generation = *self.last_gen.entry(slot_key.clone()).or_insert_with(|| {
             self.next_gen = self.next_gen.saturating_add(1).max(1);
             self.next_gen
         });
-        (volume_key, kind, generation, false)
+        (slot_key, kind, generation, false)
     }
 
+    /// Finds the deepest known mount in `self.active` that is an ancestor of `path`, always
+    /// preferring longer nested roots (such as `C:\mnt\archive\`) over shorter drive roots
+    /// (`C:\`).
     fn longest_prefix_match(&self, path: &Path) -> Option<&KnownMount> {
-        if let Some(unc) = unc_share_root(path) {
-            let key = normalize_key(Path::new(&format!("{unc}\\")));
-            return self.active.get(&key);
-        }
-        if let Some(letter) = leading_drive_letter(path) {
-            let key = format!("{letter}:\\");
-            return self.active.get(&key);
-        }
-
-        let target = posix_clean(path);
         let mut best: Option<(usize, &KnownMount)> = None;
         for mount in self.active.values() {
-            let mp = posix_clean(&mount.root);
-            if is_posix_ancestor(&mp, &target) {
-                let len = mp.len();
+            if is_path_ancestor(&mount.root, path) {
+                let len = normalized_prefix_len(&mount.root);
                 if best.is_none_or(|(best_len, _)| len > best_len) {
                     best = Some((len, mount));
                 }
@@ -286,106 +391,84 @@ impl MountSnapshot {
     }
 }
 
-fn posix_clean(path: &Path) -> String {
-    let s = path.to_string_lossy().replace('\\', "/");
-    let trimmed = s.trim_end_matches('/');
-    if trimmed.is_empty() && s.starts_with('/') {
+/// Normalizes a path into slash-separated form for pure ancestor comparison across Windows drive
+/// paths (`C:\mnt\archive\`), UNC paths (`\\server\share`), and POSIX paths (`/mnt/nas`).
+fn canonical_match_str(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let replaced = stripped.replace('\\', "/");
+    let is_windows_style = drive_letter_of(path).is_some()
+        || leading_drive_letter(path).is_some()
+        || raw.starts_with(r"\\");
+    let trimmed = replaced.trim_end_matches('/');
+    let out = if trimmed.is_empty() && replaced.starts_with('/') {
         "/".to_string()
+    } else if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+        format!("{trimmed}/")
     } else {
         trimmed.to_string()
+    };
+    if is_windows_style {
+        out.to_ascii_lowercase()
+    } else {
+        out
     }
 }
 
-fn is_posix_ancestor(ancestor: &str, path: &str) -> bool {
-    if ancestor.is_empty() || path.is_empty() {
+fn normalized_prefix_len(path: &Path) -> usize {
+    canonical_match_str(path).len()
+}
+
+fn is_path_ancestor(ancestor: &Path, path: &Path) -> bool {
+    let anc = canonical_match_str(ancestor);
+    let tgt = canonical_match_str(path);
+    if anc.is_empty() || tgt.is_empty() {
         return false;
     }
-    if ancestor == "/" {
-        return path.starts_with('/');
+    if anc == "/" {
+        return tgt.starts_with('/');
     }
-    if path == ancestor {
+    if anc == tgt {
         return true;
     }
-    path.strip_prefix(ancestor)
+    if anc.ends_with('/') {
+        return tgt.starts_with(&anc);
+    }
+    tgt.strip_prefix(&anc)
         .is_some_and(|rest| rest.starts_with('/'))
-}
-
-fn synthetic_unix_volume_key(path: &Path) -> String {
-    let clean = posix_clean(path);
-    if !clean.starts_with('/') {
-        return clean;
-    }
-    // Group paths under standard Unix mount roots (`/Volumes/<name>`, `/mnt/<name>`,
-    // `/media/<user>/<name>`, `/run/media/<user>/<name>`) so multiple paths on an uncached
-    // stalled mount still share one per-volume concurrency slot.
-    let parts: Vec<&str> = clean.split('/').filter(|p| !p.is_empty()).collect();
-    match parts.as_slice() {
-        ["Volumes", name, ..] => format!("/Volumes/{name}"),
-        ["mnt", name, ..] => format!("/mnt/{name}"),
-        ["media", a, b, ..] => format!("/media/{a}/{b}"),
-        ["media", a] => format!("/media/{a}"),
-        ["run", "media", a, b, ..] => format!("/run/media/{a}/{b}"),
-        _ => "/".to_string(),
-    }
-}
-
-// -----------------------------------------------------------------------------------------------
-// Target keys, waiter sinks, and process-wide ProbeRegistry
-// -----------------------------------------------------------------------------------------------
-
-/// Deduplication key scoped by target, freshly detected [`Kind`], and mount generation.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum TargetKey {
-    Volume {
-        volume_key: String,
-        kind: Kind,
-        generation: u64,
-    },
-    Path {
-        path_key: String,
-        volume_key: String,
-        kind: Kind,
-        generation: u64,
-    },
-}
-
-impl TargetKey {
-    fn volume_key(&self) -> &str {
-        match self {
-            TargetKey::Volume { volume_key, .. } | TargetKey::Path { volume_key, .. } => volume_key,
-        }
-    }
-
-    fn generation(&self) -> u64 {
-        match self {
-            TargetKey::Volume { generation, .. } | TargetKey::Path { generation, .. } => {
-                *generation
-            }
-        }
-    }
 }
 
 fn normalize_key(path: &Path) -> String {
     if let Some(letter) = drive_letter_of(path) {
         return format!("{letter}:\\");
     }
-    if let Some(s) = path.to_str() {
-        if s.starts_with(r"\\") {
-            return s.trim().trim_end_matches(['\\', '/']).to_ascii_lowercase();
-        }
-        #[cfg(windows)]
-        {
-            return s.to_ascii_lowercase();
-        }
-        #[cfg(not(windows))]
-        {
-            return s.to_string();
-        }
+    let raw = path.to_string_lossy();
+    if raw.starts_with(r"\\") {
+        return raw
+            .trim()
+            .trim_end_matches(['\\', '/'])
+            .to_ascii_lowercase();
     }
-    path.to_string_lossy().into_owned()
+    if leading_drive_letter(path).is_some() {
+        return raw
+            .trim()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+    }
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.is_empty() && raw.starts_with('/') {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
-/// Callback target notified when a deduplicated probe completes. Stored behind a `Weak` inside
+// -----------------------------------------------------------------------------------------------
+// Waiter sinks, per-physical-target InFlightTarget, and process-wide ProbeRegistry
+// -----------------------------------------------------------------------------------------------
+
+/// Callback target notified when a probe completes. Stored behind a `Weak` inside
 /// [`ProbeRegistry`] so abandoned OS calls never retain a batch or wake closure.
 trait WaiterSink: Send + Sync {
     fn deliver(&self, slot: usize, result: Result<Volume, ()>);
@@ -394,25 +477,33 @@ trait WaiterSink: Send + Sync {
 struct Waiter {
     id: u64,
     slot: usize,
+    expected_remote: Option<String>,
     sink: Weak<dyn WaiterSink>,
 }
 
 type WorkFn = Box<dyn FnOnce() -> Volume + Send>;
 
 struct PendingTask {
-    key: TargetKey,
+    slot_key: String,
+    kind: Kind,
+    generation: u64,
     is_fixed_local: bool,
     work: WorkFn,
     waiters: Vec<Waiter>,
 }
 
 struct RunningTask {
-    key: TargetKey,
+    slot_key: String,
+    generation: u64,
     is_fixed_local: bool,
     work: WorkFn,
 }
 
-struct InFlight {
+/// The single live OS thread currently running for one physical `slot_key`, across all
+/// generations.
+struct InFlightTarget {
+    kind: Kind,
+    generation: u64,
     waiters: Vec<Waiter>,
 }
 
@@ -422,69 +513,45 @@ struct RegistryState {
     live_threads: usize,
     live_non_reserved_threads: usize,
     snapshot: MountSnapshot,
-    in_flight: HashMap<TargetKey, InFlight>,
-    in_flight_per_volume: HashMap<(String, u64), usize>,
+    /// Keyed strictly by physical `slot_key` across all generations: at most ONE live OS thread
+    /// per physical target, ever.
+    in_flight: HashMap<String, InFlightTarget>,
     pending: VecDeque<PendingTask>,
 }
 
 impl RegistryState {
-    fn volume_in_flight(&self, volume_key: &str, generation: u64) -> usize {
-        self.in_flight_per_volume
-            .get(&(volume_key.to_string(), generation))
-            .copied()
-            .unwrap_or(0)
-    }
-
-    fn inc_volume_in_flight(&mut self, volume_key: &str, generation: u64) {
-        *self
-            .in_flight_per_volume
-            .entry((volume_key.to_string(), generation))
-            .or_insert(0) += 1;
-    }
-
-    fn dec_volume_in_flight(&mut self, volume_key: &str, generation: u64) {
-        let k = (volume_key.to_string(), generation);
-        if let Some(count) = self.in_flight_per_volume.get_mut(&k) {
-            if *count <= 1 {
-                self.in_flight_per_volume.remove(&k);
-            } else {
-                *count -= 1;
-            }
+    fn can_start_now(&self, is_fixed_local: bool, slot_key: &str) -> bool {
+        if self.in_flight.contains_key(slot_key) {
+            return false;
         }
-    }
-
-    fn can_start_now(&self, is_fixed_local: bool, volume_key: &str, generation: u64) -> bool {
         if self.live_threads >= self.max_live {
             return false;
         }
         if !is_fixed_local && self.live_non_reserved_threads >= self.max_non_reserved {
             return false;
         }
-        self.volume_in_flight(volume_key, generation) < MAX_IN_FLIGHT_PER_VOLUME
+        true
     }
 
-    fn can_reuse_thread_for(
-        &self,
-        is_fixed_local: bool,
-        volume_key: &str,
-        generation: u64,
-    ) -> bool {
+    fn can_reuse_thread_for(&self, is_fixed_local: bool, slot_key: &str) -> bool {
+        if self.in_flight.contains_key(slot_key) {
+            return false;
+        }
         if !is_fixed_local && self.live_non_reserved_threads >= self.max_non_reserved {
             return false;
         }
-        self.volume_in_flight(volume_key, generation) < MAX_IN_FLIGHT_PER_VOLUME
+        true
     }
 
-    /// Drops dead/cancelled or stale-generation waiters from the pending queue and pops the first
-    /// eligible task.
+    /// Drops dead/cancelled or stale-generation tasks from the pending queue and pops the first
+    /// eligible task whose physical `slot_key` is currently free.
     fn pop_next_eligible(&mut self) -> Option<RunningTask> {
         let mut idx = 0;
         while idx < self.pending.len() {
-            let stale = self.snapshot.is_stale(
-                self.pending[idx].key.volume_key(),
-                self.pending[idx].key.generation(),
-            );
-            if stale {
+            if self
+                .snapshot
+                .is_stale(&self.pending[idx].slot_key, self.pending[idx].generation)
+            {
                 self.pending.remove(idx);
                 continue;
             }
@@ -495,25 +562,25 @@ impl RegistryState {
                 self.pending.remove(idx);
                 continue;
             }
-            let can_run = self.can_reuse_thread_for(
+            if self.can_reuse_thread_for(
                 self.pending[idx].is_fixed_local,
-                self.pending[idx].key.volume_key(),
-                self.pending[idx].key.generation(),
-            );
-            if can_run {
+                &self.pending[idx].slot_key,
+            ) {
                 let task = self.pending.remove(idx)?;
                 self.in_flight.insert(
-                    task.key.clone(),
-                    InFlight {
+                    task.slot_key.clone(),
+                    InFlightTarget {
+                        kind: task.kind,
+                        generation: task.generation,
                         waiters: task.waiters,
                     },
                 );
-                self.inc_volume_in_flight(task.key.volume_key(), task.key.generation());
                 if !task.is_fixed_local {
                     self.live_non_reserved_threads += 1;
                 }
                 return Some(RunningTask {
-                    key: task.key,
+                    slot_key: task.slot_key,
+                    generation: task.generation,
                     is_fixed_local: task.is_fixed_local,
                     work: task.work,
                 });
@@ -543,7 +610,7 @@ pub(crate) fn record_fast_snapshot(volumes: &[Volume]) {
 }
 
 /// Bumps mount generations in the process-wide snapshot when a [`super::VolumeWatcher`] reports
-/// an arrival, removal or general change.
+/// a specific root's arrival or removal.
 pub(crate) fn notify_watcher_event(event: &VolumeEvent) {
     global_registry().notify_event(event);
 }
@@ -562,7 +629,6 @@ impl ProbeRegistry {
                 live_non_reserved_threads: 0,
                 snapshot: MountSnapshot::default(),
                 in_flight: HashMap::new(),
-                in_flight_per_volume: HashMap::new(),
                 pending: VecDeque::new(),
             }),
         })
@@ -595,30 +661,37 @@ impl ProbeRegistry {
             .len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn longest_match_root(&self, path: &Path) -> Option<PathBuf> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot
+            .longest_prefix_match(path)
+            .map(|m| m.root.clone())
+    }
+
     fn submit_volume(
         self: &Arc<Self>,
         vol: Volume,
         slot: usize,
         sink: Weak<dyn WaiterSink>,
         prober: Arc<dyn Fn(Volume) -> Volume + Send + Sync>,
-    ) -> Result<(TargetKey, u64), ()> {
-        let (key, is_fixed_local) = {
+    ) -> Result<(String, u64), ()> {
+        let expected_remote = (vol.status != ProbeStatus::Cached)
+            .then(|| vol.remote_target.clone())
+            .flatten();
+        let (slot_key, kind, generation, is_fixed_local) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let (volume_key, kind, generation, is_fixed_local) =
-                st.snapshot
-                    .resolve_volume(&vol.root, vol.kind, vol.status == ProbeStatus::Cached);
-            (
-                TargetKey::Volume {
-                    volume_key,
-                    kind,
-                    generation,
-                },
-                is_fixed_local,
-            )
+            st.snapshot
+                .resolve_volume(&vol.root, vol.kind, vol.status == ProbeStatus::Cached)
         };
         self.submit(
-            key,
+            slot_key,
+            kind,
+            generation,
             is_fixed_local,
+            expected_remote,
             slot,
             sink,
             Box::new(move || (prober)(vol)),
@@ -631,97 +704,123 @@ impl ProbeRegistry {
         slot: usize,
         sink: Weak<dyn WaiterSink>,
         prober: Box<dyn FnOnce(&Path) -> Volume + Send>,
-    ) -> Result<(TargetKey, u64), ()> {
-        let (key, is_fixed_local) = {
+    ) -> Result<(String, u64), ()> {
+        let (slot_key, kind, generation, is_fixed_local) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let (volume_key, kind, generation, is_fixed_local) = st.snapshot.resolve_path(&path);
-            let path_key = normalize_key(&path);
-            (
-                TargetKey::Path {
-                    path_key,
-                    volume_key,
-                    kind,
-                    generation,
-                },
-                is_fixed_local,
-            )
+            st.snapshot.resolve_path(&path)
         };
         self.submit(
-            key,
+            slot_key,
+            kind,
+            generation,
             is_fixed_local,
+            None,
             slot,
             sink,
             Box::new(move || prober(&path)),
         )
     }
 
-    /// Submits a target probe, deduplicating against already in-flight or queued probes for the
-    /// same `(target, kind, generation)` and enforcing both the process-wide and per-volume caps.
+    /// Submits a probe under its physical `slot_key`:
+    /// - If `slot_key` already has a live thread with matching `(generation, kind)`, attaches as a
+    ///   waiter onto that thread.
+    /// - If `slot_key` already has a live thread with a different generation/kind, NEVER spawns a
+    ///   second thread and NEVER attaches to the obsolete thread: queues behind it so this request
+    ///   runs only after the old thread exits (or times out cleanly at its own deadline).
+    /// - Otherwise starts immediately if the global/lane cap allows, else queues in `pending`.
+    #[allow(clippy::too_many_arguments)]
     fn submit(
         self: &Arc<Self>,
-        key: TargetKey,
+        slot_key: String,
+        kind: Kind,
+        generation: u64,
         is_fixed_local: bool,
+        expected_remote: Option<String>,
         slot: usize,
         sink: Weak<dyn WaiterSink>,
         work: WorkFn,
-    ) -> Result<(TargetKey, u64), ()> {
+    ) -> Result<(String, u64), ()> {
         let id = self.next_waiter_id.fetch_add(1, Ordering::Relaxed);
-        let waiter = Waiter { id, slot, sink };
-
-        let to_spawn = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = st.in_flight.get_mut(&key) {
-                entry.waiters.push(waiter);
-                return Ok((key, id));
-            }
-            if let Some(entry) = st.pending.iter_mut().find(|p| p.key == key) {
-                entry.waiters.push(waiter);
-                return Ok((key, id));
-            }
-            if st.can_start_now(is_fixed_local, key.volume_key(), key.generation()) {
-                st.live_threads += 1;
-                if !is_fixed_local {
-                    st.live_non_reserved_threads += 1;
-                }
-                st.inc_volume_in_flight(key.volume_key(), key.generation());
-                st.in_flight.insert(
-                    key.clone(),
-                    InFlight {
-                        waiters: vec![waiter],
-                    },
-                );
-                Some(RunningTask {
-                    key: key.clone(),
-                    is_fixed_local,
-                    work,
-                })
-            } else {
-                // Reap any cancelled or stale pending tasks before checking the queue cap.
-                let st_mut = &mut *st;
-                let snapshot = &st_mut.snapshot;
-                let mut kept = VecDeque::with_capacity(st_mut.pending.len());
-                for mut p in st_mut.pending.drain(..) {
-                    if snapshot.is_stale(p.key.volume_key(), p.key.generation()) {
-                        continue;
-                    }
-                    p.waiters.retain(|w| w.sink.strong_count() > 0);
-                    if !p.waiters.is_empty() {
-                        kept.push_back(p);
-                    }
-                }
-                st_mut.pending = kept;
-                if st.pending.len() >= MAX_PENDING_PROBES {
-                    return Err(());
-                }
-                st.pending.push_back(PendingTask {
-                    key: key.clone(),
-                    is_fixed_local,
-                    work,
-                    waiters: vec![waiter],
-                });
-                None
-            }
+        let waiter = Waiter {
+            id,
+            slot,
+            expected_remote,
+            sink,
         };
+
+        let to_spawn =
+            {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(active) = st.in_flight.get_mut(&slot_key) {
+                    if active.generation == generation && active.kind == kind {
+                        active.waiters.push(waiter);
+                        return Ok((slot_key, id));
+                    }
+                    // Different generation or kind while an old thread is still live on this physical
+                    // target: never spawn a second thread and never share the obsolete result.
+                    if let Some(p) = st.pending.iter_mut().find(|p| {
+                        p.slot_key == slot_key && p.generation == generation && p.kind == kind
+                    }) {
+                        p.waiters.push(waiter);
+                        return Ok((slot_key, id));
+                    }
+                    Self::reap_pending(&mut st);
+                    if st.pending.len() >= MAX_PENDING_PROBES {
+                        return Err(());
+                    }
+                    st.pending.push_back(PendingTask {
+                        slot_key: slot_key.clone(),
+                        kind,
+                        generation,
+                        is_fixed_local,
+                        work,
+                        waiters: vec![waiter],
+                    });
+                    return Ok((slot_key, id));
+                }
+
+                if let Some(p) = st.pending.iter_mut().find(|p| {
+                    p.slot_key == slot_key && p.generation == generation && p.kind == kind
+                }) {
+                    p.waiters.push(waiter);
+                    return Ok((slot_key, id));
+                }
+
+                if st.can_start_now(is_fixed_local, &slot_key) {
+                    st.live_threads += 1;
+                    if !is_fixed_local {
+                        st.live_non_reserved_threads += 1;
+                    }
+                    st.in_flight.insert(
+                        slot_key.clone(),
+                        InFlightTarget {
+                            kind,
+                            generation,
+                            waiters: vec![waiter],
+                        },
+                    );
+                    Some(RunningTask {
+                        slot_key: slot_key.clone(),
+                        generation,
+                        is_fixed_local,
+                        work,
+                    })
+                } else {
+                    Self::reap_pending(&mut st);
+                    if st.pending.len() >= MAX_PENDING_PROBES {
+                        return Err(());
+                    }
+                    st.pending.push_back(PendingTask {
+                        slot_key: slot_key.clone(),
+                        kind,
+                        generation,
+                        is_fixed_local,
+                        work,
+                        waiters: vec![waiter],
+                    });
+                    None
+                }
+            };
 
         if let Some(task) = to_spawn
             && self.spawn_worker(task).is_err()
@@ -729,12 +828,27 @@ impl ProbeRegistry {
             return Err(());
         }
 
-        Ok((key, id))
+        Ok((slot_key, id))
+    }
+
+    fn reap_pending(st: &mut RegistryState) {
+        let snapshot = &st.snapshot;
+        let mut kept = VecDeque::with_capacity(st.pending.len());
+        for mut p in st.pending.drain(..) {
+            if snapshot.is_stale(&p.slot_key, p.generation) {
+                continue;
+            }
+            p.waiters.retain(|w| w.sink.strong_count() > 0);
+            if !p.waiters.is_empty() {
+                kept.push_back(p);
+            }
+        }
+        st.pending = kept;
     }
 
     fn spawn_worker(self: &Arc<Self>, first: RunningTask) -> io::Result<()> {
         let registry = self.clone();
-        let key_on_err = first.key.clone();
+        let slot_on_err = first.slot_key.clone();
         let fixed_on_err = first.is_fixed_local;
         if let Err(err) = thread::Builder::new()
             .name("mdshared-vol-probe".into())
@@ -743,8 +857,7 @@ impl ProbeRegistry {
             })
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.in_flight.remove(&key_on_err);
-            st.dec_volume_in_flight(key_on_err.volume_key(), key_on_err.generation());
+            st.in_flight.remove(&slot_on_err);
             st.live_threads = st.live_threads.saturating_sub(1);
             if !fixed_on_err {
                 st.live_non_reserved_threads = st.live_non_reserved_threads.saturating_sub(1);
@@ -758,7 +871,8 @@ impl ProbeRegistry {
         loop {
             let mut guard = TaskPanicGuard {
                 registry: &self,
-                key: Some(task.key.clone()),
+                slot_key: Some(task.slot_key.clone()),
+                generation: task.generation,
                 is_fixed_local: task.is_fixed_local,
             };
             let result = (task.work)();
@@ -768,19 +882,14 @@ impl ProbeRegistry {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let waiters = st
                     .in_flight
-                    .remove(&task.key)
+                    .remove(&task.slot_key)
                     .map(|e| e.waiters)
                     .unwrap_or_default();
-                st.dec_volume_in_flight(task.key.volume_key(), task.key.generation());
                 if !task.is_fixed_local {
                     st.live_non_reserved_threads = st.live_non_reserved_threads.saturating_sub(1);
                 }
-                let stale = st
-                    .snapshot
-                    .is_stale(task.key.volume_key(), task.key.generation());
-                if !stale {
-                    st.snapshot.record_probed(&result, task.key.generation());
-                }
+                let stale = st.snapshot.is_stale(&task.slot_key, task.generation)
+                    || st.snapshot.record_probed(&result, task.generation);
                 let next = st.pop_next_eligible();
                 if next.is_none() {
                     st.live_threads = st.live_threads.saturating_sub(1);
@@ -788,11 +897,7 @@ impl ProbeRegistry {
                 (waiters, stale, next)
             };
 
-            if stale {
-                deliver_waiters(waiters, Err(()));
-            } else {
-                deliver_waiters(waiters, Ok(result));
-            }
+            deliver_waiters(waiters, stale, Ok(result));
 
             match next {
                 Some(next_task) => task = next_task,
@@ -801,19 +906,18 @@ impl ProbeRegistry {
         }
     }
 
-    fn finish_panicked(self: &Arc<Self>, key: TargetKey, is_fixed_local: bool) {
+    fn finish_panicked(self: &Arc<Self>, slot_key: String, generation: u64, is_fixed_local: bool) {
         let (waiters, stale, replacement) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let waiters = st
                 .in_flight
-                .remove(&key)
+                .remove(&slot_key)
                 .map(|e| e.waiters)
                 .unwrap_or_default();
-            st.dec_volume_in_flight(key.volume_key(), key.generation());
             if !is_fixed_local {
                 st.live_non_reserved_threads = st.live_non_reserved_threads.saturating_sub(1);
             }
-            let stale = st.snapshot.is_stale(key.volume_key(), key.generation());
+            let stale = st.snapshot.is_stale(&slot_key, generation);
             if let Some(next_task) = st.pop_next_eligible() {
                 (waiters, stale, Some(next_task))
             } else {
@@ -822,59 +926,87 @@ impl ProbeRegistry {
             }
         };
 
-        if !stale {
-            deliver_waiters(waiters, Err(()));
-        }
+        deliver_waiters(waiters, stale, Err(()));
 
         if let Some(next_task) = replacement {
             let _ = self.spawn_worker(next_task);
         }
     }
 
-    fn unregister_many(&self, tickets: &[(TargetKey, u64)]) {
+    fn unregister_many(&self, tickets: &[(String, u64)]) {
         if tickets.is_empty() {
             return;
         }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        for (key, id) in tickets {
-            if let Some(entry) = st.in_flight.get_mut(key) {
+        for (slot_key, id) in tickets {
+            if let Some(entry) = st.in_flight.get_mut(slot_key) {
                 entry.waiters.retain(|w| w.id != *id);
             }
-            if let Some(pos) = st.pending.iter().position(|p| &p.key == key) {
-                st.pending[pos].waiters.retain(|w| w.id != *id);
-                if st.pending[pos].waiters.is_empty() {
-                    st.pending.remove(pos);
+            let mut i = 0;
+            while i < st.pending.len() {
+                if &st.pending[i].slot_key == slot_key {
+                    st.pending[i].waiters.retain(|w| w.id != *id);
+                    if st.pending[i].waiters.is_empty() {
+                        st.pending.remove(i);
+                        continue;
+                    }
                 }
+                i += 1;
             }
         }
     }
 }
 
-fn deliver_waiters(waiters: Vec<Waiter>, result: Result<Volume, ()>) {
+fn deliver_waiters(waiters: Vec<Waiter>, stale: bool, result: Result<Volume, ()>) {
     for waiter in waiters {
-        if let Some(sink) = waiter.sink.upgrade() {
-            sink.deliver(waiter.slot, result.clone());
+        let Some(sink) = waiter.sink.upgrade() else {
+            continue;
+        };
+        if stale {
+            sink.deliver(waiter.slot, Err(()));
+            continue;
+        }
+        match &result {
+            Ok(vol) => {
+                // Discard if a same-kind network replacement changed `remote_target` relative to
+                // what fresh enumeration already observed for this waiter.
+                let remote_mismatch = matches!(
+                    (
+                        waiter.expected_remote.as_deref(),
+                        vol.remote_target.as_deref(),
+                    ),
+                    (Some(expected), Some(actual)) if !eq_remote(expected, actual)
+                );
+                if remote_mismatch {
+                    sink.deliver(waiter.slot, Err(()));
+                } else {
+                    sink.deliver(waiter.slot, Ok(vol.clone()));
+                }
+            }
+            Err(()) => sink.deliver(waiter.slot, Err(())),
         }
     }
 }
 
-/// Ensures a panicking worker thread always releases its process-wide slot and notifies waiters.
+/// Ensures a panicking worker thread always releases its process-wide and per-target slots.
 struct TaskPanicGuard<'a> {
     registry: &'a Arc<ProbeRegistry>,
-    key: Option<TargetKey>,
+    slot_key: Option<String>,
+    generation: u64,
     is_fixed_local: bool,
 }
 
 impl TaskPanicGuard<'_> {
     fn disarm(&mut self) {
-        self.key = None;
+        self.slot_key = None;
     }
 }
 
 impl Drop for TaskPanicGuard<'_> {
     fn drop(&mut self) {
-        if let Some(key) = self.key.take() {
-            self.registry.finish_panicked(key, self.is_fixed_local);
+        if let Some(slot_key) = self.slot_key.take() {
+            self.registry
+                .finish_panicked(slot_key, self.generation, self.is_fixed_local);
         }
     }
 }
@@ -885,7 +1017,7 @@ impl Drop for TaskPanicGuard<'_> {
 
 struct Slot {
     original: Volume,
-    ticket: Option<(TargetKey, u64)>,
+    ticket: Option<(String, u64)>,
     finished: bool,
 }
 
@@ -1004,8 +1136,8 @@ impl WaiterSink for BatchShared {
 
 /// Non-blocking per-volume probe batch backed by a process-wide bounded thread pool
 /// ([`MAX_CONCURRENT_PROBES`] live threads, with [`LOCAL_PROBE_RESERVE`] reserved for known
-/// [`Kind::Fixed`] local drives), per-volume concurrency limits, and generation-scoped
-/// deduplication.
+/// [`Kind::Fixed`] local drives) and a strict limit of one live thread per physical mount root
+/// across all generations.
 pub struct VolumeProbe {
     shared: Arc<BatchShared>,
 }
@@ -1187,7 +1319,7 @@ impl Drop for VolumeProbe {
 struct PathQueryState {
     finished: bool,
     cancelled: bool,
-    ticket: Option<(TargetKey, u64)>,
+    ticket: Option<(String, u64)>,
     result: Option<Volume>,
 }
 
@@ -1260,8 +1392,9 @@ impl WaiterSink for PathQueryShared {
 /// network share).
 ///
 /// Performs no filesystem or OS drive API calls on the caller thread: target classification uses
-/// the in-memory mount snapshot (unclassified targets use the non-reserved pool) and shares the
-/// process-wide and per-volume concurrency caps with [`VolumeProbe`].
+/// the in-memory mount snapshot (searching nested mount roots before drive-letter roots;
+/// uncertain paths run under their own path key in the non-reserved pool) and shares the
+/// process-wide and per-physical-target caps with [`VolumeProbe`].
 pub struct PathVolumeQuery {
     shared: Arc<PathQueryShared>,
 }

@@ -252,9 +252,9 @@ impl Watcher {
         let spawn = thread::Builder::new()
             .name("mdshared-vol-watch".into())
             .spawn(move || {
-                let mut prev: HashSet<(PathBuf, Kind)> = enumerate_fast()
+                let mut prev: HashSet<(PathBuf, Kind, Option<String>)> = enumerate_fast()
                     .into_iter()
-                    .map(|v| (v.root, v.kind))
+                    .map(|v| (v.root, v.kind, v.remote_target))
                     .collect();
 
                 let mut fds = [
@@ -286,22 +286,22 @@ impl Watcher {
                         break;
                     }
                     if (fds[0].revents & (libc::POLLPRI | libc::POLLERR)) != 0 {
-                        let current: HashSet<(PathBuf, Kind)> = enumerate_fast()
+                        let current: HashSet<(PathBuf, Kind, Option<String>)> = enumerate_fast()
                             .into_iter()
-                            .map(|v| (v.root, v.kind))
+                            .map(|v| (v.root, v.kind, v.remote_target))
                             .collect();
                         let mut emitted = false;
-                        for (root, kind) in current.difference(&prev) {
+                        for (root, kind, _) in prev.difference(&current) {
                             emitted = true;
-                            thread_inbox.push(VolumeEvent::Arrived {
+                            thread_inbox.push(VolumeEvent::Removed {
                                 root: Some(root.clone()),
                                 media: *kind == Kind::Optical || *kind == Kind::Removable,
                                 network: kind.is_remote(),
                             });
                         }
-                        for (root, kind) in prev.difference(&current) {
+                        for (root, kind, _) in current.difference(&prev) {
                             emitted = true;
-                            thread_inbox.push(VolumeEvent::Removed {
+                            thread_inbox.push(VolumeEvent::Arrived {
                                 root: Some(root.clone()),
                                 media: *kind == Kind::Optical || *kind == Kind::Removable,
                                 network: kind.is_remote(),

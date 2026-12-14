@@ -32,21 +32,37 @@ the `windows-sys` and `libc` crates already in `mdshared-app`.
 - **Process-wide bounded worker probes with deadlines (`VolumeProbe`, `PathVolumeQuery`).** All
   probes across the process share one scheduler capped at `MAX_CONCURRENT_PROBES = 64` live OS
   threads, with `LOCAL_PROBE_RESERVE = 16` slots reserved exclusively for known `Kind::Fixed`
-  local volumes (network, removable, optical, RAM-disk and unclassified targets share the
-  non-reserved pool so they cannot starve fixed local drives). An in-memory mount snapshot updated
-  by `enumerate_fast`, probe completions and watcher events lets `PathVolumeQuery::start` map
-  paths to their volume with zero filesystem or drive API calls on the caller thread. At most
-  `MAX_IN_FLIGHT_PER_VOLUME = 1` live probe runs per active `(volume, generation)`, so querying
-  many directories on one stalled NFS, SMB, USB or optical mount uses at most one worker thread.
-  Deduplication keys include mount generation (bumped on removal, replacement or kind change) and
-  freshly detected `Kind`, so a replacement drive never attaches to an obsolete hung probe;
-  abandoned old-generation workers keep counting against the global cap until they return and
-  their results are discarded. Waiters detach on timeout, cancellation or drop, so abandoned OS
-  calls never retain a batch or `wake` closure. Batches larger than the live cap queue excess
-  targets and run them on returning workers. Fast local drives report `ProbeStatus::Ready`
-  immediately, while hung drives report `ProbeStatus::NotResponding` at `DEFAULT_PROBE_DEADLINE`
-  (2 s). `PathVolumeQuery` queries `GetVolumePathNameW` + `GetDiskFreeSpaceExW` on Windows,
-  `/proc/self/mountinfo` longest-prefix match + `statvfs` on Linux, and `statfs` on macOS.
+  local volumes (determined from the live mount snapshot, so cache-seeded `Kind::Fixed` rows whose
+  root and kind match fresh enumeration keep their reserved eligibility; network, removable,
+  optical, RAM-disk and unclassified targets share the non-reserved pool).
+  - **One live thread per physical target across all generations:** concurrency is bounded per
+    normalized physical target (mount root string, case-normalised on Windows, or path string for
+    an uncertain path query) *across generations*. If a thread for that target is already running
+    — even an abandoned old-generation one — a new request never spawns a second thread: it
+    attaches as a waiter if generation and kind still match, or queues behind the old thread (and
+    times out as `ProbeStatus::NotResponding` at its own deadline if the old thread stays stuck).
+    When the old thread returns, its slot frees and its result is delivered only to waiters whose
+    generation, kind and expected remote target still match, otherwise discarded.
+  - **Minimal generation bumps & same-kind replacement:** a mount's generation bumps only on an
+    actual change to that root (removal, arrival, `Kind` change, or confirmed `guid` /
+    `remote_target` change). General refreshes and `VolumeEvent::Changed { root: None }` never
+    bump unchanged mounts. Known limit: if a same-kind drive is silently replaced without any
+    watcher event and without a known `guid` or `remote_target`, the OS provides no signal to
+    distinguish it until the in-flight probe completes.
+  - **In-memory mount snapshot & nested mounts (zero caller-thread I/O):** `enumerate_fast`,
+    completed probes (which also teach Windows nested mount roots such as `C:\mnt\archive\`,
+    preserved across drive-letter enumerations while the enclosing drive stays present) and
+    watcher events update an in-memory mount table. `PathVolumeQuery::start` searches longer
+    nested mount roots before drive-letter roots with zero filesystem or drive API calls on the
+    caller thread; uncertain path queries (such as an uncached Windows subdirectory under `C:\` or
+    an unknown drive letter) run under their own path key in the non-reserved pool until
+    resolved.
+  - **No retained batches or wakes:** workers hold only weak waiter handles detached on timeout,
+    cancellation or drop. Batches larger than the live cap queue excess targets onto returning
+    workers. Fast local drives report `ProbeStatus::Ready` immediately; hung drives report
+    `ProbeStatus::NotResponding` at `DEFAULT_PROBE_DEADLINE` (2 s). `PathVolumeQuery` queries
+    `GetVolumePathNameW` + `GetDiskFreeSpaceExW` on Windows, `/proc/self/mountinfo`
+    longest-prefix match + `statvfs` on Linux, and `statfs` on macOS.
 - **Stable identity (`Volume::id`, `Volume::same_volume`, `find_same_volume`).** On Windows,
   local volumes are identified by `GetVolumeNameForVolumeMountPointW` (`\\?\Volume{...}\`), so
   the same USB stick is recognised if it reappears under another drive letter and a different
@@ -66,11 +82,13 @@ the `windows-sys` and `libc` crates already in `mdshared-app`.
   - Windows: `VolumeWatcher::start` spawns a dedicated STA thread and returns immediately (never
     blocking on Win32 window creation or Explorer's `SHChangeNotifyRegister`); if background
     setup fails or the message loop exits unexpectedly, it queues `VolumeEvent::WatcherFailed`
-    and wakes the caller. The owning thread is solely responsible for teardown (unpublishing
-    `hwnd` under the handle lock before deregistering `SHChangeNotify`, detaching userdata and
-    destroying the window on every exit path, while `Drop` posts `WM_QUIT_WATCH` under that same
-    lock so a destroyed or recycled `HWND` is never posted to). The hidden top-level message
-    window listens to `WM_DEVICECHANGE` (`DBT_DEVICEARRIVAL`, `DBT_DEVICEREMOVECOMPLETE`, and
+    and wakes the caller. The thread waits on both a manual-reset Win32 shutdown event and window
+    messages via `MsgWaitForMultipleObjects` (draining messages with `PeekMessageW`), so shutdown
+    never depends on `PostMessageW` succeeding (while `Drop` signals the event and keeps
+    `PostMessageW` as an extra nudge under the handle lock). The owning thread is solely
+    responsible for teardown, unpublishing `hwnd` under the handle lock before deregistering
+    `SHChangeNotify`, detaching userdata and destroying the window on every exit path. The hidden
+    top-level message window listens to `WM_DEVICECHANGE` (`DBT_DEVICEARRIVAL`, `DBT_DEVICEREMOVECOMPLETE`, and
     `DBT_DEVNODES_CHANGED` diffed against the previous `GetLogicalDrives` mask before storing
     the new mask) plus `SHChangeNotifyRegister` (`CSIDL_DRIVES`, `SHCNRF_NewDelivery`) for drive,
     media, network share and free-space notifications.

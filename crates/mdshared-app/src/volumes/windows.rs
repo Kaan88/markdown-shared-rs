@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, ERROR_CONNECTION_UNAVAIL, ERROR_MORE_DATA, HANDLE, HWND, LPARAM,
-    LRESULT, MAX_PATH, NO_ERROR, WPARAM,
+    CloseHandle, ERROR_CLASS_ALREADY_EXISTS, ERROR_CONNECTION_UNAVAIL, ERROR_MORE_DATA, HANDLE,
+    HWND, LPARAM, LRESULT, MAX_PATH, NO_ERROR, WAIT_OBJECT_0, WPARAM,
 };
 use windows_sys::Win32::NetworkManagement::WNet::WNetGetConnectionW;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -34,6 +34,7 @@ use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, 
 use windows_sys::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetThreadErrorMode,
 };
+use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
     CSIDL_DRIVES, ILFree, SHCNE_DRIVEADD, SHCNE_DRIVEADDGUI, SHCNE_DRIVEREMOVED, SHCNE_FREESPACE,
@@ -46,9 +47,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE,
     DBT_DEVNODES_CHANGED, DBT_DEVTYP_VOLUME, DBTF_MEDIA, DBTF_NET, DEV_BROADCAST_HDR,
     DEV_BROADCAST_VOLUME, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-    GetClassInfoExW, GetMessageW, GetWindowLongPtrW, IsWindow, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassW, SetWindowLongPtrW, TranslateMessage, WM_APP, WM_DESTROY, WM_DEVICECHANGE,
-    WM_NCCREATE, WNDCLASSEXW, WNDCLASSW, WS_OVERLAPPED,
+    GetClassInfoExW, GetWindowLongPtrW, IsWindow, MSG, MsgWaitForMultipleObjects, PM_REMOVE,
+    PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, SetWindowLongPtrW,
+    TranslateMessage, WM_APP, WM_DESTROY, WM_DEVICECHANGE, WM_NCCREATE, WM_QUIT, WNDCLASSEXW,
+    WNDCLASSW, WS_OVERLAPPED,
 };
 
 use super::worker::{leading_drive_letter, unc_share_root};
@@ -743,6 +745,49 @@ struct WindowHandle {
     closed: bool,
 }
 
+/// Manual-reset Win32 event shared between [`Watcher`] and its STA thread so shutdown wakes
+/// `MsgWaitForMultipleObjects` directly and never depends on `PostMessageW` succeeding.
+struct ShutdownEvent(HANDLE);
+
+// SAFETY: a Win32 Event kernel object is thread-safe for `SetEvent` and
+// `MsgWaitForMultipleObjects`, and `CloseHandle` runs only once when the last `Arc` drops.
+unsafe impl Send for ShutdownEvent {}
+// SAFETY: see above.
+unsafe impl Sync for ShutdownEvent {}
+
+impl ShutdownEvent {
+    fn new() -> io::Result<Arc<ShutdownEvent>> {
+        // SAFETY: creates an unnamed manual-reset, initially non-signaled event.
+        let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Arc::new(ShutdownEvent(handle)))
+    }
+
+    fn signal(&self) {
+        // SAFETY: `self.0` is a live Event handle owned by `Arc<ShutdownEvent>`.
+        unsafe {
+            SetEvent(self.0);
+        }
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for ShutdownEvent {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is owned exclusively by this `ShutdownEvent` (last `Arc` dropped).
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 struct ExitGuard(Arc<(Mutex<bool>, Condvar)>);
 
@@ -758,6 +803,7 @@ impl Drop for ExitGuard {
 pub(crate) struct Watcher {
     inbox: Arc<EventInbox>,
     handle: Arc<Mutex<WindowHandle>>,
+    shutdown: Arc<ShutdownEvent>,
     #[cfg(test)]
     exited: Arc<(Mutex<bool>, Condvar)>,
 }
@@ -768,6 +814,8 @@ impl Watcher {
     /// fails or the message loop exits unexpectedly, [`VolumeEvent::WatcherFailed`] is pushed and
     /// `wake` is called.
     pub(crate) fn start(wake: Box<dyn Fn() + Send + Sync>) -> io::Result<Watcher> {
+        let shutdown = ShutdownEvent::new()?;
+        let thread_shutdown = shutdown.clone();
         let inbox = EventInbox::new(wake);
         let thread_inbox = inbox.clone();
         let handle = Arc::new(Mutex::new(WindowHandle {
@@ -865,12 +913,45 @@ impl Watcher {
                         .unwrap_or_else(|e| e.into_inner())
                         .closed;
                     if !closed_during_reg {
-                        // SAFETY: standard Win32 message loop for the hidden window on this thread.
-                        unsafe {
-                            let mut msg: MSG = std::mem::zeroed();
-                            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                                TranslateMessage(&msg);
-                                DispatchMessageW(&msg);
+                        let event_handle = thread_shutdown.raw();
+                        // Wait on BOTH the manual-reset shutdown event and window messages so
+                        // shutdown never depends on `PostMessageW` succeeding.
+                        loop {
+                            // SAFETY: `event_handle` is owned by `thread_shutdown` for this loop.
+                            let wait = unsafe {
+                                MsgWaitForMultipleObjects(
+                                    1,
+                                    &event_handle,
+                                    0,
+                                    INFINITE,
+                                    QS_ALLINPUT,
+                                )
+                            };
+                            if wait == WAIT_OBJECT_0 {
+                                break;
+                            }
+                            if wait != WAIT_OBJECT_0 + 1 {
+                                // `WAIT_FAILED` or unexpected return: exit and report failure if
+                                // not explicitly closed.
+                                break;
+                            }
+                            let mut quit = false;
+                            // SAFETY: drains all queued messages for this thread.
+                            unsafe {
+                                let mut msg: MSG = std::mem::zeroed();
+                                while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE)
+                                    != 0
+                                {
+                                    if msg.message == WM_QUIT {
+                                        quit = true;
+                                        break;
+                                    }
+                                    TranslateMessage(&msg);
+                                    DispatchMessageW(&msg);
+                                }
+                            }
+                            if quit {
+                                break;
                             }
                         }
                     }
@@ -908,6 +989,7 @@ impl Watcher {
         Ok(Watcher {
             inbox,
             handle,
+            shutdown,
             #[cfg(test)]
             exited,
         })
@@ -928,10 +1010,13 @@ impl Drop for Watcher {
         self.inbox.close();
         let mut h = self.handle.lock().unwrap_or_else(|e| e.into_inner());
         h.closed = true;
+        // Signal the manual-reset shutdown event first so `MsgWaitForMultipleObjects` always
+        // wakes even if `PostMessageW` fails or the message queue is full.
+        self.shutdown.signal();
         if h.hwnd != 0 {
             // SAFETY: `h.hwnd` is guaranteed alive while we hold `self.handle`, because the
             // owning thread acquires `self.handle` and clears `h.hwnd = 0` before calling
-            // `DestroyWindow`. `PostMessageW` is non-blocking and thread-safe.
+            // `DestroyWindow`. Kept as an extra nudge alongside `self.shutdown.signal()`.
             unsafe {
                 PostMessageW(h.hwnd as HWND, WM_QUIT_WATCH, 0, 0);
             }
