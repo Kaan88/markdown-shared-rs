@@ -2249,6 +2249,73 @@ fn background_snapshot_seeding_dedupes_in_flight_and_retries_after_empty_enumera
     assert_eq!(after_called.load(Ordering::Relaxed), 0);
 }
 
+#[test]
+fn cross_root_path_query_refines_unconfirmed_fast_enum_kind_but_rejects_confirmed_guid_conflict() {
+    let registry = ProbeRegistry::new(8, 2);
+    // Fast enumeration on Linux skips sysfs, so a USB drive at `/mnt/archive` starts as
+    // preliminary `Kind::Fixed` (unconfirmed).
+    registry.record_snapshot(&[
+        Volume::fast(PathBuf::from("/"), Kind::Fixed),
+        Volume::fast(PathBuf::from("/mnt/archive"), Kind::Fixed),
+    ]);
+
+    // A symlink `/home/user/archive-link` lexically matches `/`, resolves `/mnt/archive`, reads
+    // sysfs -> `Kind::Removable` with confirmed GUID: must be accepted (not rejected as stale).
+    let mut refine_q = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from("/home/user/archive-link"),
+        Duration::from_secs(2),
+        || {},
+        Box::new(|_| {
+            let mut v = Volume::fast(PathBuf::from("/mnt/archive"), Kind::Removable);
+            v.guid = Some("uuid-usb-1".into());
+            v.identity_confirmed = true;
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !refine_q.running()));
+    let got = refine_q.take().unwrap();
+    assert_eq!(got.status, ProbeStatus::Ready);
+    assert_eq!(got.kind, Kind::Removable);
+    assert_eq!(got.guid.as_deref(), Some("uuid-usb-1"));
+    assert_eq!(
+        registry
+            .confirmed_guid_for(Path::new("/mnt/archive"))
+            .as_deref(),
+        Some("uuid-usb-1")
+    );
+
+    // Once `/mnt/archive` has a confirmed GUID, a cross-root query returning a conflicting
+    // confirmed GUID must still be rejected without overwriting `uuid-usb-1`.
+    let mut conflict_q = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from("/home/user/other-archive-link"),
+        Duration::from_secs(2),
+        || {},
+        Box::new(|_| {
+            let mut v = Volume::fast(PathBuf::from("/mnt/archive"), Kind::Removable);
+            v.guid = Some("uuid-old-usb".into());
+            v.identity_confirmed = true;
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !conflict_q.running()));
+    assert_eq!(conflict_q.take().unwrap().status, ProbeStatus::Unavailable);
+    assert_eq!(
+        registry
+            .confirmed_guid_for(Path::new("/mnt/archive"))
+            .as_deref(),
+        Some("uuid-usb-1")
+    );
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0
+    }));
+}
+
 // -----------------------------------------------------------------------------------------------
 // Windows-only real OS enumeration, probe, single-path query and watcher tests
 // -----------------------------------------------------------------------------------------------

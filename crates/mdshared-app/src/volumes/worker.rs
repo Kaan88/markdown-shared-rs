@@ -90,6 +90,9 @@ struct KnownMount {
     root: PathBuf,
     root_key: String,
     kind: Kind,
+    /// True once a completed probe has confirmed `kind` (false when only from `enumerate_fast`,
+    /// e.g. Linux `/proc/self/mountinfo` which skips sysfs removable detection).
+    kind_confirmed: bool,
     generation: u64,
     /// True when added by `enumerate_fast`, false when learned from a probe (e.g. a Windows
     /// nested NTFS mount point `C:\mnt\archive\`) so drive-letter `enumerate_fast` keeps it.
@@ -189,6 +192,7 @@ impl MountSnapshot {
                     root,
                     root_key: key,
                     kind,
+                    kind_confirmed: false,
                     generation,
                     from_fast_enum: true,
                     confirmed_guid,
@@ -271,15 +275,18 @@ impl MountSnapshot {
             guid_diff || remote_diff
         });
 
-        let kind_changed = prev.is_some_and(|existing| existing.kind != vol.kind);
-
-        // If a query started before `key` was known (`!same_gen_root`) and `key` has since been
-        // discovered with a conflicting kind or confirmed identity, reject this late result
-        // rather than overwriting the newer mount's identity.
-        if !same_gen_root && prev.is_some() && (kind_changed || identity_changed) {
+        // If a query started before `key` was known (`!same_gen_root`) and `key` already has a
+        // conflicting CONFIRMED identity (`guid` / `remote_target` from a completed probe),
+        // reject this late result rather than overwriting the newer mount's identity. A
+        // preliminary `Kind` from fast enumeration may still be refined when no invalidation
+        // happened in between.
+        if !same_gen_root && identity_changed {
             return true;
         }
 
+        let confirmed_kind_changed = prev.is_some_and(|existing| {
+            existing.kind_confirmed && existing.kind != vol.kind && vol.kind != Kind::Unknown
+        });
         let from_fast_enum = prev.is_some_and(|existing| existing.from_fast_enum);
         let confirmed_guid = if vol.identity_confirmed {
             vol.guid.clone()
@@ -292,7 +299,7 @@ impl MountSnapshot {
             prev.and_then(|e| e.confirmed_remote.clone())
         };
 
-        let generation = if kind_changed || identity_changed {
+        let generation = if confirmed_kind_changed || identity_changed {
             self.bump_gen()
         } else if prev.is_none() {
             match self.last_gen.get(&key).copied() {
@@ -310,6 +317,7 @@ impl MountSnapshot {
                 root: vol.root.clone(),
                 root_key: key,
                 kind: vol.kind,
+                kind_confirmed: vol.kind != Kind::Unknown,
                 generation,
                 from_fast_enum,
                 confirmed_guid,
@@ -352,6 +360,7 @@ impl MountSnapshot {
                         root: root.to_path_buf(),
                         root_key: key.clone(),
                         kind,
+                        kind_confirmed: false,
                         generation: g,
                         from_fast_enum: true,
                         confirmed_guid: None,
@@ -369,6 +378,7 @@ impl MountSnapshot {
                             root: root.to_path_buf(),
                             root_key: key.clone(),
                             kind,
+                            kind_confirmed: false,
                             generation: g,
                             from_fast_enum: true,
                             confirmed_guid: None,
