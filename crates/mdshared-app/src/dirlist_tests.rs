@@ -869,3 +869,427 @@ fn a_thousand_changes_on_a_hundred_thousand_entries_are_quick() {
         "1,000 changes on 100,000 entries took {elapsed:?}"
     );
 }
+
+#[test]
+fn streaming_batches_arrive_before_completion_and_their_union_equals_the_full_listing() {
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    use std::sync::{Arc, mpsc};
+
+    let d = Dir::new("stream-before-complete");
+    d.dir("sub");
+    for i in 0..8 {
+        d.file(&format!("f{i}.txt"), b"hello");
+    }
+
+    let (batch_sent_tx, batch_sent_rx) = mpsc::channel::<()>();
+    let (resume_tx, resume_rx) = mpsc::channel::<()>();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let woken = wakes.clone();
+    let dir_for_work = d.0.clone();
+
+    let options = BatchOptions::new().with_max_entries(3).with_max_wait(None);
+    let mut job = FolderRead::start_streaming_with(
+        d.0.clone(),
+        options,
+        move || {
+            woken.fetch_add(1, AtomicOrdering::Relaxed);
+        },
+        move |cancel, opts, on_batch, on_error| {
+            let listing = fs::read_dir(&dir_for_work)?;
+            let mut paused = false;
+            let mut wrapped_batch = |batch: Vec<Entry>| {
+                on_batch(batch);
+                if !paused {
+                    paused = true;
+                    let _ = batch_sent_tx.send(());
+                    let _ = resume_rx.recv_timeout(Duration::from_secs(5));
+                }
+            };
+            let entries = folder_read::read_iter_streaming(
+                listing.map(|item| item.and_then(|de| read_entry_checked(&de))),
+                cancel,
+                opts,
+                &mut Instant::now,
+                &mut wrapped_batch,
+                on_error,
+            );
+            Ok(entries)
+        },
+    )
+    .unwrap();
+
+    // Wait for the first batch to be flushed while the worker is still blocked mid-read.
+    batch_sent_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first batch arrives before completion");
+    assert!(
+        job.running(),
+        "the worker is still running when the first batch arrives"
+    );
+
+    let early = job.take_events();
+    assert_eq!(early.len(), 1, "one batch arrived before completion");
+    let mut streamed = Vec::new();
+    match &early[0] {
+        ReadEvent::Batch { id, entries } => {
+            assert_eq!(*id, job.id());
+            assert_eq!(entries.len(), 3, "first batch honours max_entries");
+            streamed.extend(entries.iter().cloned());
+        }
+        other => panic!("expected early Batch, got {other:?}"),
+    }
+    assert!(
+        job.take().is_none(),
+        "full listing is not ready before completion"
+    );
+
+    // Let the worker finish reading the remaining entries.
+    resume_tx.send(()).unwrap();
+    wait_until(|| !job.running());
+
+    let rest = job.take_events();
+    let mut saw_complete = None;
+    for event in rest {
+        assert_eq!(event.id(), job.id());
+        match event {
+            ReadEvent::Batch { entries, .. } => {
+                assert!(!entries.is_empty());
+                assert!(entries.len() <= 3);
+                streamed.extend(entries);
+            }
+            ReadEvent::Complete { total, .. } => {
+                assert!(saw_complete.is_none(), "Complete is sent once");
+                saw_complete = Some(total);
+            }
+            ReadEvent::Error { error, .. } => panic!("unexpected error: {error}"),
+        }
+    }
+    assert_eq!(saw_complete, Some(9), "1 subfolder + 8 files");
+    assert!(
+        job.take_events().is_empty(),
+        "no further events after Complete"
+    );
+    assert!(
+        wakes.load(AtomicOrdering::Relaxed) >= 2,
+        "woken for batches and completion"
+    );
+
+    // Full listing is immediately available after Complete and matches the union of batches.
+    let (dir, full) = job
+        .take_checked()
+        .expect("full listing is available after Complete");
+    assert_eq!(dir, d.0);
+    let full = full.expect("read succeeded");
+    assert_eq!(streamed, full, "union of batches equals the full listing");
+    assert!(
+        job.take().is_none(),
+        "full listing is still handed over once"
+    );
+}
+
+#[test]
+fn streaming_batch_size_limits_and_time_slice_hold() {
+    let d = Dir::new("stream-limits");
+    for i in 0..10 {
+        d.file(&format!("item{i:02}.txt"), b"data");
+    }
+
+    // Batch size of 3 over 10 files -> batches of 3, 3, 3, 1.
+    let options = BatchOptions::default()
+        .with_max_entries(3)
+        .with_max_wait(None);
+    assert_eq!(options.max_entries(), 3);
+    assert_eq!(options.max_wait(), None);
+
+    let mut job = FolderRead::start_streaming(d.0.clone(), options, || {}).unwrap();
+    let mut sizes = Vec::new();
+    let mut union = Vec::new();
+    let mut completed = false;
+    wait_until(|| {
+        for event in job.take_events() {
+            assert_eq!(event.id(), job.id());
+            match event {
+                ReadEvent::Batch { entries, .. } => {
+                    assert!(!entries.is_empty());
+                    assert!(entries.len() <= 3);
+                    sizes.push(entries.len());
+                    union.extend(entries);
+                }
+                ReadEvent::Complete { total, .. } => {
+                    assert_eq!(total, 10);
+                    completed = true;
+                }
+                ReadEvent::Error { error, .. } => panic!("unexpected error: {error}"),
+            }
+        }
+        completed
+    });
+    assert_eq!(sizes, [3, 3, 3, 1]);
+    let (_, full) = job.take().expect("full listing ready after Complete");
+    assert_eq!(union, full);
+
+    // A batch size of 0 is clamped to 1 so streaming always progresses without empty batches.
+    let zero_opts = BatchOptions::new().with_max_entries(0).with_max_wait(None);
+    assert_eq!(zero_opts.max_entries(), 1);
+    let mut job = FolderRead::start_streaming(d.0.clone(), zero_opts, || {}).unwrap();
+    let mut batch_count = 0;
+    let mut completed = false;
+    wait_until(|| {
+        for event in job.take_events() {
+            match event {
+                ReadEvent::Batch { entries, .. } => {
+                    assert_eq!(entries.len(), 1);
+                    batch_count += 1;
+                }
+                ReadEvent::Complete { total, .. } => {
+                    assert_eq!(total, 10);
+                    completed = true;
+                }
+                ReadEvent::Error { error, .. } => panic!("unexpected error: {error}"),
+            }
+        }
+        completed
+    });
+    assert_eq!(batch_count, 10);
+
+    // Time-slice flushing tested deterministically on a manual clock (no sleeps).
+    let base = Instant::now();
+    let ticks = [
+        base,
+        base + Duration::from_millis(5),
+        base + Duration::from_millis(20),
+        base + Duration::from_millis(25),
+        base + Duration::from_millis(26),
+    ];
+    let mut tick_i = 0usize;
+    let mut now = || {
+        let t = ticks[tick_i.min(ticks.len() - 1)];
+        tick_i += 1;
+        t
+    };
+    let items = (0..5).map(|i| Ok(entry(&format!("t{i}"), Kind::File, i as u64, None)));
+    let mut batches = Vec::new();
+    let all = folder_read::read_iter_streaming(
+        items,
+        &|| false,
+        BatchOptions::new()
+            .with_max_entries(100)
+            .with_max_wait(Some(Duration::from_millis(16))),
+        &mut now,
+        &mut |b| batches.push(b.len()),
+        &mut |e| panic!("unexpected error: {e}"),
+    );
+    assert_eq!(all.len(), 5);
+    // Entry 0 starts at 0ms, entry 1 at 5ms, entry 2 at 20ms (>=16ms -> flush 3);
+    // entries 3 and 4 arrive at 25ms and 26ms (<16ms -> flushed together at end as 2).
+    assert_eq!(batches, [3, 2]);
+}
+
+#[test]
+fn a_cancelled_or_superseded_streaming_read_sends_nothing_more() {
+    use std::sync::mpsc;
+
+    let d = Dir::new("stream-cancel");
+    for i in 0..8 {
+        d.file(&format!("f{i}.txt"), b"x");
+    }
+
+    // 1. Mid-read cancel: first batch arrives, then caller cancels; no further batches or Complete.
+    let (batch_sent_tx, batch_sent_rx) = mpsc::channel::<()>();
+    let (resume_tx, resume_rx) = mpsc::channel::<()>();
+    let dir_for_work = d.0.clone();
+    let mut job = FolderRead::start_streaming_with(
+        d.0.clone(),
+        BatchOptions::new().with_max_entries(2).with_max_wait(None),
+        || {},
+        move |cancel, opts, on_batch, on_error| {
+            let listing = fs::read_dir(&dir_for_work)?;
+            let mut paused = false;
+            let mut wrapped_batch = |batch: Vec<Entry>| {
+                on_batch(batch);
+                if !paused {
+                    paused = true;
+                    let _ = batch_sent_tx.send(());
+                    let _ = resume_rx.recv_timeout(Duration::from_secs(5));
+                }
+            };
+            let entries = folder_read::read_iter_streaming(
+                listing.map(|item| item.and_then(|de| read_entry_checked(&de))),
+                cancel,
+                opts,
+                &mut Instant::now,
+                &mut wrapped_batch,
+                on_error,
+            );
+            Ok(entries)
+        },
+    )
+    .unwrap();
+
+    batch_sent_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first batch arrives");
+    let first = job.take_events();
+    assert_eq!(first.len(), 1);
+    job.cancel();
+    resume_tx.send(()).unwrap();
+    wait_until(|| !job.running());
+    assert!(
+        job.take_events().is_empty(),
+        "a cancelled read delivers no further batches or Complete"
+    );
+    assert!(
+        job.take().is_none(),
+        "a cancelled read delivers no full listing"
+    );
+    assert!(job.take_checked().is_none());
+
+    // 2. Superseded read: each FolderRead gets a distinct ReadId so callers can drop stale events.
+    let mut old_read = FolderRead::start_streaming(
+        d.0.clone(),
+        BatchOptions::new().with_max_entries(2).with_max_wait(None),
+        || {},
+    )
+    .unwrap();
+    let mut new_read = FolderRead::start_streaming(
+        d.0.clone(),
+        BatchOptions::new().with_max_entries(2).with_max_wait(None),
+        || {},
+    )
+    .unwrap();
+    assert_ne!(old_read.id(), new_read.id());
+    assert!(new_read.id().get() > old_read.id().get());
+
+    let current_id = new_read.id();
+    old_read.cancel();
+    wait_until(|| !old_read.running() && !new_read.running());
+
+    // Any stale event from old_read is empty after cancel; even if events were drained beforehand,
+    // comparing `event.id() == current_id` filters out superseded reads.
+    assert!(old_read.take_events().is_empty());
+    let accepted: Vec<ReadEvent> = new_read
+        .take_events()
+        .into_iter()
+        .filter(|e| e.id() == current_id)
+        .collect();
+    assert!(
+        accepted
+            .iter()
+            .any(|e| matches!(e, ReadEvent::Complete { total: 8, .. })),
+        "the current read completes with all 8 entries"
+    );
+}
+
+#[test]
+fn streaming_reports_mid_read_and_open_errors() {
+    let d = Dir::new("stream-errors");
+    d.file("good1.txt", b"a");
+    d.file("good2.txt", b"b");
+    d.file("good3.txt", b"c");
+
+    // 1. Mid-read I/O error: reported as ReadEvent::Error while remaining entries still stream.
+    let dir_for_work = d.0.clone();
+    let mut job = FolderRead::start_streaming_with(
+        d.0.clone(),
+        BatchOptions::new().with_max_entries(2).with_max_wait(None),
+        || {},
+        move |cancel, opts, on_batch, on_error| {
+            let listing = fs::read_dir(&dir_for_work)?;
+            let mut injected = false;
+            let iter = listing.flat_map(move |item| {
+                let mut out = Vec::new();
+                if !injected {
+                    injected = true;
+                    out.push(Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "injected mid-read error",
+                    )));
+                }
+                out.push(item.and_then(|de| read_entry_checked(&de)));
+                out
+            });
+            let entries = folder_read::read_iter_streaming(
+                iter,
+                cancel,
+                opts,
+                &mut Instant::now,
+                on_batch,
+                on_error,
+            );
+            Ok(entries)
+        },
+    )
+    .unwrap();
+    wait_until(|| !job.running());
+
+    let events = job.take_events();
+    let mut error_kinds = Vec::new();
+    let mut streamed = Vec::new();
+    let mut complete_total = None;
+    for event in events {
+        assert_eq!(event.id(), job.id());
+        match event {
+            ReadEvent::Batch { entries, .. } => streamed.extend(entries),
+            ReadEvent::Error { error, .. } => error_kinds.push(error.kind()),
+            ReadEvent::Complete { total, .. } => complete_total = Some(total),
+        }
+    }
+    assert_eq!(error_kinds, [io::ErrorKind::PermissionDenied]);
+    assert_eq!(complete_total, Some(3));
+    assert_eq!(streamed.len(), 3);
+    let (_, full) = job.take_checked().expect("result available after Complete");
+    assert_eq!(full.unwrap(), streamed);
+
+    // 2. Folder-open error: reported as ReadEvent::Error followed by Complete, and take_checked
+    //    returns the folder's Err.
+    let missing = d.0.join("missing");
+    let mut job =
+        FolderRead::start_streaming(missing.clone(), BatchOptions::default(), || {}).unwrap();
+    wait_until(|| !job.running());
+    let events = job.take_events();
+    assert_eq!(events.len(), 2, "Error then Complete: {events:?}");
+    assert!(matches!(
+        &events[0],
+        ReadEvent::Error { id, error }
+            if *id == job.id() && error.kind() == io::ErrorKind::NotFound
+    ));
+    assert!(matches!(
+        &events[1],
+        ReadEvent::Complete { id, total: 0 } if *id == job.id()
+    ));
+    let (dir, result) = job
+        .take_checked()
+        .expect("take_checked returns the open error");
+    assert_eq!(dir, missing);
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+}
+
+#[test]
+fn streaming_an_empty_folder_and_non_streaming_reads_behave_cleanly() {
+    let d = Dir::new("stream-empty");
+
+    // Empty folder: no empty Batch, just Complete { total: 0 }, then empty full listing.
+    let mut job = FolderRead::start_streaming(d.0.clone(), BatchOptions::default(), || {}).unwrap();
+    wait_until(|| !job.running());
+    let events = job.take_events();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        &events[0],
+        ReadEvent::Complete { id, total: 0 } if *id == job.id()
+    ));
+    let (_, entries) = job.take().expect("empty listing available");
+    assert!(entries.is_empty());
+
+    // Existing non-streaming FolderRead::start is unchanged: take_events returns empty and does
+    // not interfere with take / take_checked.
+    d.file("one.txt", b"1");
+    let mut plain = FolderRead::start(d.0.clone(), || {}).unwrap();
+    assert!(plain.id().get() > 0);
+    wait_until(|| !plain.running());
+    assert!(plain.take_events().is_empty());
+    let (dir, entries) = plain.take().expect("plain FolderRead still delivers once");
+    assert_eq!(dir, d.0);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "one.txt");
+    assert!(plain.take().is_none());
+}

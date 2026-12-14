@@ -125,6 +125,12 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
+- **mdshared-app**. `dirlist::FolderRead` can stream usable entry batches and mid-read errors
+  while reading a folder, tagged with a unique `ReadId` so callers can drop events from superseded
+  reads, followed by `ReadEvent::Complete` once the full listing is ready for `take` /
+  `take_checked`. **[opt-in: `FolderRead::start_streaming(dir, BatchOptions, wake)` and
+  `FolderRead::take_events`]**
+
 - **mdshared-ui**. Frosted menus can show pointer hover with just the usual fading fill. Keyboard
   highlights retain the low-contrast cue. **[opt-in: `Glass::with_pointer_hover_fill_only()`]**
   [Feature note](features/menu-glass-pointer-hover.md).
