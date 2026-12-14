@@ -1,11 +1,11 @@
-# Checks on every push to main, feat/linux or f/macos and every pull request: formatting, clippy
-# (warnings are errors) and the tests, on Linux, Windows and Apple Silicon. Intel macOS runs
-# only on pushes to main.
+# Checks on every push to main and every pull request: formatting, clippy (warnings are errors)
+# and the tests, on Linux and Windows. macOS (Apple Silicon, plus Intel on pushes to main) and
+# its AppKit smoke test run on pushes to main and manual dispatch, not on pull requests.
 name: ci
 
 on:
   push:
-    branches: [main, feat/linux, f/macos]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -287,6 +287,7 @@ jobs:
       - run: cargo test --release -p mdshared-ui --features host --example webview_child
 
   macos:
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -327,6 +328,7 @@ jobs:
 
   # Keep the real-window probe independent of the workspace release tests.
   macos-appkit-smoke:
+    if: github.event_name != 'pull_request'
     runs-on: macos-15
     timeout-minutes: 20
     steps:
