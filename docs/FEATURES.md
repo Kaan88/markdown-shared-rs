@@ -147,6 +147,7 @@ requests adding different features do not touch the same lines.
 - [mdmix-glyphs.md](features/mdmix-glyphs.md): Seven glyphs from mdmix: `MUTED` (the speaker's twin), `MIC`, `MIXER`, `CHIP`, `WAVE`, `BULB`, `CHAIN`
 - [menu-access-keys.md](features/menu-access-keys.md): Access keys in menus
 - [menu-frosted.md](features/menu-frosted.md): Frosted menus: the window's content under a menu, blurred and tinted (`menu::Glass`, `gfx::Blurred`, `under_changed`)
+- [menu-glass-pointer-hover.md](features/menu-glass-pointer-hover.md): Fill-only pointer hover on frosted menus, with the contrast cue kept for keyboard highlights
 - [menu-key.md](features/menu-key.md): The Menu key (`host::Event::MenuKey`, `keys::is_menu_key`, `keys::opens_context_menu`)
 - [menu-radio-marks.md](features/menu-radio-marks.md): Radio marks for menu choices
 - [menu-strip-joined.md](features/menu-strip-joined.md): The menu bar's open title drawn as a tab of its menu (`MenuStrip::joined`)

@@ -125,6 +125,10 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
+- **mdshared-ui**. Frosted menus can show pointer hover with just the usual fading fill. Keyboard
+  highlights retain the low-contrast cue. **[opt-in: `Glass::with_pointer_hover_fill_only()`]**
+  [Feature note](features/menu-glass-pointer-hover.md).
+
 - `<merge>` **mdshared-app** batches carry-enabled Move transfers whose reviewed links need
   no edit. Signed-v1 Undo preview resolves link dependency paths once and follows them
   without repeatedly probing the remaining notes. [Library and run writes](features/release-library-run-writes.md).

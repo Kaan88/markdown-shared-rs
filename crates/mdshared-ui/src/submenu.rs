@@ -786,10 +786,13 @@ impl<T: Clone> Cascade<T> {
     }
 
     /// What is drawn of the state: which submenus are open and which rows are lit.
-    fn lit(&self) -> (Vec<usize>, Vec<Option<usize>>) {
+    fn lit(&self) -> (Vec<usize>, Vec<(Option<usize>, bool)>) {
         (
             self.path.clone(),
-            self.menus.iter().map(|m| m.hover).collect(),
+            self.menus
+                .iter()
+                .map(|m| (m.hover, m.pointer_hover_fill_only()))
+                .collect(),
         )
     }
 
@@ -840,7 +843,7 @@ impl<T: Clone> Cascade<T> {
                 self.pending = None;
                 let last = self.menus.len() - 1;
                 if self.menus[last].picker.is_none() {
-                    self.menus[last].hover = None;
+                    self.menus[last].set_pointer_hover(None);
                 }
                 self.hold_path(last);
                 self.apex = Some(point);
@@ -860,7 +863,7 @@ impl<T: Clone> Cascade<T> {
                 if aimed && row != open {
                     // On its way to the submenu: the row that opened it stays lit, and the row
                     // under the pointer counts only once the pointer rests on it.
-                    self.menus[k].hover = open;
+                    self.menus[k].set_pointer_hover(open);
                     self.pending = Some(Pending {
                         level: k,
                         row,
@@ -868,7 +871,7 @@ impl<T: Clone> Cascade<T> {
                     });
                 } else {
                     self.apex = Some(point);
-                    self.menus[k].hover = row;
+                    self.menus[k].set_pointer_hover(row);
                     let branch = row.is_some_and(|r| self.opens(k, r));
                     if (row.is_some() && row == open) || (open.is_none() && !branch) {
                         self.pending = None;
@@ -902,12 +905,14 @@ impl<T: Clone> Cascade<T> {
             return false;
         }
         if p.row.is_some() && p.row == self.path.get(p.level).copied() {
-            self.menus[p.level].hover = p.row;
-            return false;
+            let menu = &mut self.menus[p.level];
+            let before = menu.pointer_hover_fill_only();
+            menu.set_pointer_hover(p.row);
+            return before != menu.pointer_hover_fill_only();
         }
         let before = self.lit();
         self.close_after(p.level);
-        self.menus[p.level].hover = p.row;
+        self.menus[p.level].set_pointer_hover(p.row);
         if p.row.is_some_and(|r| self.open(p.level, r)) {
             // The submenu opened under a resting pointer: the aim starts from there.
             self.apex = self.last;
@@ -957,12 +962,13 @@ impl<T: Clone> Cascade<T> {
             if self.path.get(k) == Some(&row) {
                 return nothing;
             }
+            self.menus[k].set_pointer_hover(Some(row));
             self.open(k, row);
             self.apex = Some((x, y));
             return Outcome::Changed;
         }
         self.close_after(k);
-        self.menus[k].hover = Some(row);
+        self.menus[k].set_pointer_hover(Some(row));
         self.choose(k).map_or(Outcome::Nothing, Outcome::Chosen)
     }
 
@@ -1016,6 +1022,8 @@ impl<T: Clone> Cascade<T> {
         let sub = &mut self.menus[level + 1];
         if sub.hover.is_none() {
             sub.step(true);
+        } else {
+            sub.set_keyboard_hover(sub.hover);
         }
         Some(Outcome::Changed)
     }
@@ -1143,7 +1151,7 @@ impl<T: Clone> Cascade<T> {
                 self.close_after(k);
                 // From no highlight, a step forward lands on the first enabled row and a step
                 // back on the last.
-                self.menus[k].hover = None;
+                self.menus[k].set_keyboard_hover(None);
                 self.menus[k].step(*key == KeyName::Home);
                 Outcome::Changed
             }

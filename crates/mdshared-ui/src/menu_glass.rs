@@ -62,6 +62,7 @@
 //! is capped at the role's contrast against the opaque `popup`. The same goals apply through
 //! the row highlight, including during fades. A current row gets one highlight, and two
 //! contrasting strokes mark the selected row when the highlight barely changes its fill.
+//! Use [`Glass::with_pointer_hover_fill_only`] to leave just the fill for pointer hover.
 //! Shortcut and secondary text can move toward `text` ([`Glass::held_ink`]). Shortcut pills
 //! are fitted against their own solid fill. Disabled text and caller-supplied colors keep their
 //! own inks. Large captures and a glass held for any content use the any-content tint.
@@ -110,6 +111,7 @@ pub struct Glass {
     pub tint: f32,
     /// What the tint is raised for: the content measured under the menu, or any content.
     floor: Floor,
+    pointer_hover_fill_only: bool,
 }
 
 /// What a glass raises its tint for.
@@ -130,6 +132,7 @@ impl Glass {
         radius: 16.0,
         tint: 0.40,
         floor: Floor::Measured,
+        pointer_hover_fill_only: false,
     };
 
     /// A glass of this blur and least tint, raised for the content under the menu as
@@ -139,6 +142,7 @@ impl Glass {
             radius,
             tint,
             floor: Floor::Measured,
+            pointer_hover_fill_only: false,
         }
     }
 
@@ -148,6 +152,17 @@ impl Glass {
     pub const fn any_content(self) -> Glass {
         Glass {
             floor: Floor::AnyContent,
+            ..self
+        }
+    }
+
+    /// Use the usual fading fill alone for a row highlighted by the pointer.
+    /// By default a faint fill also gets a black and white mark. Keyboard
+    /// highlights keep that mark when their fill needs it. Opaque and
+    /// high-contrast menus keep their own highlights.
+    pub const fn with_pointer_hover_fill_only(self) -> Self {
+        Self {
+            pointer_hover_fill_only: true,
             ..self
         }
     }
@@ -171,7 +186,7 @@ impl Glass {
             } else {
                 self.tint.clamp(0.0, 1.0)
             },
-            floor: self.floor,
+            ..self
         }
     }
 
@@ -575,6 +590,16 @@ impl<T: Clone> Menu<T> {
         self.look.glass.filter(|_| !self.high_contrast)
     }
 
+    /// Whether the current highlight uses the fill-only pointer style. Include
+    /// this with the highlighted row when deciding whether a menu needs repainting.
+    pub fn pointer_hover_fill_only(&self) -> bool {
+        self.hover.is_some()
+            && self.hover == self.pointer_hover
+            && self
+                .glass()
+                .is_some_and(|glass| glass.pointer_hover_fill_only)
+    }
+
     /// What is drawn under the menu changed since it was last drawn (it scrolled, new data
     /// came, a picture loaded): a frosted menu ([`Look::glass`]) takes a new blurred copy of
     /// it at its next draw. Call it before that draw, whenever the application draws its
@@ -718,6 +743,9 @@ impl<T: Clone> Menu<T> {
         alpha: f32,
         already_lit: bool,
     ) {
+        if self.pointer_hover_fill_only() {
+            return;
+        }
         let Some(copy) = self.held_glass() else {
             return;
         };

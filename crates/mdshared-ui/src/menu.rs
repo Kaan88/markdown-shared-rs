@@ -484,6 +484,8 @@ pub struct Menu<T> {
     /// The anchor is the menu's bottom edge, not its top.
     above: bool,
     pub hover: Option<usize>,
+    /// The row highlighted by the pointer, as distinct from the keyboard highlight.
+    pointer_hover: Option<usize>,
     rect: Rect,
     rows: Vec<Rect>,
     theme_input: ThemeInput,
@@ -578,6 +580,7 @@ impl<T: Clone> Menu<T> {
             align_right,
             above: false,
             hover: None,
+            pointer_hover: None,
             rect: Rect::default(),
             rows: Vec::new(),
             theme_input: ThemeInput::Rest,
@@ -840,8 +843,7 @@ impl<T: Clone> Menu<T> {
             return None;
         }
         let index = self.access_matches(typed).next()?;
-        self.hover = Some(index);
-        self.reveal = Some(index);
+        self.reveal_highlight(index);
         Some(self.items[index].id.clone())
     }
 
@@ -864,8 +866,7 @@ impl<T: Clone> Menu<T> {
             };
             (index, second.is_none())
         };
-        self.hover = Some(index);
-        self.reveal = Some(index);
+        self.reveal_highlight(index);
         Some(if unique {
             AccessMatch::Unique(self.items[index].id.clone())
         } else {
@@ -908,7 +909,7 @@ impl<T: Clone> Menu<T> {
             .map_or_else(|| self.mark_columns(), |picker| (false, picker.has_icons()));
         let look = self.look;
         if self.hover.is_some_and(|i| self.hidden(i)) {
-            self.hover = None;
+            self.set_keyboard_hover(None);
         }
         let (head, first) = (self.header_h(), self.first_shown());
         let lead = if let Some((_, _, label_x)) = self.cols {
@@ -1076,7 +1077,7 @@ impl<T: Clone> Menu<T> {
     ) {
         use crate::submenu::picker::ScrollAfterRows;
         self.items = items;
-        self.hover = selected;
+        self.set_keyboard_hover(selected);
         self.reveal = if scroll == ScrollAfterRows::Reveal {
             selected
         } else {
@@ -1529,12 +1530,28 @@ impl<T: Clone> Menu<T> {
                     .flatten()
             })
             .filter(|&i| self.items.get(i).is_some_and(|item| item.enabled) && !self.hidden(i));
-        let changed = hit != self.hover;
-        if changed {
+        if hit != self.hover {
             self.pointer_moved(self.hover, hit);
         }
+        self.set_pointer_hover(hit)
+    }
+
+    /// Sets a pointer highlight when the caller has already hit-tested the row.
+    pub(crate) fn set_pointer_hover(&mut self, hit: Option<usize>) -> bool {
+        let before = (self.hover, self.pointer_hover_fill_only());
         self.hover = hit;
-        changed
+        self.pointer_hover = hit;
+        before != (self.hover, self.pointer_hover_fill_only())
+    }
+
+    pub(crate) fn set_keyboard_hover(&mut self, hit: Option<usize>) {
+        self.hover = hit;
+        self.pointer_hover = None;
+    }
+
+    fn reveal_highlight(&mut self, index: usize) {
+        self.set_keyboard_hover(Some(index));
+        self.reveal = Some(index);
     }
 
     /// Moves the keyboard highlight by one enabled row.
@@ -1551,8 +1568,7 @@ impl<T: Clone> Menu<T> {
                 (i + n - 1) % n
             };
             if self.items[i].enabled && !self.hidden(i) {
-                self.hover = Some(i);
-                self.reveal = Some(i);
+                self.reveal_highlight(i);
                 return;
             }
         }
@@ -1565,8 +1581,7 @@ impl<T: Clone> Menu<T> {
         if !self.items.get(index).is_some_and(|i| i.enabled) || self.hidden(index) {
             return false;
         }
-        self.hover = Some(index);
-        self.reveal = Some(index);
+        self.reveal_highlight(index);
         true
     }
 
