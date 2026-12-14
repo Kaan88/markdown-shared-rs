@@ -93,7 +93,7 @@ pub use cache::{
 };
 pub use worker::{
     DEFAULT_PROBE_DEADLINE, LOCAL_PROBE_RESERVE, MAX_CONCURRENT_PROBES, MAX_IN_FLIGHT_PER_VOLUME,
-    MAX_UNCERTAIN_PATH_PROBES, PathVolumeQuery, VolumeProbe,
+    MAX_PATH_PROBES_PER_ENCLOSING, MAX_UNCERTAIN_PATH_PROBES, PathVolumeQuery, VolumeProbe,
 };
 
 /// Maximum queued events held by a [`VolumeWatcher`] before coalescing to a general refresh.

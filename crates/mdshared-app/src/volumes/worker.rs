@@ -4,25 +4,34 @@
 //! Every probe (both [`VolumeProbe`] batches and [`PathVolumeQuery`] single-path lookups) runs
 //! through a process-wide scheduler capped at [`MAX_CONCURRENT_PROBES`] live OS threads:
 //!
-//! - **At most one live OS thread per physical slot, ever:** concurrency is bounded per
-//!   normalized physical slot (mount root string, case-normalised on Windows, or an enclosing
-//!   drive letter / UNC share for uncertain path queries) *across generations*. If a thread for
-//!   that slot is already running — even an abandoned old-generation one — a new probe or query
-//!   never spawns a second thread: it attaches as a waiter only if the result-sharing key (same
-//!   volume probe or same normalised path), generation and kind all match; otherwise it queues
-//!   behind the active worker (timing out at its own deadline as [`ProbeStatus::NotResponding`])
-//!   and runs its own query once the slot frees.
+//! - **At most one live OS thread per physical mount root, ever:** exact-root probes
+//!   ([`VolumeProbe`] and [`PathVolumeQuery`] for an exact known mount root) are bounded to one
+//!   live OS thread per normalised mount root *across generations*. If a thread for that root is
+//!   already running — even an abandoned old-generation one — a new request never spawns a second
+//!   thread: it attaches as a waiter only if the result-sharing key, generation and kind all
+//!   match; otherwise it queues behind the active worker (timing out at its own deadline as
+//!   [`ProbeStatus::NotResponding`]) and runs once the slot frees.
+//! - **Dedicated path-query pool (never takes a mount root's slot):** any [`PathVolumeQuery`] for
+//!   a path that is not an exact known mount root runs in the non-reserved path-query pool,
+//!   deduplicated by normalised path, capped at [`MAX_PATH_PROBES_PER_ENCLOSING`] (2) live
+//!   workers per enclosing key (drive letter, UNC share, known mount root, or `/`) and
+//!   [`MAX_UNCERTAIN_PATH_PROBES`] (4) live workers overall, released only when the OS call
+//!   returns. A stalled symlink or mount point under `/` or `C:\` therefore never blocks the
+//!   root's [`VolumeProbe`] or another local path query.
 //! - **Minimal generation bumps & mount-root-only generation history:** a mount's generation bumps
 //!   only on an actual change to that root (removal, arrival, [`Kind`] change, or confirmed
 //!   identity change). General refreshes or `VolumeEvent::Changed { root: None }` never bump
 //!   unchanged mounts. Durable generation records are kept only for mount roots — never per path.
+//!   Each submission also captures the snapshot's global generation counter so a late path query
+//!   that resolves to a different nested mount root cannot overwrite a newer identity for that
+//!   nested root.
 //! - **In-memory mount snapshot (no caller-thread I/O):** [`enumerate_fast`], completed probes
 //!   (which also teach nested mount roots such as `C:\mnt\archive\`), and watcher events update
-//!   an in-memory mount table. [`PathVolumeQuery::start`] matches longer nested mount roots
-//!   before drive-letter roots without calling filesystem or drive APIs on the caller thread.
-//!   Uncertain path queries run in the non-reserved pool under a process-wide cap of
-//!   [`MAX_UNCERTAIN_PATH_PROBES`] live workers and at most one per enclosing drive letter or UNC
-//!   share, without taking the drive-letter root's own slot.
+//!   an in-memory mount table. On Unix, the first standalone [`PathVolumeQuery`] triggers a
+//!   one-time background mount-table read on a worker thread if [`enumerate_fast`] has not run
+//!   yet (treating paths as uncertain until it lands). [`PathVolumeQuery::start`] matches longer
+//!   nested mount roots before drive-letter roots without calling filesystem or drive APIs on the
+//!   caller thread.
 //! - **Fixed-local fast lane:** only targets whose root and [`Kind::Fixed`] match the live mount
 //!   snapshot (including cache-seeded rows whose root and kind match fresh enumeration) may use
 //!   the [`LOCAL_PROBE_RESERVE`] reserved slots. Network, removable, optical, RAM-disk and
@@ -35,6 +44,8 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread;
@@ -60,9 +71,13 @@ pub const LOCAL_PROBE_RESERVE: usize = 16;
 /// generations.
 pub const MAX_IN_FLIGHT_PER_VOLUME: usize = 1;
 
-/// Process-wide maximum number of live OS probe threads allowed for uncertain path queries
+/// Process-wide maximum number of live OS probe threads allowed in the path-query pool
 /// (counted inside the non-reserved pool and released only when the OS call returns).
 pub const MAX_UNCERTAIN_PATH_PROBES: usize = 4;
+
+/// Maximum number of live path-query pool threads allowed per enclosing key (drive letter, UNC
+/// share, known mount root, or `/`).
+pub const MAX_PATH_PROBES_PER_ENCLOSING: usize = 2;
 
 /// Maximum number of distinct targets queued while their physical target or the global pool is
 /// busy.
@@ -208,16 +223,26 @@ impl MountSnapshot {
     }
 
     /// Records a completed probe's fresh mount root, `Kind`, and confirmed identity.
-    /// Returns `true` if the result is stale relative to `gen_root_key` / `expected_gen`.
+    /// Returns `true` if the result is stale relative to `gen_root_key` / `expected_gen` or
+    /// (when the resolved root differs from `gen_root_key`) relative to `submitted_global_gen`.
     fn record_probed(
         &mut self,
         vol: &Volume,
         gen_root_key: Option<&str>,
         expected_gen: u64,
+        submitted_global_gen: u64,
     ) -> bool {
         let key = normalize_key(&vol.root);
         let same_gen_root = gen_root_key == Some(key.as_str());
-        if same_gen_root && self.is_stale(&key, expected_gen) {
+        if same_gen_root {
+            if self.is_stale(&key, expected_gen) {
+                return true;
+            }
+        } else if self
+            .last_gen
+            .get(&key)
+            .is_some_and(|&latest| latest > submitted_global_gen)
+        {
             return true;
         }
         if vol.kind == Kind::Unknown && !vol.identity_confirmed {
@@ -339,11 +364,12 @@ impl MountSnapshot {
         ResolvedTarget {
             slot_key: key.clone(),
             dedupe_key,
+            enclosing_key: None,
             gen_root_key: Some(key),
             kind,
             generation,
+            submitted_global_gen: self.next_gen,
             is_fixed_local,
-            is_uncertain: false,
         }
     }
 
@@ -351,51 +377,49 @@ impl MountSnapshot {
     /// and path syntax (no filesystem or OS drive API calls, and never mutates `last_gen`).
     ///
     /// - Searches known nested mount roots before drive-letter roots.
-    /// - Separates `slot_key` (physical concurrency slot) from `dedupe_key` (`"path:<norm>"`), so
-    ///   distinct paths under the same mount root serialise on that slot without sharing each
-    ///   other's result.
-    /// - Uncertain paths (a subdirectory under a Windows `Fixed` drive-letter root that does not
-    ///   match a known nested mount, or a path whose mount is not in `active`) run under
-    ///   `slot_key = "uncertain:<enclosing>"` in the non-reserved pool subject to
-    ///   [`MAX_UNCERTAIN_PATH_PROBES`], capturing and validating against the enclosing mount's
-    ///   generation with no per-path generation record.
+    /// - If `path` is an exact known mount root in `self.active`, it uses that root's slot
+    ///   (and the fixed-local reserve when `Kind::Fixed`), while keeping `dedupe_key = "path:..."`
+    ///   separate from `VolumeProbe`'s `"vol:..."`.
+    /// - Any `path` that is NOT an exact known mount root NEVER uses that root's slot: it runs in
+    ///   the non-reserved path-query pool, deduplicated by normalised path (`slot_key =
+    ///   "path:<norm>"`), capped at [`MAX_PATH_PROBES_PER_ENCLOSING`] (2) live workers per
+    ///   enclosing key and [`MAX_UNCERTAIN_PATH_PROBES`] (4) live workers overall.
     fn resolve_path(&self, path: &Path) -> ResolvedTarget {
         let path_key = normalize_key(path);
         let dedupe_key = format!("path:{path_key}");
+        let submitted_global_gen = self.next_gen;
 
         if let Some(hit) = self.longest_prefix_match(path) {
-            let exact_root = path_key == hit.root_key;
-            let is_windows_drive_root = drive_letter_of(&hit.root).is_some();
-
-            // On Windows, a subdirectory under a Fixed drive-letter root (`C:\mnt\unknown\...`)
-            // could be an uncached NTFS directory mount point to a stalled USB/network volume.
-            // Run it in the uncertain-path lane keyed by its enclosing drive letter so it neither
-            // takes `C:\`'s own slot nor starves the fixed-local reserve or non-reserved pool.
-            if is_windows_drive_root && hit.kind == Kind::Fixed && !exact_root {
+            if path_key == hit.root_key {
                 return ResolvedTarget {
-                    slot_key: format!("uncertain:{}", hit.root_key),
+                    slot_key: hit.root_key.clone(),
                     dedupe_key,
+                    enclosing_key: None,
                     gen_root_key: Some(hit.root_key.clone()),
-                    kind: Kind::Unknown,
+                    kind: hit.kind,
                     generation: hit.generation,
-                    is_fixed_local: false,
-                    is_uncertain: true,
+                    submitted_global_gen,
+                    is_fixed_local: hit.kind == Kind::Fixed,
                 };
             }
 
+            // Non-exact path under a known mount root: never take the mount root's slot. Run in
+            // the path-query pool under its normalised path, bounded per enclosing root and
+            // overall.
             return ResolvedTarget {
-                slot_key: hit.root_key.clone(),
+                slot_key: dedupe_key.clone(),
                 dedupe_key,
+                enclosing_key: Some(hit.root_key.clone()),
                 gen_root_key: Some(hit.root_key.clone()),
                 kind: hit.kind,
                 generation: hit.generation,
-                is_fixed_local: hit.kind == Kind::Fixed,
-                is_uncertain: false,
+                submitted_global_gen,
+                is_fixed_local: false,
             };
         }
 
-        // Not in snapshot: uncertain volume. Serialise by enclosing drive letter or UNC share
-        // (or `/` for absolute POSIX paths), and read — never insert into — `last_gen`.
+        // Not in snapshot: run in the path-query pool under its normalised path, bounded per
+        // enclosing drive letter / UNC share / `/` and overall, reading (never writing) `last_gen`.
         let (enclosing, kind) = if let Some(unc) = unc_share_root(path) {
             (
                 Some(normalize_key(Path::new(&format!("{unc}\\")))),
@@ -413,19 +437,17 @@ impl MountSnapshot {
             .as_deref()
             .and_then(|k| self.last_gen.get(k).copied())
             .unwrap_or(0);
-        let slot_key = match &enclosing {
-            Some(enc) => format!("uncertain:{enc}"),
-            None => "uncertain:".to_string(),
-        };
+        let enclosing_key = Some(enclosing.clone().unwrap_or_default());
 
         ResolvedTarget {
-            slot_key,
+            slot_key: dedupe_key.clone(),
             dedupe_key,
+            enclosing_key,
             gen_root_key: enclosing,
             kind,
             generation,
+            submitted_global_gen,
             is_fixed_local: false,
-            is_uncertain: true,
         }
     }
 
@@ -541,31 +563,34 @@ type WorkFn = Box<dyn FnOnce() -> Volume + Send>;
 struct ResolvedTarget {
     slot_key: String,
     dedupe_key: String,
+    enclosing_key: Option<String>,
     gen_root_key: Option<String>,
     kind: Kind,
     generation: u64,
+    submitted_global_gen: u64,
     is_fixed_local: bool,
-    is_uncertain: bool,
 }
 
 struct PendingTask {
     slot_key: String,
     dedupe_key: String,
+    enclosing_key: Option<String>,
     gen_root_key: Option<String>,
     kind: Kind,
     generation: u64,
+    submitted_global_gen: u64,
     is_fixed_local: bool,
-    is_uncertain: bool,
     work: WorkFn,
     waiters: Vec<Waiter>,
 }
 
 struct RunningTask {
     slot_key: String,
+    enclosing_key: Option<String>,
     gen_root_key: Option<String>,
     generation: u64,
+    submitted_global_gen: u64,
     is_fixed_local: bool,
-    is_uncertain: bool,
     work: WorkFn,
 }
 
@@ -581,38 +606,36 @@ struct InFlightTarget {
 struct RegistryState {
     max_live: usize,
     max_non_reserved: usize,
-    max_uncertain: usize,
+    max_path_pool: usize,
+    max_per_enclosing: usize,
     live_threads: usize,
     live_non_reserved_threads: usize,
-    live_uncertain_threads: usize,
+    live_path_pool_threads: usize,
+    live_per_enclosing: HashMap<String, usize>,
     snapshot: MountSnapshot,
-    /// Keyed strictly by physical `slot_key` across all generations: at most ONE live OS thread
-    /// per physical slot, ever.
+    /// Keyed strictly by `slot_key` across all generations: at most ONE live OS thread per
+    /// mount root (for exact-root probes) or per normalised path (for path-pool queries).
     in_flight: HashMap<String, InFlightTarget>,
     pending: VecDeque<PendingTask>,
 }
 
 impl RegistryState {
-    fn can_start_now(&self, is_fixed_local: bool, is_uncertain: bool, slot_key: &str) -> bool {
-        if self.in_flight.contains_key(slot_key) {
-            return false;
-        }
+    fn can_start_now(
+        &self,
+        is_fixed_local: bool,
+        enclosing_key: Option<&str>,
+        slot_key: &str,
+    ) -> bool {
         if self.live_threads >= self.max_live {
             return false;
         }
-        if !is_fixed_local && self.live_non_reserved_threads >= self.max_non_reserved {
-            return false;
-        }
-        if is_uncertain && self.live_uncertain_threads >= self.max_uncertain {
-            return false;
-        }
-        true
+        self.can_reuse_thread_for(is_fixed_local, enclosing_key, slot_key)
     }
 
     fn can_reuse_thread_for(
         &self,
         is_fixed_local: bool,
-        is_uncertain: bool,
+        enclosing_key: Option<&str>,
         slot_key: &str,
     ) -> bool {
         if self.in_flight.contains_key(slot_key) {
@@ -621,14 +644,44 @@ impl RegistryState {
         if !is_fixed_local && self.live_non_reserved_threads >= self.max_non_reserved {
             return false;
         }
-        if is_uncertain && self.live_uncertain_threads >= self.max_uncertain {
-            return false;
+        if let Some(enc) = enclosing_key {
+            if self.live_path_pool_threads >= self.max_path_pool {
+                return false;
+            }
+            if self.live_per_enclosing.get(enc).copied().unwrap_or(0) >= self.max_per_enclosing {
+                return false;
+            }
         }
         true
     }
 
+    fn acquire_slot_counts(&mut self, is_fixed_local: bool, enclosing_key: Option<&str>) {
+        if !is_fixed_local {
+            self.live_non_reserved_threads += 1;
+        }
+        if let Some(enc) = enclosing_key {
+            self.live_path_pool_threads += 1;
+            *self.live_per_enclosing.entry(enc.to_string()).or_insert(0) += 1;
+        }
+    }
+
+    fn release_slot_counts(&mut self, is_fixed_local: bool, enclosing_key: Option<&str>) {
+        if !is_fixed_local {
+            self.live_non_reserved_threads = self.live_non_reserved_threads.saturating_sub(1);
+        }
+        if let Some(enc) = enclosing_key {
+            self.live_path_pool_threads = self.live_path_pool_threads.saturating_sub(1);
+            if let Some(count) = self.live_per_enclosing.get_mut(enc) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.live_per_enclosing.remove(enc);
+                }
+            }
+        }
+    }
+
     /// Drops dead/cancelled or stale-generation tasks from the pending queue and pops the first
-    /// eligible task whose physical `slot_key` is currently free.
+    /// eligible task whose slot and pool caps allow it to run.
     fn pop_next_eligible(&mut self) -> Option<RunningTask> {
         let mut idx = 0;
         while idx < self.pending.len() {
@@ -648,7 +701,7 @@ impl RegistryState {
             }
             if self.can_reuse_thread_for(
                 self.pending[idx].is_fixed_local,
-                self.pending[idx].is_uncertain,
+                self.pending[idx].enclosing_key.as_deref(),
                 &self.pending[idx].slot_key,
             ) {
                 let task = self.pending.remove(idx)?;
@@ -661,18 +714,14 @@ impl RegistryState {
                         waiters: task.waiters,
                     },
                 );
-                if !task.is_fixed_local {
-                    self.live_non_reserved_threads += 1;
-                }
-                if task.is_uncertain {
-                    self.live_uncertain_threads += 1;
-                }
+                self.acquire_slot_counts(task.is_fixed_local, task.enclosing_key.as_deref());
                 return Some(RunningTask {
                     slot_key: task.slot_key,
+                    enclosing_key: task.enclosing_key,
                     gen_root_key: task.gen_root_key,
                     generation: task.generation,
+                    submitted_global_gen: task.submitted_global_gen,
                     is_fixed_local: task.is_fixed_local,
-                    is_uncertain: task.is_uncertain,
                     work: task.work,
                 });
             }
@@ -684,6 +733,8 @@ impl RegistryState {
 
 pub(crate) struct ProbeRegistry {
     next_waiter_id: AtomicU64,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    snapshot_seeded: AtomicBool,
     state: Mutex<RegistryState>,
 }
 
@@ -711,16 +762,21 @@ impl ProbeRegistry {
         let max_live = max_live.max(1);
         let max_non_reserved =
             max_live.saturating_sub(local_reserve.min(max_live.saturating_sub(1)));
-        let max_uncertain = MAX_UNCERTAIN_PATH_PROBES.min(max_non_reserved);
+        let max_path_pool = MAX_UNCERTAIN_PATH_PROBES.min(max_non_reserved);
+        let max_per_enclosing = MAX_PATH_PROBES_PER_ENCLOSING.min(max_path_pool);
         Arc::new(ProbeRegistry {
             next_waiter_id: AtomicU64::new(1),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            snapshot_seeded: AtomicBool::new(false),
             state: Mutex::new(RegistryState {
                 max_live,
                 max_non_reserved,
-                max_uncertain,
+                max_path_pool,
+                max_per_enclosing,
                 live_threads: 0,
                 live_non_reserved_threads: 0,
-                live_uncertain_threads: 0,
+                live_path_pool_threads: 0,
+                live_per_enclosing: HashMap::new(),
                 snapshot: MountSnapshot::default(),
                 in_flight: HashMap::new(),
                 pending: VecDeque::new(),
@@ -729,8 +785,28 @@ impl ProbeRegistry {
     }
 
     pub(crate) fn record_snapshot(&self, volumes: &[Volume]) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.snapshot_seeded.store(true, Ordering::Relaxed);
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.snapshot.record_fast(volumes);
+    }
+
+    /// Populates the Unix mount snapshot once on a background worker thread before the first
+    /// standalone [`PathVolumeQuery`] if [`super::enumerate_fast`] has never run yet. Never
+    /// performs I/O on the calling thread; until the worker finishes, paths are treated as
+    /// uncertain in the path-query pool.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn ensure_unix_snapshot_seeded(self: &Arc<Self>) {
+        if self.snapshot_seeded.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let registry = self.clone();
+        let _ = thread::Builder::new()
+            .name("mdshared-vol-seed".into())
+            .spawn(move || {
+                let vols = platform::enumerate_fast();
+                registry.record_snapshot(&vols);
+            });
     }
 
     pub(crate) fn notify_event(&self, event: &VolumeEvent) {
@@ -751,7 +827,7 @@ impl ProbeRegistry {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .live_uncertain_threads
+            .live_path_pool_threads
     }
 
     #[cfg(test)]
@@ -771,6 +847,18 @@ impl ProbeRegistry {
             .snapshot
             .last_gen
             .len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn confirmed_guid_for(&self, root: &Path) -> Option<String> {
+        let key = normalize_key(root);
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot
+            .active
+            .get(&key)
+            .and_then(|m| m.confirmed_guid.clone())
     }
 
     #[cfg(test)]
@@ -875,11 +963,12 @@ impl ProbeRegistry {
                 st.pending.push_back(PendingTask {
                     slot_key: slot_key.clone(),
                     dedupe_key: target.dedupe_key,
+                    enclosing_key: target.enclosing_key,
                     gen_root_key: target.gen_root_key,
                     kind: target.kind,
                     generation: target.generation,
+                    submitted_global_gen: target.submitted_global_gen,
                     is_fixed_local: target.is_fixed_local,
-                    is_uncertain: target.is_uncertain,
                     work,
                     waiters: vec![waiter],
                 });
@@ -896,14 +985,13 @@ impl ProbeRegistry {
                 return Ok((slot_key, id));
             }
 
-            if st.can_start_now(target.is_fixed_local, target.is_uncertain, &slot_key) {
+            if st.can_start_now(
+                target.is_fixed_local,
+                target.enclosing_key.as_deref(),
+                &slot_key,
+            ) {
                 st.live_threads += 1;
-                if !target.is_fixed_local {
-                    st.live_non_reserved_threads += 1;
-                }
-                if target.is_uncertain {
-                    st.live_uncertain_threads += 1;
-                }
+                st.acquire_slot_counts(target.is_fixed_local, target.enclosing_key.as_deref());
                 st.in_flight.insert(
                     slot_key.clone(),
                     InFlightTarget {
@@ -915,10 +1003,11 @@ impl ProbeRegistry {
                 );
                 Some(RunningTask {
                     slot_key: slot_key.clone(),
+                    enclosing_key: target.enclosing_key,
                     gen_root_key: target.gen_root_key,
                     generation: target.generation,
+                    submitted_global_gen: target.submitted_global_gen,
                     is_fixed_local: target.is_fixed_local,
-                    is_uncertain: target.is_uncertain,
                     work,
                 })
             } else {
@@ -929,11 +1018,12 @@ impl ProbeRegistry {
                 st.pending.push_back(PendingTask {
                     slot_key: slot_key.clone(),
                     dedupe_key: target.dedupe_key,
+                    enclosing_key: target.enclosing_key,
                     gen_root_key: target.gen_root_key,
                     kind: target.kind,
                     generation: target.generation,
+                    submitted_global_gen: target.submitted_global_gen,
                     is_fixed_local: target.is_fixed_local,
-                    is_uncertain: target.is_uncertain,
                     work,
                     waiters: vec![waiter],
                 });
@@ -969,7 +1059,7 @@ impl ProbeRegistry {
         let registry = self.clone();
         let slot_on_err = first.slot_key.clone();
         let fixed_on_err = first.is_fixed_local;
-        let uncertain_on_err = first.is_uncertain;
+        let enclosing_on_err = first.enclosing_key.clone();
         if let Err(err) = thread::Builder::new()
             .name("mdshared-vol-probe".into())
             .spawn(move || {
@@ -979,12 +1069,7 @@ impl ProbeRegistry {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.in_flight.remove(&slot_on_err);
             st.live_threads = st.live_threads.saturating_sub(1);
-            if !fixed_on_err {
-                st.live_non_reserved_threads = st.live_non_reserved_threads.saturating_sub(1);
-            }
-            if uncertain_on_err {
-                st.live_uncertain_threads = st.live_uncertain_threads.saturating_sub(1);
-            }
+            st.release_slot_counts(fixed_on_err, enclosing_on_err.as_deref());
             return Err(err);
         }
         Ok(())
@@ -995,10 +1080,10 @@ impl ProbeRegistry {
             let mut guard = TaskPanicGuard {
                 registry: &self,
                 slot_key: Some(task.slot_key.clone()),
+                enclosing_key: task.enclosing_key.clone(),
                 gen_root_key: task.gen_root_key.clone(),
                 generation: task.generation,
                 is_fixed_local: task.is_fixed_local,
-                is_uncertain: task.is_uncertain,
             };
             let result = (task.work)();
             guard.disarm();
@@ -1010,12 +1095,7 @@ impl ProbeRegistry {
                     .remove(&task.slot_key)
                     .map(|e| e.waiters)
                     .unwrap_or_default();
-                if !task.is_fixed_local {
-                    st.live_non_reserved_threads = st.live_non_reserved_threads.saturating_sub(1);
-                }
-                if task.is_uncertain {
-                    st.live_uncertain_threads = st.live_uncertain_threads.saturating_sub(1);
-                }
+                st.release_slot_counts(task.is_fixed_local, task.enclosing_key.as_deref());
                 let stale = st
                     .snapshot
                     .is_task_stale(task.gen_root_key.as_deref(), task.generation)
@@ -1023,6 +1103,7 @@ impl ProbeRegistry {
                         &result,
                         task.gen_root_key.as_deref(),
                         task.generation,
+                        task.submitted_global_gen,
                     );
                 let next = st.pop_next_eligible();
                 if next.is_none() {
@@ -1043,10 +1124,10 @@ impl ProbeRegistry {
     fn finish_panicked(
         self: &Arc<Self>,
         slot_key: String,
+        enclosing_key: Option<String>,
         gen_root_key: Option<String>,
         generation: u64,
         is_fixed_local: bool,
-        is_uncertain: bool,
     ) {
         let (waiters, stale, replacement) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1055,12 +1136,7 @@ impl ProbeRegistry {
                 .remove(&slot_key)
                 .map(|e| e.waiters)
                 .unwrap_or_default();
-            if !is_fixed_local {
-                st.live_non_reserved_threads = st.live_non_reserved_threads.saturating_sub(1);
-            }
-            if is_uncertain {
-                st.live_uncertain_threads = st.live_uncertain_threads.saturating_sub(1);
-            }
+            st.release_slot_counts(is_fixed_local, enclosing_key.as_deref());
             let stale = st
                 .snapshot
                 .is_task_stale(gen_root_key.as_deref(), generation);
@@ -1138,10 +1214,10 @@ fn deliver_waiters(waiters: Vec<Waiter>, stale: bool, result: Result<Volume, ()>
 struct TaskPanicGuard<'a> {
     registry: &'a Arc<ProbeRegistry>,
     slot_key: Option<String>,
+    enclosing_key: Option<String>,
     gen_root_key: Option<String>,
     generation: u64,
     is_fixed_local: bool,
-    is_uncertain: bool,
 }
 
 impl TaskPanicGuard<'_> {
@@ -1155,10 +1231,10 @@ impl Drop for TaskPanicGuard<'_> {
         if let Some(slot_key) = self.slot_key.take() {
             self.registry.finish_panicked(
                 slot_key,
+                self.enclosing_key.take(),
                 self.gen_root_key.take(),
                 self.generation,
                 self.is_fixed_local,
-                self.is_uncertain,
             );
         }
     }
@@ -1572,8 +1648,11 @@ impl PathVolumeQuery {
         deadline: Duration,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<PathVolumeQuery> {
+        let registry = global_registry();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        registry.ensure_unix_snapshot_seeded();
         Self::start_with_registry(
-            global_registry(),
+            registry,
             path.into(),
             deadline,
             wake,
