@@ -125,7 +125,7 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
-- **mdshared-app**. `dirlist::FolderRead` can stream usable entry batches (bounded by entry
+- `<merge>` **mdshared-app** `dirlist::FolderRead` can stream usable entry batches (bounded by entry
   count, a best-effort time slice checked between filesystem reads, and bounded pending-batch
   backpressure with coalesced wakes) and mid-read errors while reading a folder, tagged with a
   unique `ReadId` so callers can drop events from superseded reads, followed by
