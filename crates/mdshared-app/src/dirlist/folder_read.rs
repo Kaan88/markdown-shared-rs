@@ -15,6 +15,8 @@
 
 use super::{Entry, read_checked, read_entry_checked};
 use crate::job::Job;
+use std::any::Any;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::panic::AssertUnwindSafe;
@@ -130,6 +132,63 @@ impl BatchOptions {
 impl Default for BatchOptions {
     fn default() -> BatchOptions {
         BatchOptions::new()
+    }
+}
+
+/// Opt-in lifecycle hooks for a streaming [`FolderRead`]'s worker thread.
+///
+/// Built with [`StreamHooks::new`] and [`StreamHooks::on_worker_start`], then passed to
+/// [`FolderRead::start_streaming_with`]. Keeping hooks in a builder struct with private fields
+/// lets future lifecycle hooks be added without changing `start_streaming_with`'s signature.
+pub struct StreamHooks {
+    on_worker_start: Option<Box<dyn FnOnce() -> Box<dyn Any> + Send>>,
+}
+
+impl StreamHooks {
+    /// Empty hooks (no callbacks).
+    pub fn new() -> StreamHooks {
+        StreamHooks {
+            on_worker_start: None,
+        }
+    }
+
+    /// Runs `enter` on the worker thread as soon as it starts, before opening the folder or
+    /// issuing any filesystem call.
+    ///
+    /// The guard value returned by `enter` does not need to be `Send`: it is created on the
+    /// worker thread, stays alive across the entire read (including blocking OS calls and
+    /// backpressure waits), and is dropped on the worker thread after the last streamed event
+    /// has been queued, on every exit path (completion, folder-open error, cancellation,
+    /// dropping [`FolderRead`], or a panic unwind). Because the guard drops before [`Job`] marks
+    /// the worker finished and wakes the caller for completion, observing [`ReadEvent::Complete`]
+    /// or `!running()` guarantees the guard has already been dropped.
+    ///
+    /// If `enter` itself panics, the panic is not caught by the worker: no guard is held, the
+    /// worker exits cleanly through [`Job`], no mutex in `FolderRead` is poisoned,
+    /// [`FolderRead::running`] becomes `false`, and [`FolderRead::take_events`] stops without
+    /// emitting [`ReadEvent::Complete`]. If [`FolderRead::start_streaming_with`] fails to spawn
+    /// the worker thread, `enter` is dropped synchronously on the calling thread without running.
+    pub fn on_worker_start<F, G>(mut self, enter: F) -> StreamHooks
+    where
+        F: FnOnce() -> G + Send + 'static,
+        G: 'static,
+    {
+        self.on_worker_start = Some(Box::new(move || Box::new(enter())));
+        self
+    }
+}
+
+impl Default for StreamHooks {
+    fn default() -> StreamHooks {
+        StreamHooks::new()
+    }
+}
+
+impl fmt::Debug for StreamHooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamHooks")
+            .field("on_worker_start", &self.on_worker_start.is_some())
+            .finish()
     }
 }
 
@@ -295,24 +354,43 @@ impl FolderRead {
         options: BatchOptions,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<FolderRead> {
+        Self::start_streaming_with(dir, options, wake, StreamHooks::new())
+    }
+
+    /// [`start_streaming`](Self::start_streaming) with opt-in worker-thread lifecycle [`StreamHooks`].
+    ///
+    /// This lets a caller wrap the worker thread's blocking filesystem calls without copying the
+    /// streaming worker — for example, holding a per-server concurrency permit for the worker's
+    /// whole lifetime or registering the OS thread handle for `CancelSynchronousIo` while blocked.
+    ///
+    /// See [`StreamHooks::on_worker_start`] for guard lifetime, thread affinity and panic
+    /// behaviour.
+    pub fn start_streaming_with(
+        dir: impl Into<PathBuf>,
+        options: BatchOptions,
+        wake: impl Fn() + Send + Sync + 'static,
+        hooks: StreamHooks,
+    ) -> io::Result<FolderRead> {
         let dir = dir.into();
         let for_work = dir.clone();
-        Self::start_streaming_with(
+        Self::start_streaming_work(
             dir,
             options,
             wake,
+            hooks,
             move |cancel, opts, on_batch, on_error| {
                 read_dir_streaming(&for_work, cancel, opts, on_batch, on_error)
             },
         )
     }
 
-    /// Shared implementation for [`start_streaming`](Self::start_streaming) and deterministic
-    /// tests that supply a controlled reader.
-    pub(super) fn start_streaming_with<F>(
+    /// Shared implementation for [`start_streaming_with`](Self::start_streaming_with) and
+    /// deterministic tests that supply a controlled reader.
+    pub(super) fn start_streaming_work<F>(
         dir: PathBuf,
         options: BatchOptions,
         wake: impl Fn() + Send + Sync + 'static,
+        hooks: StreamHooks,
         work: F,
     ) -> io::Result<FolderRead>
     where
@@ -335,6 +413,10 @@ impl FolderRead {
         let max_queued_events = max_pending.saturating_mul(4).max(16);
 
         let job = Job::start(job_wake, move |cancel, _| {
+            // Declared first so `_guard` outlives all work, closures and queued events, and drops
+            // last on the worker thread on every exit path (normal return, error, cancel, or
+            // panic unwind) before `Job`'s `Ending::drop` publishes completion.
+            let _guard = hooks.on_worker_start.map(|enter| enter());
             let is_cancelled = || cancel.cancelled();
             let mut on_batch = |entries: Vec<Entry>| {
                 if is_cancelled() || entries.is_empty() {
@@ -387,7 +469,9 @@ impl FolderRead {
                     worker_wake();
                 }
             };
-            work(&is_cancelled, options, &mut on_batch, &mut on_error)
+            let result = work(&is_cancelled, options, &mut on_batch, &mut on_error);
+            drop(_guard);
+            result
         })?;
         Ok(FolderRead {
             id,
@@ -584,10 +668,38 @@ fn read_dir_streaming(
     on_batch: &mut dyn FnMut(Vec<Entry>),
     on_error: &mut dyn FnMut(io::Error),
 ) -> io::Result<Vec<Entry>> {
+    read_dir_streaming_with(
+        dir,
+        cancel,
+        options,
+        |p| fs::read_dir(p),
+        read_entry_checked,
+        on_batch,
+        on_error,
+    )
+}
+
+/// Like [`read_dir_streaming`], with directory opening and entry metadata reading supplied by
+/// the caller so tests can assert cancellation checks before opening, before each iterator
+/// advance, and before each entry's metadata read.
+pub(super) fn read_dir_streaming_with<O, I, T, R>(
+    dir: &Path,
+    cancel: &dyn Fn() -> bool,
+    options: BatchOptions,
+    open: O,
+    mut read_entry: R,
+    on_batch: &mut dyn FnMut(Vec<Entry>),
+    on_error: &mut dyn FnMut(io::Error),
+) -> io::Result<Vec<Entry>>
+where
+    O: FnOnce(&Path) -> io::Result<I>,
+    I: Iterator<Item = io::Result<T>>,
+    R: FnMut(&T) -> io::Result<Entry>,
+{
     if cancel() {
         return Ok(Vec::new());
     }
-    let listing = match fs::read_dir(dir) {
+    let mut listing = match open(dir) {
         Ok(listing) => listing,
         Err(err) => {
             if !cancel() {
@@ -597,7 +709,16 @@ fn read_dir_streaming(
         }
     };
     let entries = read_iter_streaming(
-        listing.map(|item| item.and_then(|dir_entry| read_entry_checked(&dir_entry))),
+        std::iter::from_fn(|| {
+            if cancel() {
+                return None;
+            }
+            let item = listing.next()?;
+            if cancel() {
+                return None;
+            }
+            Some(item.and_then(|dir_entry| read_entry(&dir_entry)))
+        }),
         cancel,
         options,
         &mut Instant::now,

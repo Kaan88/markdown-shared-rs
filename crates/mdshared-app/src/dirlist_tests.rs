@@ -888,12 +888,13 @@ fn streaming_batches_arrive_before_completion_and_their_union_equals_the_full_li
     let dir_for_work = d.0.clone();
 
     let options = BatchOptions::new().with_max_entries(3).with_max_wait(None);
-    let mut job = FolderRead::start_streaming_with(
+    let mut job = FolderRead::start_streaming_work(
         d.0.clone(),
         options,
         move || {
             woken.fetch_add(1, AtomicOrdering::Relaxed);
         },
+        StreamHooks::new(),
         move |cancel, opts, on_batch, on_error| {
             let listing = fs::read_dir(&dir_for_work)?;
             let mut paused = false;
@@ -1102,10 +1103,11 @@ fn a_cancelled_or_superseded_streaming_read_sends_nothing_more() {
     let (batch_sent_tx, batch_sent_rx) = mpsc::channel::<()>();
     let (resume_tx, resume_rx) = mpsc::channel::<()>();
     let dir_for_work = d.0.clone();
-    let mut job = FolderRead::start_streaming_with(
+    let mut job = FolderRead::start_streaming_work(
         d.0.clone(),
         BatchOptions::new().with_max_entries(2).with_max_wait(None),
         || {},
+        StreamHooks::new(),
         move |cancel, opts, on_batch, on_error| {
             let listing = fs::read_dir(&dir_for_work)?;
             let mut paused = false;
@@ -1193,10 +1195,11 @@ fn streaming_reports_mid_read_and_open_errors() {
 
     // 1. Mid-read I/O error: reported as ReadEvent::Error while remaining entries still stream.
     let dir_for_work = d.0.clone();
-    let mut job = FolderRead::start_streaming_with(
+    let mut job = FolderRead::start_streaming_work(
         d.0.clone(),
         BatchOptions::new().with_max_entries(2).with_max_wait(None),
         || {},
+        StreamHooks::new(),
         move |cancel, opts, on_batch, on_error| {
             let listing = fs::read_dir(&dir_for_work)?;
             let mut injected = false;
@@ -1315,7 +1318,7 @@ fn streaming_complete_is_not_lost_when_worker_finishes_mid_take_events() {
     let worker_done_flag = wake_flag.clone();
     let dir_for_work = d.0.clone();
 
-    let mut job = FolderRead::start_streaming_with(
+    let mut job = FolderRead::start_streaming_work(
         d.0.clone(),
         BatchOptions::new().with_max_entries(2).with_max_wait(None),
         move || {
@@ -1323,6 +1326,7 @@ fn streaming_complete_is_not_lost_when_worker_finishes_mid_take_events() {
                 let _ = woke_tx.send(());
             }
         },
+        StreamHooks::new(),
         move |cancel, opts, on_batch, on_error| {
             let _ = ready_tx.send(());
             let _ = go_rx.recv_timeout(Duration::from_secs(5));
@@ -1517,10 +1521,11 @@ fn cancelling_or_dropping_a_streaming_read_unblocks_backpressure() {
     // 2. Dropping the handle while blocked on backpressure also unblocks and exits the worker.
     let (exited_tx, exited_rx) = mpsc::channel::<()>();
     let dir_for_work = d.0.clone();
-    let job = FolderRead::start_streaming_with(
+    let job = FolderRead::start_streaming_work(
         d.0.clone(),
         options,
         || {},
+        StreamHooks::new(),
         move |cancel, opts, on_batch, on_error| {
             let listing = fs::read_dir(&dir_for_work)?;
             let entries = folder_read::read_iter_streaming(
@@ -1546,7 +1551,455 @@ fn cancelling_or_dropping_a_streaming_read_unblocks_backpressure() {
 #[test]
 fn folder_read_keeps_send_sync_and_unwind_safety_traits() {
     fn assert_traits<T: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+    fn assert_send<T: Send>() {}
     assert_traits::<FolderRead>();
     assert_traits::<ReadId>();
     assert_traits::<BatchOptions>();
+    assert_send::<StreamHooks>();
+    assert!(format!("{:?}", StreamHooks::default()).contains("false"));
+    assert!(format!("{:?}", StreamHooks::new().on_worker_start(|| ())).contains("true"));
+}
+
+#[test]
+fn worker_hook_guard_runs_and_drops_on_worker_thread_across_all_exit_paths() {
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread::ThreadId;
+
+    /// A deliberately `!Send` guard created on the worker thread that records creation/drop
+    /// thread IDs and sequence tags.
+    struct LocalGuard {
+        _not_send: Rc<()>,
+        log: Arc<Mutex<Vec<(&'static str, ThreadId)>>>,
+        dropped_flag: Arc<AtomicBool>,
+        dropped_tx: mpsc::Sender<ThreadId>,
+    }
+
+    impl Drop for LocalGuard {
+        fn drop(&mut self) {
+            let tid = std::thread::current().id();
+            self.log
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(("drop", tid));
+            self.dropped_flag.store(true, AtomicOrdering::Release);
+            let _ = self.dropped_tx.send(tid);
+        }
+    }
+
+    let make_hook = || {
+        let log = Arc::new(Mutex::new(Vec::<(&'static str, ThreadId)>::new()));
+        let dropped_flag = Arc::new(AtomicBool::new(false));
+        let (dropped_tx, dropped_rx) = mpsc::channel::<ThreadId>();
+        let hook_log = log.clone();
+        let hook_flag = dropped_flag.clone();
+        let hooks = StreamHooks::new().on_worker_start(move || {
+            let tid = std::thread::current().id();
+            hook_log
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(("enter", tid));
+            LocalGuard {
+                _not_send: Rc::new(()),
+                log: hook_log,
+                dropped_flag: hook_flag,
+                dropped_tx,
+            }
+        });
+        (hooks, log, dropped_flag, dropped_rx)
+    };
+
+    let caller_tid = std::thread::current().id();
+    let d = Dir::new("stream-hooks-exit-paths");
+    for i in 0..10 {
+        d.file(&format!("f{i:02}.txt"), b"x");
+    }
+
+    // 1. Success path: guard created on worker before any batch, stays alive through the last
+    //    batch, and drops on the worker thread before Complete is observed.
+    {
+        let (hooks, log, dropped_flag, dropped_rx) = make_hook();
+        let dir_for_work = d.0.clone();
+        let work_log = log.clone();
+        let mut job = FolderRead::start_streaming_work(
+            d.0.clone(),
+            BatchOptions::new().with_max_entries(3).with_max_wait(None),
+            || {},
+            hooks,
+            move |cancel, opts, on_batch, on_error| {
+                let mut wrapped_batch = |batch: Vec<Entry>| {
+                    work_log
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(("batch", std::thread::current().id()));
+                    on_batch(batch);
+                };
+                folder_read::read_dir_streaming_with(
+                    &dir_for_work,
+                    cancel,
+                    opts,
+                    |p| fs::read_dir(p),
+                    read_entry_checked,
+                    &mut wrapped_batch,
+                    on_error,
+                )
+            },
+        )
+        .unwrap();
+
+        let mut completed = false;
+        let mut count = 0usize;
+        wait_until(|| {
+            for event in job.take_events() {
+                match event {
+                    ReadEvent::Batch { entries, .. } => count += entries.len(),
+                    ReadEvent::Complete { total, .. } => {
+                        assert_eq!(total, 10);
+                        assert!(
+                            dropped_flag.load(AtomicOrdering::Acquire),
+                            "guard must already be dropped when Complete arrives"
+                        );
+                        completed = true;
+                    }
+                    ReadEvent::Error { error, .. } => panic!("unexpected error: {error}"),
+                }
+            }
+            completed
+        });
+        assert_eq!(count, 10);
+        let drop_tid = dropped_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("guard dropped");
+        assert_ne!(drop_tid, caller_tid, "guard runs on worker thread");
+        let events = log.lock().unwrap().clone();
+        assert_eq!(events.first().unwrap().0, "enter");
+        assert_eq!(events.last().unwrap().0, "drop");
+        assert!(
+            events.iter().all(|(_, tid)| *tid == drop_tid),
+            "enter, all batches, and drop ran on the same worker thread: {events:?}"
+        );
+        assert!(events.len() >= 3, "enter, >=1 batch, then drop: {events:?}");
+        assert!(job.take().is_some());
+    }
+
+    // 2. Folder-open error path: guard created on worker, still alive when Error wakes, then
+    //    dropped on worker before completion wakes and before Complete is emitted.
+    {
+        let (hooks, log, dropped_flag, dropped_rx) = make_hook();
+        let wake_states = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let wake_states_worker = wake_states.clone();
+        let wake_flag = dropped_flag.clone();
+        let missing = d.0.join("does-not-exist");
+        let mut job = FolderRead::start_streaming_with(
+            missing.clone(),
+            BatchOptions::default(),
+            move || {
+                wake_states_worker
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(wake_flag.load(AtomicOrdering::Acquire));
+            },
+            hooks,
+        )
+        .unwrap();
+        wait_until(|| !job.running());
+        let events = job.take_events();
+        assert!(matches!(&events[0], ReadEvent::Error { .. }));
+        assert!(matches!(&events[1], ReadEvent::Complete { total: 0, .. }));
+        assert!(dropped_flag.load(AtomicOrdering::Acquire));
+        assert_eq!(
+            *wake_states.lock().unwrap(),
+            vec![false, true],
+            "guard is alive on the Error wake and dropped before the completion wake"
+        );
+        let drop_tid = dropped_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("guard dropped on open error");
+        assert_ne!(drop_tid, caller_tid);
+        let entries = log.lock().unwrap().clone();
+        assert_eq!(entries, vec![("enter", drop_tid), ("drop", drop_tid)]);
+        assert!(job.take_checked().unwrap().1.is_err());
+    }
+
+    // 3. Cancel while blocked on backpressure: guard stays alive while blocked, then drops on
+    //    the worker thread once cancel unblocks the worker.
+    {
+        let (hooks, log, dropped_flag, dropped_rx) = make_hook();
+        let options = BatchOptions::new()
+            .with_max_entries(2)
+            .with_max_wait(None)
+            .with_max_pending_batches(2);
+        let mut job = FolderRead::start_streaming_with(d.0.clone(), options, || {}, hooks).unwrap();
+        wait_until(|| job.pending_batches() == 2);
+        assert!(
+            !dropped_flag.load(AtomicOrdering::Acquire),
+            "guard stays alive while worker is blocked on backpressure"
+        );
+        job.cancel();
+        wait_until(|| !job.running());
+        let drop_tid = dropped_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("guard dropped after cancel");
+        assert_ne!(drop_tid, caller_tid);
+        let entries = log.lock().unwrap().clone();
+        assert_eq!(entries, vec![("enter", drop_tid), ("drop", drop_tid)]);
+        assert!(job.take_events().is_empty());
+        assert!(job.take().is_none());
+    }
+
+    // 4. Drop of FolderRead while blocked on backpressure: guard stays alive while blocked, then
+    //    drops on the worker thread once FolderRead is dropped.
+    {
+        let (hooks, log, dropped_flag, dropped_rx) = make_hook();
+        let options = BatchOptions::new()
+            .with_max_entries(2)
+            .with_max_wait(None)
+            .with_max_pending_batches(2);
+        let job = FolderRead::start_streaming_with(d.0.clone(), options, || {}, hooks).unwrap();
+        wait_until(|| job.pending_batches() == 2);
+        assert!(
+            !dropped_flag.load(AtomicOrdering::Acquire),
+            "guard stays alive while worker is blocked on backpressure"
+        );
+        drop(job);
+        let drop_tid = dropped_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("guard dropped after FolderRead::drop");
+        assert_ne!(drop_tid, caller_tid);
+        let entries = log.lock().unwrap().clone();
+        assert_eq!(entries, vec![("enter", drop_tid), ("drop", drop_tid)]);
+    }
+
+    // 5a. Panic unwind after guard creation: guard still drops on the worker thread, nothing is
+    //     poisoned, and take_events finishes cleanly without Complete.
+    {
+        let (hooks, log, _dropped_flag, dropped_rx) = make_hook();
+        let mut job = FolderRead::start_streaming_work(
+            d.0.clone(),
+            BatchOptions::default(),
+            || {},
+            hooks,
+            move |_cancel, _opts, _on_batch, _on_error| -> io::Result<Vec<Entry>> {
+                panic!("simulated worker panic after guard creation");
+            },
+        )
+        .unwrap();
+        wait_until(|| !job.running());
+        let drop_tid = dropped_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("guard dropped on panic unwind");
+        assert_ne!(drop_tid, caller_tid);
+        let entries = log.lock().unwrap().clone();
+        assert_eq!(entries, vec![("enter", drop_tid), ("drop", drop_tid)]);
+        assert!(
+            job.take_events().is_empty(),
+            "panicked worker emits no Complete"
+        );
+        assert!(job.take().is_none());
+        assert!(job.take_checked().is_none());
+    }
+
+    // 5b. Panic in the hook's own closure: no lock is poisoned, worker stops cleanly without
+    //     emitting Complete, and a subsequent streaming read works normally.
+    {
+        let hooks = StreamHooks::new().on_worker_start(|| -> () {
+            panic!("simulated panic inside on_worker_start hook");
+        });
+        let mut job =
+            FolderRead::start_streaming_with(d.0.clone(), BatchOptions::default(), || {}, hooks)
+                .unwrap();
+        wait_until(|| !job.running());
+        assert!(job.take_events().is_empty());
+        assert!(job.take().is_none());
+        assert!(job.take_checked().is_none());
+
+        // Subsequent streaming read succeeds normally.
+        let mut next =
+            FolderRead::start_streaming(d.0.clone(), BatchOptions::default(), || {}).unwrap();
+        let mut completed = false;
+        wait_until(|| {
+            for e in next.take_events() {
+                if matches!(e, ReadEvent::Complete { total: 10, .. }) {
+                    completed = true;
+                }
+            }
+            completed
+        });
+        assert_eq!(next.take().unwrap().1.len(), 10);
+    }
+}
+
+#[test]
+fn streaming_checks_cancellation_before_open_and_before_each_iterator_advance() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
+    use std::sync::mpsc;
+
+    // 1. Cancelled before opening the directory: `open` is never called.
+    {
+        let open_calls = Cell::new(0usize);
+        let next_calls = Cell::new(0usize);
+        let read_calls = Cell::new(0usize);
+        let mut batches = Vec::new();
+        let mut errors = Vec::new();
+        let res = folder_read::read_dir_streaming_with(
+            Path::new("/unused"),
+            &|| true,
+            BatchOptions::new().with_max_entries(2).with_max_wait(None),
+            |_| {
+                open_calls.set(open_calls.get() + 1);
+                Ok(std::iter::from_fn(|| {
+                    next_calls.set(next_calls.get() + 1);
+                    Some(Ok(0usize))
+                }))
+            },
+            |i| {
+                read_calls.set(read_calls.get() + 1);
+                Ok(entry(&format!("f{i}"), Kind::File, 1, None))
+            },
+            &mut |b| batches.push(b),
+            &mut |e| errors.push(e),
+        );
+        assert!(res.unwrap().is_empty());
+        assert_eq!(
+            open_calls.get(),
+            0,
+            "directory is never opened when cancelled"
+        );
+        assert_eq!(next_calls.get(), 0);
+        assert_eq!(read_calls.get(), 0);
+        assert!(batches.is_empty());
+        assert!(errors.is_empty());
+    }
+
+    // 2. Cancelled right after item 2 (when the first batch flushes): iterator `next()` is
+    //    never called a 3rd time.
+    {
+        let cancelled = Cell::new(false);
+        let open_calls = Cell::new(0usize);
+        let next_calls = Cell::new(0usize);
+        let next_ref = &next_calls;
+        let read_calls = Cell::new(0usize);
+        let mut emitted = 0usize;
+        let res = folder_read::read_dir_streaming_with(
+            Path::new("/unused"),
+            &|| cancelled.get(),
+            BatchOptions::new().with_max_entries(2).with_max_wait(None),
+            |_| {
+                open_calls.set(open_calls.get() + 1);
+                let mut i = 0usize;
+                Ok(std::iter::from_fn(move || {
+                    next_ref.set(next_ref.get() + 1);
+                    if i >= 10 {
+                        return None;
+                    }
+                    let cur = i;
+                    i += 1;
+                    Some(Ok(cur))
+                }))
+            },
+            |i| {
+                read_calls.set(read_calls.get() + 1);
+                Ok(entry(&format!("f{i}"), Kind::File, 1, None))
+            },
+            &mut |b| {
+                emitted += b.len();
+                cancelled.set(true);
+            },
+            &mut |e| panic!("unexpected error: {e}"),
+        );
+        assert_eq!(res.unwrap().len(), 2);
+        assert_eq!(emitted, 2);
+        assert_eq!(open_calls.get(), 1);
+        assert_eq!(
+            next_calls.get(),
+            2,
+            "iterator is never advanced again after cancellation"
+        );
+        assert_eq!(read_calls.get(), 2);
+    }
+
+    // 3. Cancelled while `next()` is running (between `next()` returning and `read_entry`):
+    //    `read_entry` is not called for that item and `next()` is not called again.
+    {
+        let cancelled = Cell::new(false);
+        let next_calls = Cell::new(0usize);
+        let read_calls = Cell::new(0usize);
+        let res = folder_read::read_dir_streaming_with(
+            Path::new("/unused"),
+            &|| cancelled.get(),
+            BatchOptions::new().with_max_entries(4).with_max_wait(None),
+            |_| {
+                Ok(std::iter::from_fn(|| {
+                    let n = next_calls.get();
+                    next_calls.set(n + 1);
+                    if n == 1 {
+                        // Simulate cancellation arriving while the 2nd `next()` OS call was blocked.
+                        cancelled.set(true);
+                    }
+                    Some(Ok(n))
+                }))
+            },
+            |i| {
+                read_calls.set(read_calls.get() + 1);
+                Ok(entry(&format!("f{i}"), Kind::File, 1, None))
+            },
+            &mut |_| {},
+            &mut |e| panic!("unexpected error: {e}"),
+        );
+        assert_eq!(res.unwrap().len(), 1);
+        assert_eq!(next_calls.get(), 2);
+        assert_eq!(
+            read_calls.get(),
+            1,
+            "metadata read is skipped when cancelled during iterator advance"
+        );
+    }
+
+    // 4. End-to-end with FolderRead::start_streaming_with: cancel while the worker is still in
+    //    on_worker_start, targeting a missing folder; fs::read_dir is skipped (no open error),
+    //    and the guard still drops on the worker thread.
+    {
+        let d = Dir::new("stream-cancel-before-open");
+        let missing = d.0.join("missing");
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let dropped_worker = dropped.clone();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let woken = wakes.clone();
+
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, AtomicOrdering::Release);
+            }
+        }
+
+        let hooks = StreamHooks::new().on_worker_start(move || {
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            DropFlag(dropped_worker)
+        });
+        let mut job = FolderRead::start_streaming_with(
+            missing,
+            BatchOptions::default(),
+            move || {
+                woken.fetch_add(1, AtomicOrdering::Relaxed);
+            },
+            hooks,
+        )
+        .unwrap();
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("hook entered");
+        job.cancel();
+        release_tx.send(()).unwrap();
+        wait_until(|| !job.running());
+        assert!(dropped.load(AtomicOrdering::Acquire));
+        assert!(job.take_events().is_empty());
+        assert!(job.take_checked().is_none());
+    }
 }

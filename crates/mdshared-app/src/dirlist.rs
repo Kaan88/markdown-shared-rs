@@ -258,7 +258,7 @@ fn read_with(
 }
 
 mod folder_read;
-pub use folder_read::{BatchOptions, FolderRead, ReadEvent, ReadId};
+pub use folder_read::{BatchOptions, FolderRead, ReadEvent, ReadId, StreamHooks};
 
 /// The column a list is sorted by.
 ///

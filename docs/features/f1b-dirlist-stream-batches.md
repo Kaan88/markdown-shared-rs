@@ -18,7 +18,8 @@ Part 2 (compact entries, OS-string names, off-thread preparation and disposal) i
   - `ReadEvent::Batch { id, entries }` — non-empty batch of entries in folder order (`<= max_entries`).
   - `ReadEvent::Error { id, error }` — open or mid-read I/O error. Single unreadable entries are skipped and reading continues; a folder-open error is followed by `Complete` and returned by `take_checked()`.
   - `ReadEvent::Complete { id, total }` — always the last event for a non-cancelled read; once returned by `take_events()`, the full listing (or folder-open `Err`) is immediately available via `take()` / `take_checked()`.
-- `FolderRead::start_streaming(dir, options, wake)` and `FolderRead::take_events(&mut self) -> Vec<ReadEvent>`.
+- `StreamHooks` (`StreamHooks::new()` / `Default`, `StreamHooks::on_worker_start(enter)`): opt-in worker-thread lifecycle hook. `enter` is `FnOnce() -> G + Send + 'static` where the returned guard `G: 'static` does not need to be `Send`.
+- `FolderRead::start_streaming(dir, options, wake)`, `FolderRead::start_streaming_with(dir, options, wake, hooks)` and `FolderRead::take_events(&mut self) -> Vec<ReadEvent>`.
 
 ## Behaviour and limits
 
@@ -27,6 +28,8 @@ Part 2 (compact entries, OS-string names, off-thread preparation and disposal) i
 - **Bounded backpressure:** when the queue holds `max_pending_batches` undrained batches (or the bounded error queue is full), the worker waits on a `Condvar` until `take_events()` drains the queue or `cancel()` / `Drop` unblocks and stops the read.
 - **Memory cost:** the worker retains the full `Vec<Entry>` for `take()` / `take_checked()` (preserving the path for part 2's off-thread preparation) and clones each entry into its streamed batch. Because pending batches are bounded, in-flight queue memory stays within `max_pending_batches * max_entries` entries rather than duplicating the entire folder in the queue.
 - **`max_wait` is best-effort between reads:** the time slice is checked between filesystem calls; a single stalled `read_dir` or metadata call (such as on a slow network share) cannot be interrupted and delays flushing until that OS call returns.
+- **Worker-thread guard lifecycle (`StreamHooks::on_worker_start`):** runs on the worker thread before opening the directory or issuing any filesystem call. The returned guard stays alive across all blocking OS calls and backpressure waits and drops on the worker thread after the last streamed event has been queued, on every exit path (success, open error, cancellation, dropping `FolderRead`, or panic unwind), before `Job` publishes completion and sets `running` to `false`. If `enter` itself panics, no lock in `FolderRead` is poisoned, `running()` becomes `false`, and `take_events()` stops without emitting `Complete`. If thread creation fails, `enter` drops synchronously on the caller's thread without running.
+- **Cancellation before blocking OS calls:** the streaming worker checks cancellation before opening the directory (`fs::read_dir`), before each directory-iterator advance (`ReadDir::next`), and before reading per-entry metadata (`read_entry_checked`), so a cancelled read never starts another blocking filesystem call.
 
 ## Verification
 
