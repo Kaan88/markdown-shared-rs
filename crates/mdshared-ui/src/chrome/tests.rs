@@ -177,7 +177,7 @@ fn solid(rgb: Rgb) -> [u8; 4] {
 }
 
 #[test]
-fn default_metrics_match_existing_functions_in_geometry_and_pixels() {
+fn default_metrics_match_built_in_constants() {
     let m = Metrics::default();
     assert_eq!(m, Metrics::DEFAULT);
     assert_eq!(m.title_h(), TITLE_H);
@@ -190,119 +190,119 @@ fn default_metrics_match_existing_functions_in_geometry_and_pixels() {
     assert_eq!(m.tabs_left(), TABS_LEFT);
     assert_eq!(m.new_tab_w(), NEW_TAB_W);
     assert_eq!(m.drag_min(), DRAG_MIN);
+}
 
-    for n in 0..3 {
-        assert_eq!(
-            win_button_rect(800.0, n),
-            win_button_rect_with(&m, 800.0, n)
+#[test]
+fn tab_layout_derives_close_button_icon_and_label_room_from_metrics() {
+    let active = TabState {
+        active: true,
+        ..TabState::default()
+    };
+
+    // Large close button (32 px) stays 9 px inside the tab's right edge and never overlaps the
+    // next tab; tiny threshold grows from 64 to 76 px so icon, label and close button stay clear.
+    let big_close = Metrics::new().with_tab_close_size(32.0);
+    let x = 40.0;
+    let w = 150.0;
+    let drawn = tab_rects_with(&big_close, x, w, &active, &TabStyle::DEFAULT);
+    let cb = drawn.close.expect("close button shown at w = 150");
+    assert_eq!(cb.w, 32.0);
+    assert_eq!(cb.h, 32.0);
+    assert_eq!(cb.right(), x + w - 9.0);
+    assert!(cb.right() <= drawn.tab.right());
+    assert!(cb.y >= drawn.tab.y && cb.bottom() <= drawn.tab.bottom());
+    // Below tiny_w (34 + 42 = 76), close button hides cleanly.
+    assert!(
+        tab_rects_with(&big_close, x, 75.0, &active, &TabStyle::DEFAULT)
+            .close
+            .is_none()
+    );
+    assert!(
+        tab_rects_with(&big_close, x, 76.0, &active, &TabStyle::DEFAULT)
+            .close
+            .is_some()
+    );
+
+    // When tab_close_size exceeds tab height (title_h = 28, inset = 6 -> tab_h = 22), the close
+    // box clamps to tab_h so it stays inside the tab vertically and horizontally.
+    let short_tab = Metrics::new().with_title_h(28.0).with_tab_close_size(32.0);
+    let short_drawn = tab_rects_with(&short_tab, x, 140.0, &active, &TabStyle::DEFAULT);
+    let scb = short_drawn.close.unwrap();
+    assert_eq!(scb.w, 22.0);
+    assert_eq!(scb.h, 22.0);
+    assert_eq!(scb.right(), x + 140.0 - 9.0);
+    assert!(scb.y >= short_drawn.tab.y && scb.bottom() <= short_drawn.tab.bottom());
+
+    // Natural tab width grows by the extra close-button and icon sizes.
+    let mut bmp = Bitmap::new(8, 8);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let base_nat = tab_natural_width_with(&Metrics::DEFAULT, &mut p, "Notes.md");
+    let big_close_nat = tab_natural_width_with(&big_close, &mut p, "Notes.md");
+    assert!((big_close_nat - base_nat - 12.0).abs() < 1e-4);
+
+    let big_icon = Metrics::new().with_tab_icon_size(20.0);
+    let big_icon_nat = tab_natural_width_with(&big_icon, &mut p, "Notes.md");
+    assert!((big_icon_nat - base_nat - 7.0).abs() < 1e-4);
+
+    // Drawing with a long label and big_close leaves the close button's left edge clear of label
+    // ink, and big_icon shifts the label right past x + 41.
+    let mut bmp_bc = Bitmap::new(240, TITLE_H as u32);
+    {
+        let mut p = Painter::new(&mut bmp_bc, &mut gfx, 1.0);
+        p.fill(Rect::new(0.0, 0.0, 240.0, TITLE_H), LIGHT.title);
+        draw_tab_with(
+            &big_close,
+            &mut p,
+            &LIGHT,
+            40.0,
+            150.0,
+            240.0,
+            "A_Very_Long_Tab_Label_That_Must_Truncate",
+            &active,
+            &TabStyle::DEFAULT,
         );
     }
-    for (nat, avail) in [
-        (vec![100.0, 150.0], 1000.0),
-        (vec![100.0, 220.0, 220.0], 440.0),
-        (vec![200.0; 8], 500.0),
-        (vec![200.0; 20], 100.0),
-    ] {
-        assert_eq!(tab_widths(&nat, avail), tab_widths_with(&m, &nat, avail));
+    let bar_px = solid(LIGHT.bar);
+    // The 8 px inside the close box to the left of its centered 8.5 px glyph must stay plain bar
+    // fill (not overwritten by label text).
+    for px_x in (cb.x as usize)..((cb.x + 8.0) as usize) {
+        assert_eq!(
+            pixel(&bmp_bc, px_x, cb.cy() as usize),
+            bar_px,
+            "label bled into close button at x={px_x}"
+        );
     }
+}
 
-    let states = [
-        TabState {
-            active: true,
-            ..TabState::default()
-        },
-        TabState {
-            hovered: true,
-            close_hovered: true,
-            ..TabState::default()
-        },
-        TabState {
-            dragging: true,
-            ..TabState::default()
-        },
-        TabState {
-            missing: true,
-            active: true,
-            ..TabState::default()
-        },
-        TabState {
-            pinned: true,
-            next_quiet: true,
-            ..TabState::default()
-        },
-        TabState {
-            next_quiet: true,
-            ..TabState::default()
-        },
-    ];
+#[test]
+fn tab_widths_with_honours_fractional_bounds_and_non_finite_availability() {
+    let m_frac = Metrics::new()
+        .with_tab_floor(36.5)
+        .with_tab_min(90.4)
+        .with_tab_max(100.6);
 
-    for pal in [LIGHT, DARK] {
-        let mut gfx = Gfx::new();
-        let mut bmp_a = Bitmap::new(600, TITLE_H as u32);
-        let mut bmp_b = Bitmap::new(600, TITLE_H as u32);
-        let mut drawn_a = Vec::new();
-        let mut drawn_b = Vec::new();
-        {
-            let mut p = Painter::new(&mut bmp_a, &mut gfx, 1.0);
-            p.fill(Rect::new(0.0, 0.0, 600.0, TITLE_H), pal.title);
-            let nat = tab_natural_width(&mut p, "README.md");
-            let nat_with = tab_natural_width_with(&m, &mut p, "README.md");
-            assert_eq!(nat, nat_with);
-            for (i, s) in states.iter().enumerate() {
-                let x = 20.0 + i as f32 * 85.0;
-                drawn_a.push(draw_tab(&mut p, &pal, x, 80.0, 600.0, "Notes.md", s));
-            }
-            let nb = draw_new_tab_button(&mut p, &pal, 530.0, 520.0, true, false);
-            drawn_a.push(TabDrawn {
-                tab: nb,
-                close: None,
-            });
-            for (n, kind) in [
-                (0, WinButton::Close),
-                (1, WinButton::Max),
-                (2, WinButton::Min),
-            ] {
-                let r = win_button_rect(600.0, n);
-                draw_win_button(&mut p, &pal, kind, r, true, n == 0, false);
-            }
-        }
-        {
-            let mut p = Painter::new(&mut bmp_b, &mut gfx, 1.0);
-            p.fill(Rect::new(0.0, 0.0, 600.0, TITLE_H), pal.title);
-            for (i, s) in states.iter().enumerate() {
-                let x = 20.0 + i as f32 * 85.0;
-                let d = draw_tab_with(
-                    &m,
-                    &mut p,
-                    &pal,
-                    x,
-                    80.0,
-                    600.0,
-                    "Notes.md",
-                    s,
-                    &TabStyle::DEFAULT,
-                );
-                assert_eq!(d, tab_rects_with(&m, x, 80.0, s, &TabStyle::DEFAULT));
-                drawn_b.push(d);
-            }
-            let nb = draw_new_tab_button_with(&m, &mut p, &pal, 530.0, 520.0, 0.0, true, false);
-            assert_eq!(nb, new_tab_button_rect_with(&m, 530.0, 520.0, 0.0));
-            drawn_b.push(TabDrawn {
-                tab: nb,
-                close: None,
-            });
-            for (n, kind) in [
-                (0, WinButton::Close),
-                (1, WinButton::Max),
-                (2, WinButton::Min),
-            ] {
-                let r = win_button_rect_with(&m, 600.0, n);
-                draw_win_button_with(&m, &mut p, &pal, kind, r, true, n == 0, false);
-            }
-        }
-        assert_eq!(drawn_a, drawn_b);
-        assert_eq!(bmp_a.pixels, bmp_b.pixels);
+    // Fractional max (100.6) never rounds up to 101.0; fractional min (90.4) never rounds to 90.0.
+    let roomy = tab_widths_with(&m_frac, &[50.0, 200.0], 500.0);
+    assert_eq!(roomy, vec![90.4, 100.6]);
+    assert!(roomy.iter().all(|&w| (36.5..=100.6).contains(&w)));
+
+    // Fractional floor (36.5) never drops to 36.0 via lo.floor().
+    let tight = tab_widths_with(&m_frac, &[120.0, 120.0], 73.0);
+    assert_eq!(tight, vec![36.5, 36.5]);
+    let slightly_above = tab_widths_with(&m_frac, &[120.0, 120.0], 73.8);
+    assert_eq!(slightly_above, vec![36.5, 36.5]);
+    assert!(slightly_above.iter().sum::<f32>() <= 73.8);
+
+    // Non-finite availability (+inf, -inf, NaN) and non-positive availability return floor widths.
+    for avail in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.0, -20.0] {
+        assert_eq!(
+            tab_widths_with(&m_frac, &[100.0, 100.0], avail),
+            vec![36.5, 36.5],
+            "avail={avail}"
+        );
     }
+    assert!(tab_widths_with(&m_frac, &[], f32::INFINITY).is_empty());
 }
 
 #[test]

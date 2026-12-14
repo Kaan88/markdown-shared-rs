@@ -115,24 +115,31 @@ impl Metrics {
     }
 
     /// Applies the shared row, pitch, radius and small-text fields from `sizes` onto `self`,
-    /// leaving pane-only fields unchanged.
+    /// leaving pane-only fields unchanged. Pitch is applied before height so growing both through
+    /// `Sizes` works while preserving `row_h <= row_pitch`.
     pub fn with_sizes(self, sizes: &Sizes) -> Self {
-        self.with_row_h(sizes.row)
-            .with_row_pitch(sizes.row_pitch)
+        self.with_row_pitch(sizes.row_pitch)
+            .with_row_h(sizes.row)
             .with_row_radius(sizes.radius)
             .with_switch_radius(sizes.radius)
             .with_switch_text_size(sizes.text_small)
     }
 
     /// Sets the vertical pitch between consecutive list rows (must be finite and positive).
+    /// Enforces `row_h <= row_pitch` by clamping `row_h` down if it exceeds the new pitch.
     pub fn with_row_pitch(mut self, row_pitch: f32) -> Self {
         self.row_pitch = positive(row_pitch, self.row_pitch);
+        if self.row_h > self.row_pitch {
+            self.row_h = self.row_pitch;
+        }
         self
     }
 
-    /// Sets the drawn height of each list row (must be finite and positive).
+    /// Sets the drawn height of each list row (must be finite and positive), clamped to
+    /// `<= row_pitch` so rows cannot overlap. Call [`Metrics::with_row_pitch`] first when growing
+    /// both.
     pub fn with_row_h(mut self, row_h: f32) -> Self {
-        self.row_h = positive(row_h, self.row_h);
+        self.row_h = positive(row_h, self.row_h).min(self.row_pitch);
         self
     }
 
@@ -418,10 +425,24 @@ pub const HEAD_ACTION: f32 = 38.0;
 /// The hit rectangles of a head's switches for the widths of their labels: text with a gap round
 /// each when `labels`, icons alone otherwise. The first starts at the left of `r`.
 pub fn switch_rects(label_w: &[f32], r: Rect, labels: bool) -> Vec<Rect> {
-    switch_rects_with(&Metrics::DEFAULT, label_w, r, labels)
+    let mut x = r.x + SWITCH_LEFT;
+    label_w
+        .iter()
+        .map(|w| {
+            let w = if labels {
+                w + 2.0 * SWITCH_PAD
+            } else {
+                SWITCH_ICON_W
+            };
+            let b = Rect::new(x, r.y + (HEAD - SWITCH_H) / 2.0, w, SWITCH_H);
+            x += w;
+            b
+        })
+        .collect()
 }
 
-/// [`switch_rects`] with caller-supplied [`Metrics`].
+/// [`switch_rects`] with caller-supplied [`Metrics`]. Non-finite or negative label widths are
+/// treated as `0.0`.
 pub fn switch_rects_with(metrics: &Metrics, label_w: &[f32], r: Rect, labels: bool) -> Vec<Rect> {
     let mut x = r.x + metrics.switch_left;
     label_w
@@ -448,21 +469,23 @@ pub fn switch_rects_with(metrics: &Metrics, label_w: &[f32], r: Rect, labels: bo
 /// Whether labelled switches fit a head `width` wide beside the button of the face shown;
 /// icons alone do below that.
 pub fn switch_labels_fit(label_w: &[f32], width: f32) -> bool {
-    switch_labels_fit_with(&Metrics::DEFAULT, label_w, width)
+    let need: f32 = label_w.iter().map(|w| w + 2.0 * SWITCH_PAD).sum();
+    SWITCH_LEFT + need + HEAD_ACTION <= width
 }
 
-/// [`switch_labels_fit`] with caller-supplied [`Metrics`].
+/// [`switch_labels_fit`] with caller-supplied [`Metrics`]. Returns `false` if `width` is `NaN`
+/// or any label width is non-finite; negative label widths are treated as `0.0`.
 pub fn switch_labels_fit_with(metrics: &Metrics, label_w: &[f32], width: f32) -> bool {
-    if !width.is_finite() {
+    if width.is_nan() {
         return false;
     }
-    let need: f32 = label_w
-        .iter()
-        .map(|&w| {
-            let lw = if w.is_finite() { w.max(0.0) } else { 0.0 };
-            lw + 2.0 * metrics.switch_pad
-        })
-        .sum();
+    let mut need = 0.0_f32;
+    for &w in label_w {
+        if !w.is_finite() {
+            return false;
+        }
+        need += w.max(0.0) + 2.0 * metrics.switch_pad;
+    }
     metrics.switch_left + need + metrics.head_action <= width
 }
 

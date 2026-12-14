@@ -144,6 +144,52 @@ pub fn draw_win_button_with(
     p.icon(g, metrics.win_btn_icon, b.cx(), b.cy(), color);
 }
 
+/// Derived horizontal tab geometry from [`Metrics`]. Keeps today's exact positions at
+/// [`Metrics::DEFAULT`] (`icon_offset = 19.0`, `label_left = 34.0`, `close_size = 20.0`,
+/// `close_offset = 29.0`, `close_reserve = 30.0`, `tiny_w = 64.0`, `natural_extra = 74.0`) while
+/// scaling positions and reserved label width cleanly when `tab_icon_size` or `tab_close_size`
+/// changes.
+struct TabLayout {
+    tab_h: f32,
+    icon_offset: f32,
+    label_left: f32,
+    close_size: f32,
+    close_offset: f32,
+    close_reserve: f32,
+    tiny_w: f32,
+    natural_extra: f32,
+}
+
+const ICON_LEFT_PAD: f32 = 12.5;
+const ICON_LABEL_GAP: f32 = 8.5;
+const CLOSE_RIGHT_PAD: f32 = 9.0;
+const CLOSE_LABEL_GAP: f32 = 1.0;
+const LABEL_RIGHT_PAD: f32 = 12.0;
+const NATURAL_EXTRA_PAD: f32 = 10.0;
+
+fn tab_layout(metrics: &Metrics) -> TabLayout {
+    let top_inset = metrics.tab_top_inset.min(metrics.title_h);
+    let tab_h = (metrics.title_h - top_inset).max(0.0);
+    let icon_s = metrics.tab_icon_size;
+    let close_size = metrics.tab_close_size.min(tab_h);
+    let icon_offset = ICON_LEFT_PAD + icon_s / 2.0;
+    let label_left = ICON_LEFT_PAD + icon_s + ICON_LABEL_GAP;
+    let close_offset = close_size + CLOSE_RIGHT_PAD;
+    let close_reserve = close_offset + CLOSE_LABEL_GAP;
+    let tiny_w = label_left + close_reserve;
+    let natural_extra = tiny_w + NATURAL_EXTRA_PAD;
+    TabLayout {
+        tab_h,
+        icon_offset,
+        label_left,
+        close_size,
+        close_offset,
+        close_reserve,
+        tiny_w,
+        natural_extra,
+    }
+}
+
 /// The width a tab with this label would like, before `tab_widths` fits them to the row.
 pub fn tab_natural_width(p: &mut Painter, label: &str) -> f32 {
     tab_natural_width_with(&Metrics::DEFAULT, p, label)
@@ -151,40 +197,67 @@ pub fn tab_natural_width(p: &mut Painter, label: &str) -> f32 {
 
 /// [`tab_natural_width`] with caller-supplied [`Metrics`].
 pub fn tab_natural_width_with(metrics: &Metrics, p: &mut Painter, label: &str) -> f32 {
-    p.measure(Face::Semibold, metrics.tab_text_size, label) + 74.0
+    let layout = tab_layout(metrics);
+    p.measure(Face::Semibold, metrics.tab_text_size, label) + layout.natural_extra
 }
 
 /// Widths for tabs that would like `natural` px each, fitting in `avail`: each between
 /// `TAB_MIN` and `TAB_MAX`; when they do not fit, the widest are capped first (so short labels
 /// keep their size), then all shrink evenly down to `TAB_FLOOR`.
 pub fn tab_widths(natural: &[f32], avail: f32) -> Vec<f32> {
-    tab_widths_with(&Metrics::DEFAULT, natural, avail)
+    let wants: Vec<f32> = natural
+        .iter()
+        .map(|w| w.clamp(TAB_MIN, TAB_MAX).round())
+        .collect();
+    let sum: f32 = wants.iter().sum();
+    if sum <= avail || wants.is_empty() {
+        return wants;
+    }
+    let fits = |cap: f32| wants.iter().map(|w| w.min(cap)).sum::<f32>() <= avail;
+    let (mut lo, mut hi) = (TAB_FLOOR, TAB_MAX);
+    if !fits(lo) {
+        return vec![TAB_FLOOR; wants.len()];
+    }
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let cap = lo.floor();
+    wants.iter().map(|w| w.min(cap)).collect()
 }
 
 /// [`tab_widths`] with caller-supplied [`Metrics`].
 ///
 /// If `metrics` has `tab_min < tab_floor` or `tab_max < tab_min`, the bounds are ordered as
-/// `floor <= min <= max`. Non-finite entries in `natural` clamp to `min` (or `max` for `+inf`),
-/// and a non-finite or non-positive `avail` returns `floor` for every tab.
+/// `floor <= min <= max`. Each returned width stays within `floor..=max` (including when `floor`,
+/// `min` or `max` are fractional). Non-finite entries in `natural` clamp to `min` (or `max` for
+/// `+inf`), and a non-finite or non-positive `avail` returns `floor` for every tab.
 pub fn tab_widths_with(metrics: &Metrics, natural: &[f32], avail: f32) -> Vec<f32> {
+    if natural.is_empty() {
+        return Vec::new();
+    }
     let floor = metrics.tab_floor;
     let min = metrics.tab_min.max(floor);
     let max = metrics.tab_max.max(min);
+    if !avail.is_finite() || avail <= 0.0 {
+        return vec![floor; natural.len()];
+    }
     let wants: Vec<f32> = natural
         .iter()
         .map(|&w| {
             if w.is_finite() {
-                w.clamp(min, max).round()
+                w.clamp(min, max).round().clamp(min, max)
             } else if w.is_sign_positive() && w.is_infinite() {
-                max.round()
+                max
             } else {
-                min.round()
+                min
             }
         })
         .collect();
-    if wants.is_empty() {
-        return wants;
-    }
     let sum: f32 = wants.iter().sum();
     if sum <= avail {
         return wants;
@@ -202,7 +275,7 @@ pub fn tab_widths_with(metrics: &Metrics, natural: &[f32], avail: f32) -> Vec<f3
             hi = mid;
         }
     }
-    let cap = lo.floor();
+    let cap = lo.floor().clamp(floor, max);
     wants.iter().map(|w| w.min(cap)).collect()
 }
 
@@ -243,17 +316,13 @@ pub fn tab_rects_with(
     style: &TabStyle<'_>,
 ) -> TabDrawn {
     let top_inset = metrics.tab_top_inset.min(metrics.title_h);
-    let tab = Rect::new(
-        x,
-        style.y + top_inset,
-        w,
-        (metrics.title_h - top_inset).max(0.0),
-    );
+    let layout = tab_layout(metrics);
+    let tab = Rect::new(x, style.y + top_inset, w, layout.tab_h);
     let cy = tab.cy();
-    let show_close = style.closable && (s.active || s.hovered || s.pinned) && w >= 64.0;
+    let show_close = style.closable && (s.active || s.hovered || s.pinned) && w >= layout.tiny_w;
     let close = show_close.then(|| {
-        let cs = metrics.tab_close_size;
-        Rect::new(x + w - 29.0, cy - cs / 2.0, cs, cs)
+        let cs = layout.close_size;
+        Rect::new(x + w - layout.close_offset, cy - cs / 2.0, cs, cs)
     });
     TabDrawn { tab, close }
 }
@@ -341,10 +410,15 @@ pub fn draw_tab_with(
             pal.line,
         );
     }
+    let layout = tab_layout(metrics);
     let cy = tab.cy();
     let show_close = drawn_rects.close.is_some();
-    let tiny = w < 64.0;
-    let icon_x = if tiny { x + w / 2.0 } else { x + 19.0 };
+    let tiny = w < layout.tiny_w;
+    let icon_x = if tiny {
+        x + w / 2.0
+    } else {
+        x + layout.icon_offset
+    };
     let (g, gc) = if s.missing {
         (glyph::WARN, pal.warn)
     } else {
@@ -356,8 +430,14 @@ pub fn draw_tab_with(
     };
     p.icon(g, metrics.tab_icon_size, icon_x, cy, gc);
     if !tiny {
-        let tx = x + 34.0;
-        let max = w - 34.0 - if show_close { 30.0 } else { 12.0 };
+        let tx = x + layout.label_left;
+        let max = w
+            - layout.label_left
+            - if show_close {
+                layout.close_reserve
+            } else {
+                LABEL_RIGHT_PAD
+            };
         let (face, color) = if s.active {
             (Face::Semibold, pal.text)
         } else if s.hovered {
@@ -622,10 +702,15 @@ pub fn draw_tab_animated_with(
             1.0 - t,
         );
     }
+    let layout = tab_layout(metrics);
     let cy = tab.cy();
     let show_close = drawn_rects.close.is_some();
-    let tiny = w < 64.0;
-    let icon_x = if tiny { x + w / 2.0 } else { x + 19.0 };
+    let tiny = w < layout.tiny_w;
+    let icon_x = if tiny {
+        x + w / 2.0
+    } else {
+        x + layout.icon_offset
+    };
     let (g, gc) = if s.missing {
         (glyph::WARN, pal.warn)
     } else {
@@ -635,8 +720,14 @@ pub fn draw_tab_animated_with(
     };
     p.icon(g, metrics.tab_icon_size, icon_x, cy, gc);
     if !tiny {
-        let tx = x + 34.0;
-        let max = w - 34.0 - if show_close { 30.0 } else { 12.0 };
+        let tx = x + layout.label_left;
+        let max = w
+            - layout.label_left
+            - if show_close {
+                layout.close_reserve
+            } else {
+                LABEL_RIGHT_PAD
+            };
         let color = if s.missing {
             pal.faint
         } else {
@@ -721,5 +812,7 @@ pub fn draw_new_tab_button_animated_with(
     }
 }
 
+#[cfg(test)]
+mod compat_tests;
 #[cfg(test)]
 mod tests;

@@ -15,8 +15,137 @@ fn solid(rgb: Rgb) -> [u8; 4] {
     pixel(&bmp, 0, 0)
 }
 
+/// Exact copy of the `0588e518:crates/mdshared-ui/src/pane.rs` functions, used strictly as a
+/// test oracle so default-equivalence is proved independently of the new delegation paths.
+mod old_0588e518 {
+    use super::{
+        Face, HEAD, HEAD_ACTION, Painter, Palette, Rect, SWITCH_H, SWITCH_ICON_W, SWITCH_LEFT,
+        SWITCH_PAD, SWITCH_TEXT, Switch,
+    };
+
+    pub fn draw_head(p: &mut Painter, pal: &Palette, r: Rect, title: &str) {
+        p.fill(r, pal.pane);
+        p.text(
+            Face::Semibold,
+            11.0,
+            r.x + 16.0,
+            r.y + HEAD / 2.0,
+            title,
+            pal.muted,
+            r.w - 60.0,
+        );
+    }
+
+    pub fn switch_rects(label_w: &[f32], r: Rect, labels: bool) -> Vec<Rect> {
+        let mut x = r.x + SWITCH_LEFT;
+        label_w
+            .iter()
+            .map(|w| {
+                let w = if labels {
+                    w + 2.0 * SWITCH_PAD
+                } else {
+                    SWITCH_ICON_W
+                };
+                let b = Rect::new(x, r.y + (HEAD - SWITCH_H) / 2.0, w, SWITCH_H);
+                x += w;
+                b
+            })
+            .collect()
+    }
+
+    pub fn switch_labels_fit(label_w: &[f32], width: f32) -> bool {
+        let need: f32 = label_w.iter().map(|w| w + 2.0 * SWITCH_PAD).sum();
+        SWITCH_LEFT + need + HEAD_ACTION <= width
+    }
+
+    pub fn draw_head_switches(
+        p: &mut Painter,
+        pal: &Palette,
+        r: Rect,
+        switches: &[Switch],
+    ) -> Vec<Rect> {
+        p.fill(r, pal.pane);
+        let widths: Vec<f32> = switches
+            .iter()
+            .map(|s| p.measure(Face::Semibold, SWITCH_TEXT, s.label))
+            .collect();
+        let labels = switch_labels_fit(&widths, r.w);
+        let rects = switch_rects(&widths, r, labels);
+        for (s, b) in switches.iter().zip(&rects) {
+            if let Some(fill) = s.fill {
+                p.rbox(*b, 5.0, fill);
+            }
+            let color = if s.lit { pal.text } else { pal.muted };
+            if labels {
+                p.text(
+                    Face::Semibold,
+                    SWITCH_TEXT,
+                    b.x + SWITCH_PAD,
+                    b.cy(),
+                    s.label,
+                    color,
+                    b.w - 2.0 * SWITCH_PAD,
+                );
+            } else {
+                p.icon(s.icon, 15.0, b.cx(), b.cy(), color);
+            }
+            if s.lit {
+                let (x, w) = if labels {
+                    (b.x + SWITCH_PAD, b.w - 2.0 * SWITCH_PAD)
+                } else {
+                    (b.x + 6.0, b.w - 12.0)
+                };
+                p.fill(Rect::new(x, r.y + HEAD - 4.0, w, 2.0), pal.accent);
+            }
+        }
+        rects
+    }
+
+    pub fn draw_row_fill(
+        p: &mut Painter,
+        pal: &Palette,
+        row: Rect,
+        hovered: bool,
+        pressed: bool,
+        selected: bool,
+    ) {
+        if selected {
+            p.rbox(row, 5.0, pal.on);
+            p.rbox(
+                Rect::new(row.x, row.y + 7.0, 3.0, row.h - 14.0),
+                1.5,
+                pal.accent,
+            );
+        } else if hovered {
+            p.rbox(row, 5.0, if pressed { pal.press } else { pal.hover });
+        }
+    }
+
+    pub fn draw_splitter(
+        p: &mut Painter,
+        pal: &Palette,
+        r: Rect,
+        right_edge: bool,
+        hot: bool,
+    ) -> Rect {
+        let px = p.px();
+        let x = if right_edge { r.right() - px } else { r.x };
+        if hot {
+            p.fill(Rect::new(x - px, r.y, 3.0 * px, r.h), pal.accent);
+        } else {
+            p.fill(Rect::new(x, r.y, px, r.h), pal.line);
+        }
+        Rect::new(x - 3.0, r.y, 6.0, r.h)
+    }
+}
+
+fn rect_bits_eq(a: Rect, b: Rect) -> bool {
+    let f = |x: f32, y: f32| (x.is_nan() && y.is_nan()) || x.to_bits() == y.to_bits();
+    f(a.x, b.x) && f(a.y, b.y) && f(a.w, b.w) && f(a.h, b.h)
+}
+
 #[test]
-fn default_metrics_match_existing_pane_functions_in_geometry_and_pixels() {
+fn default_pane_functions_match_0588e518_in_geometry_pixels_and_edge_inputs() {
     let m = Metrics::default();
     assert_eq!(m, Metrics::DEFAULT);
     assert_eq!(m.row_pitch(), ROW);
@@ -26,20 +155,60 @@ fn default_metrics_match_existing_pane_functions_in_geometry_and_pixels() {
     assert_eq!(m.switch_icon_w(), SWITCH_ICON_W);
     assert_eq!(m.head_action(), HEAD_ACTION);
 
-    let widths = [32.0, 54.0, 36.0];
+    // Existing switch_rects and switch_labels_fit must match 0588e518 on normal AND edge inputs.
     let head_r = Rect::new(0.0, 0.0, 260.0, HEAD);
-    assert_eq!(
-        switch_labels_fit(&widths, 260.0),
-        switch_labels_fit_with(&m, &widths, 260.0)
-    );
-    assert_eq!(
-        switch_labels_fit(&widths, 140.0),
-        switch_labels_fit_with(&m, &widths, 140.0)
-    );
+    for &(ws, width) in &[
+        (&[][..], 0.0),
+        (&[32.0, 54.0, 36.0][..], 260.0),
+        (&[32.0, 54.0, 36.0][..], 140.0),
+        (&[-5.0][..], 56.0),
+        (&[-5.0][..], 57.0),
+        (&[20.0][..], f32::INFINITY),
+        (&[20.0][..], f32::NEG_INFINITY),
+        (&[20.0][..], f32::NAN),
+        (&[f32::NAN][..], 300.0),
+        (&[f32::INFINITY][..], f32::INFINITY),
+    ] {
+        assert_eq!(
+            old_0588e518::switch_labels_fit(ws, width),
+            switch_labels_fit(ws, width),
+            "switch_labels_fit({ws:?}, {width})"
+        );
+        for labels in [true, false] {
+            let old = old_0588e518::switch_rects(ws, head_r, labels);
+            let cur = switch_rects(ws, head_r, labels);
+            assert_eq!(old.len(), cur.len());
+            for (a, b) in old.iter().zip(&cur) {
+                assert!(
+                    rect_bits_eq(*a, *b),
+                    "{ws:?} labels={labels}: {a:?} vs {b:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(switch_rects(&[-5.0], head_r, true)[0].w, 11.0);
+    assert!(switch_labels_fit(&[20.0], f32::INFINITY));
+
+    // For finite non-negative label widths, *_with(&Metrics::DEFAULT, ..) also matches 0588e518.
+    let normal_w = [32.0, 54.0, 36.0];
+    for width in [
+        0.0,
+        140.0,
+        260.0,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ] {
+        assert_eq!(
+            old_0588e518::switch_labels_fit(&normal_w, width),
+            switch_labels_fit_with(&m, &normal_w, width),
+            "width={width}"
+        );
+    }
     for labels in [true, false] {
         assert_eq!(
-            switch_rects(&widths, head_r, labels),
-            switch_rects_with(&m, &widths, head_r, labels)
+            old_0588e518::switch_rects(&normal_w, head_r, labels),
+            switch_rects_with(&m, &normal_w, head_r, labels)
         );
     }
 
@@ -60,85 +229,269 @@ fn default_metrics_match_existing_pane_functions_in_geometry_and_pixels() {
 
     for pal in [LIGHT, DARK] {
         let mut gfx = Gfx::new();
-        let mut bmp_a = Bitmap::new(260, 200);
-        let mut bmp_b = Bitmap::new(260, 200);
         let pane_r = Rect::new(0.0, 0.0, 260.0, 200.0);
 
-        let (sw_a, sp_a) = {
-            let mut p = Painter::new(&mut bmp_a, &mut gfx, 1.0);
-            draw_head(&mut p, &pal, pane_r, "EXPLORER");
-            let sw = draw_head_switches(&mut p, &pal, Rect::new(0.0, 44.0, 260.0, HEAD), &switches);
-            draw_row_fill(
-                &mut p,
-                &pal,
-                Rect::new(8.0, 90.0, 244.0, ROW_H),
-                false,
-                false,
-                true,
-            );
-            draw_row_fill(
-                &mut p,
-                &pal,
-                Rect::new(8.0, 120.0, 244.0, ROW_H),
-                true,
-                false,
-                false,
-            );
-            draw_row_fill(
-                &mut p,
-                &pal,
-                Rect::new(8.0, 150.0, 244.0, ROW_H),
-                true,
-                true,
-                false,
-            );
-            let sp = draw_splitter(&mut p, &pal, pane_r, true, true);
-            (sw, sp)
+        let mut render = |mode: usize| {
+            let mut bmp = Bitmap::new(260, 200);
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let (sw_wide, sw_narrow, sp_r, sp_l) = match mode {
+                0 => {
+                    old_0588e518::draw_head(&mut p, &pal, pane_r, "EXPLORER");
+                    let sw_w = old_0588e518::draw_head_switches(
+                        &mut p,
+                        &pal,
+                        Rect::new(0.0, 44.0, 260.0, HEAD),
+                        &switches,
+                    );
+                    let sw_n = old_0588e518::draw_head_switches(
+                        &mut p,
+                        &pal,
+                        Rect::new(0.0, 88.0, 100.0, HEAD),
+                        &switches,
+                    );
+                    old_0588e518::draw_row_fill(
+                        &mut p,
+                        &pal,
+                        Rect::new(8.0, 132.0, 244.0, ROW_H),
+                        false,
+                        false,
+                        true,
+                    );
+                    old_0588e518::draw_row_fill(
+                        &mut p,
+                        &pal,
+                        Rect::new(8.0, 162.0, 110.0, ROW_H),
+                        true,
+                        false,
+                        false,
+                    );
+                    old_0588e518::draw_row_fill(
+                        &mut p,
+                        &pal,
+                        Rect::new(124.0, 162.0, 110.0, ROW_H),
+                        true,
+                        true,
+                        false,
+                    );
+                    let sp_r = old_0588e518::draw_splitter(&mut p, &pal, pane_r, true, true);
+                    let sp_l = old_0588e518::draw_splitter(&mut p, &pal, pane_r, false, false);
+                    (sw_w, sw_n, sp_r, sp_l)
+                }
+                1 => {
+                    draw_head(&mut p, &pal, pane_r, "EXPLORER");
+                    let sw_w = draw_head_switches(
+                        &mut p,
+                        &pal,
+                        Rect::new(0.0, 44.0, 260.0, HEAD),
+                        &switches,
+                    );
+                    let sw_n = draw_head_switches(
+                        &mut p,
+                        &pal,
+                        Rect::new(0.0, 88.0, 100.0, HEAD),
+                        &switches,
+                    );
+                    draw_row_fill(
+                        &mut p,
+                        &pal,
+                        Rect::new(8.0, 132.0, 244.0, ROW_H),
+                        false,
+                        false,
+                        true,
+                    );
+                    draw_row_fill(
+                        &mut p,
+                        &pal,
+                        Rect::new(8.0, 162.0, 110.0, ROW_H),
+                        true,
+                        false,
+                        false,
+                    );
+                    draw_row_fill(
+                        &mut p,
+                        &pal,
+                        Rect::new(124.0, 162.0, 110.0, ROW_H),
+                        true,
+                        true,
+                        false,
+                    );
+                    let sp_r = draw_splitter(&mut p, &pal, pane_r, true, true);
+                    let sp_l = draw_splitter(&mut p, &pal, pane_r, false, false);
+                    (sw_w, sw_n, sp_r, sp_l)
+                }
+                _ => {
+                    draw_head_with(&m, &mut p, &pal, pane_r, "EXPLORER");
+                    let sw_w = draw_head_switches_with(
+                        &m,
+                        &mut p,
+                        &pal,
+                        Rect::new(0.0, 44.0, 260.0, HEAD),
+                        &switches,
+                    );
+                    let sw_n = draw_head_switches_with(
+                        &m,
+                        &mut p,
+                        &pal,
+                        Rect::new(0.0, 88.0, 100.0, HEAD),
+                        &switches,
+                    );
+                    draw_row_fill_with(
+                        &m,
+                        &mut p,
+                        &pal,
+                        Rect::new(8.0, 132.0, 244.0, ROW_H),
+                        false,
+                        false,
+                        true,
+                    );
+                    draw_row_fill_with(
+                        &m,
+                        &mut p,
+                        &pal,
+                        Rect::new(8.0, 162.0, 110.0, ROW_H),
+                        true,
+                        false,
+                        false,
+                    );
+                    draw_row_fill_with(
+                        &m,
+                        &mut p,
+                        &pal,
+                        Rect::new(124.0, 162.0, 110.0, ROW_H),
+                        true,
+                        true,
+                        false,
+                    );
+                    let sp_r = draw_splitter_with(&m, &mut p, &pal, pane_r, true, true);
+                    let sp_l = draw_splitter_with(&m, &mut p, &pal, pane_r, false, false);
+                    assert_eq!(sp_r, splitter_rect_with(&m, pane_r, true, 1.0));
+                    assert_eq!(sp_l, splitter_rect_with(&m, pane_r, false, 1.0));
+                    (sw_w, sw_n, sp_r, sp_l)
+                }
+            };
+            (bmp.pixels, sw_wide, sw_narrow, sp_r, sp_l)
         };
-        let (sw_b, sp_b) = {
-            let mut p = Painter::new(&mut bmp_b, &mut gfx, 1.0);
-            draw_head_with(&m, &mut p, &pal, pane_r, "EXPLORER");
-            let sw = draw_head_switches_with(
-                &m,
-                &mut p,
-                &pal,
-                Rect::new(0.0, 44.0, 260.0, HEAD),
-                &switches,
-            );
-            draw_row_fill_with(
-                &m,
-                &mut p,
-                &pal,
-                Rect::new(8.0, 90.0, 244.0, ROW_H),
-                false,
-                false,
-                true,
-            );
-            draw_row_fill_with(
-                &m,
-                &mut p,
-                &pal,
-                Rect::new(8.0, 120.0, 244.0, ROW_H),
-                true,
-                false,
-                false,
-            );
-            draw_row_fill_with(
-                &m,
-                &mut p,
-                &pal,
-                Rect::new(8.0, 150.0, 244.0, ROW_H),
-                true,
-                true,
-                false,
-            );
-            let sp = draw_splitter_with(&m, &mut p, &pal, pane_r, true, true);
-            (sw, sp)
-        };
-        assert_eq!(sw_a, sw_b);
-        assert_eq!(sp_a, sp_b);
-        assert_eq!(sp_b, splitter_rect_with(&m, pane_r, true, 1.0));
-        assert_eq!(bmp_a.pixels, bmp_b.pixels);
+
+        let (p0, sw0, sn0, sr0, sl0) = render(0);
+        let (p1, sw1, sn1, sr1, sl1) = render(1);
+        let (p2, sw2, sn2, sr2, sl2) = render(2);
+        assert_eq!(p0, p1);
+        assert_eq!(p0, p2);
+        assert_eq!(sw0, sw1);
+        assert_eq!(sw0, sw2);
+        assert_eq!(sn0, sn1);
+        assert_eq!(sn0, sn2);
+        assert_eq!(sr0, sr1);
+        assert_eq!(sr0, sr2);
+        assert_eq!(sl0, sl1);
+        assert_eq!(sl0, sl2);
+
+        // Edge rects: zero, negative, tiny, and non-finite dimensions match 0588e518 pixel-for-pixel.
+        for r in [
+            Rect::new(0.0, 0.0, 0.0, 0.0),
+            Rect::new(0.0, 0.0, 12.0, 10.0),
+            Rect::new(0.0, 0.0, -5.0, -4.0),
+            Rect::new(f32::NAN, 0.0, 20.0, 20.0),
+        ] {
+            let mut run_edge = |mode: usize| {
+                let mut bmp = Bitmap::new(40, 40);
+                let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+                p.fill(Rect::new(0.0, 0.0, 40.0, 40.0), pal.page);
+                match mode {
+                    0 => {
+                        old_0588e518::draw_head(&mut p, &pal, r, "T");
+                        old_0588e518::draw_head_switches(&mut p, &pal, r, &switches);
+                        old_0588e518::draw_row_fill(&mut p, &pal, r, true, false, true);
+                        old_0588e518::draw_splitter(&mut p, &pal, r, true, false);
+                    }
+                    1 => {
+                        draw_head(&mut p, &pal, r, "T");
+                        draw_head_switches(&mut p, &pal, r, &switches);
+                        draw_row_fill(&mut p, &pal, r, true, false, true);
+                        draw_splitter(&mut p, &pal, r, true, false);
+                    }
+                    _ => {
+                        draw_head_with(&m, &mut p, &pal, r, "T");
+                        draw_head_switches_with(&m, &mut p, &pal, r, &switches);
+                        draw_row_fill_with(&m, &mut p, &pal, r, true, false, true);
+                        draw_splitter_with(&m, &mut p, &pal, r, true, false);
+                    }
+                }
+                bmp.pixels
+            };
+            let b0 = run_edge(0);
+            assert_eq!(b0, run_edge(1), "edge rect {r:?}");
+            assert_eq!(b0, run_edge(2), "edge rect {r:?}");
+        }
+    }
+}
+
+#[test]
+fn row_h_is_clamped_to_row_pitch_and_row_at_matches_drawn_rects() {
+    use crate::tokens::Sizes;
+
+    // Shrinking pitch clamps row_h down so drawn rows never overlap.
+    let shrunk = Metrics::new().with_row_pitch(24.0);
+    assert_eq!(shrunk.row_pitch(), 24.0);
+    assert_eq!(shrunk.row_h(), 24.0);
+
+    // Asking for row_h larger than current pitch clamps to pitch.
+    let clamped_h = Metrics::new().with_row_h(40.0);
+    assert_eq!(clamped_h.row_pitch(), ROW);
+    assert_eq!(clamped_h.row_h(), ROW);
+
+    // Growing pitch first, then row_h, keeps both.
+    let roomy = Metrics::new().with_row_pitch(38.0).with_row_h(34.0);
+    assert_eq!(roomy.row_pitch(), 38.0);
+    assert_eq!(roomy.row_h(), 34.0);
+
+    // Growing both via scaled Sizes works cleanly, and inconsistent Sizes enforces row_h <= row_pitch.
+    let scaled = Metrics::from_sizes(&Sizes::DEFAULT.scaled(1.25));
+    assert_eq!(scaled.row_pitch(), 37.5);
+    assert_eq!(scaled.row_h(), 35.0);
+    let inconsistent = Metrics::from_sizes(&Sizes {
+        row: 32.0,
+        row_pitch: 24.0,
+        ..Sizes::DEFAULT
+    });
+    assert_eq!(inconsistent.row_pitch(), 24.0);
+    assert_eq!(inconsistent.row_h(), 24.0);
+
+    // Exhaustive grid check: for every (x, y), row_at_with agrees with checking every drawn
+    // row_rect_with inside the clipped list area.
+    let list = Rect::new(10.0, 50.0, 180.0, 120.0);
+    let count = 8;
+    for m in [
+        shrunk,
+        Metrics::new().with_row_pitch(24.0).with_row_h(20.0),
+        roomy,
+    ] {
+        assert!(m.row_h() <= m.row_pitch());
+        for scroll in [0.0_f32, 7.5, 24.0, 60.0] {
+            let rects: Vec<Rect> = (0..count)
+                .map(|i| row_rect_with(&m, list, i, scroll))
+                .collect();
+            for pair in rects.windows(2) {
+                assert!(pair[0].bottom() <= pair[1].y, "rows must not overlap");
+            }
+            for yi in 45..180 {
+                let y = yi as f32 + 0.5;
+                for x in [5.0, 10.5, 100.0, 189.5, 195.0] {
+                    let expected = if list.contains(x, y) {
+                        rects.iter().position(|r| r.contains(x, y))
+                    } else {
+                        None
+                    };
+                    assert_eq!(
+                        row_at_with(&m, list, count, scroll, x, y),
+                        expected,
+                        "pitch={}, h={}, scroll={scroll}, pt=({x}, {y})",
+                        m.row_pitch(),
+                        m.row_h()
+                    );
+                }
+            }
+        }
     }
 }
 
