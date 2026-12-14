@@ -620,20 +620,16 @@ pub(crate) fn compute_layout<K>(
                 }
 
                 if overflow_rect.is_none() && visible.is_empty() {
+                    // H1: Use one consistent geometry (`seg_widths[i]`) for starts, scroll limits,
+                    // drawing and hit-testing, clipping rendered rects to `scroll_view_rect` so
+                    // panning through an oversized segment never creates an invisible gap.
                     for i in 0..n {
                         let draw_x = scroll_view_rect.x + starts[i] - scroll;
-                        let wide_single = seg_widths[i] > scroll_view_rect.w
-                            && scroll_view_rect.w >= MIN_SEGMENT_W;
-                        let draw_w = if wide_single {
-                            scroll_view_rect.w
-                        } else {
-                            seg_widths[i]
-                        };
-                        let draw_r = Rect::new(draw_x, inner_y, draw_w, inner_h);
+                        let draw_r = Rect::new(draw_x, inner_y, seg_widths[i], inner_h);
                         let clipped = clip_x(draw_r, scroll_view_rect);
                         let has_ch = has_chevron(params.separator, params.trailing_chevron, i, n);
                         let has_ps = has_passive_sep(params.separator, i, n);
-                        let sep_x = draw_x + seg_widths[i];
+                        let sep_x = draw_r.right();
                         let ch_draw =
                             has_ch.then(|| Rect::new(sep_x, inner_y, sep_widths[i], inner_h));
                         let ch_clip = ch_draw.and_then(|r| clip_x(r, scroll_view_rect));
@@ -648,7 +644,7 @@ pub(crate) fn compute_layout<K>(
                                 chevron_rect: ch_clip,
                                 chevron_draw_rect: ch_draw,
                                 separator_rect: ps_clip,
-                                elided: wide_single,
+                                elided: false,
                             });
                         }
                     }

@@ -382,7 +382,7 @@ mod a11y_tests {
             crate::breadcrumb::Outcome::Event(crate::breadcrumb::Event::ChevronOpened(_, r)) => r,
             other => panic!("expected ChevronOpened, got {other:?}"),
         };
-        assert!(bar.set_menu_items(req, vec![Item::new("sub".into(), "sub")]));
+        assert!(bar.set_menu_items(&wide, req, vec![Item::new("sub".into(), "sub")]));
         bar.set_focused_item(Some(FocusTarget::Segment(2)));
 
         let mut tree = Tree::new(a11y::id("Root"));
@@ -497,7 +497,7 @@ mod a11y_tests {
             crate::breadcrumb::Outcome::Unused,
             "disabled Loading placeholder row must not activate"
         );
-        assert!(bar.set_menu_items(req, vec![Item::new("Users".into(), "Users")]));
+        assert!(bar.set_menu_items(&layout, req, vec![Item::new("Users".into(), "Users")]));
         assert_eq!(
             bar.activate_a11y(&layout, A11yTarget::MenuRow(9)),
             crate::breadcrumb::Outcome::Unused,
@@ -609,6 +609,61 @@ mod a11y_tests {
             nodes2.popup.is_none(),
             "stale overflow menu with changed hidden range must be omitted from a11y"
         );
+    }
+
+    // Round 3 M2: activate_a11y for Star and Up respects open chevron menu AND open FieldInput
+    // edit menu precedence (dismisses popup, never toggles Star or emits UpPressed).
+    #[test]
+    fn a11y_activate_star_and_up_respects_chevron_and_edit_menu_precedence() {
+        let mut gfx = Gfx::new();
+        let mut bar = local_bar().with_up(true).with_star(true);
+        let area = Rect::new(0.0, 0.0, 680.0, HEIGHT);
+        let layout = bar.layout_with(area, approx_measure);
+        let ch0 = layout.chevron_rect(0).unwrap();
+
+        // With chevron menu open: activate_a11y(Star) dismisses menu, does NOT toggle Star.
+        bar.press(&layout, ch0.cx(), ch0.cy());
+        assert!(bar.is_popup_open());
+        assert_eq!(
+            bar.activate_a11y(&layout, A11yTarget::Star),
+            crate::breadcrumb::Outcome::Redraw
+        );
+        assert!(!bar.is_popup_open());
+        assert!(!bar.is_starred());
+
+        // With chevron menu open: activate_a11y(Up) dismisses menu, does NOT emit UpPressed.
+        bar.press(&layout, ch0.cx(), ch0.cy());
+        assert_eq!(
+            bar.activate_a11y(&layout, A11yTarget::Up),
+            crate::breadcrumb::Outcome::Redraw
+        );
+        assert!(!bar.is_popup_open());
+
+        // With FieldInput edit menu open: activate_a11y(Star / Up) dismisses edit menu only.
+        bar.begin_edit();
+        let edit_l = bar.layout_with(area, approx_measure);
+        assert_eq!(
+            bar.edit_menu_key(&edit_l, &mut gfx, 1.0, Mods::default(), false),
+            crate::breadcrumb::Outcome::Redraw
+        );
+        assert!(bar.field_input().menu_open());
+        assert_eq!(
+            bar.activate_a11y(&edit_l, A11yTarget::Star),
+            crate::breadcrumb::Outcome::Redraw
+        );
+        assert!(!bar.field_input().menu_open());
+        assert!(!bar.is_starred());
+
+        assert_eq!(
+            bar.edit_menu_key(&edit_l, &mut gfx, 1.0, Mods::default(), false),
+            crate::breadcrumb::Outcome::Redraw
+        );
+        assert_eq!(
+            bar.activate_a11y(&edit_l, A11yTarget::Up),
+            crate::breadcrumb::Outcome::Redraw
+        );
+        assert!(!bar.field_input().menu_open());
+        assert!(bar.is_editing());
     }
 }
 
@@ -792,6 +847,7 @@ fn breadcrumb_sheet() {
                         b5.press(&l5, ch.cx(), ch.cy())
                 {
                     b5.set_menu_items(
+                        &l5,
                         req,
                         vec![
                             Item::new("Desktop".into(), "Desktop").icon(glyph::FOLDER),

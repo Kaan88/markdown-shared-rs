@@ -458,37 +458,97 @@ fn narrow_scroll_mode_never_produces_empty_viewport_even_at_width_32_with_traili
     assert!(sl.visible_segments()[0].elided);
 }
 
-// L2: Resting scroll aligns to a whole-segment boundary (no sliced prefix), and an oversized
-// single segment is elided cleanly inside scroll_view_rect.
+// Round 3 H1: Panning step by step through an oversized last segment in BOTH directions keeps
+// one consistent geometry (no invisible gap, never flips to overflow-only, scroll controls stay valid).
 #[test]
-fn scroll_resting_end_aligns_to_whole_segment_boundary_and_elides_oversized_single_segment() {
+fn panning_through_oversized_last_segment_keeps_visible_targets_and_scroll_controls_in_both_directions()
+ {
+    // Exact repro from round-3 H1: Scroll mode, slash separators, no buttons, width 108,
+    // segments of natural width 40 and 300.
+    let mut bar = PathBar::<String>::new()
+        .with_segments([
+            Segment::new("root", "r".into()),
+            Segment::new("oversized", "o".into()),
+        ])
+        .with_separator(Separator::Slash)
+        .with_overflow(Overflow::Scroll);
+
+    let measure = |i: usize, _label: &str, _is_last: bool| -> f32 {
+        // seg_natural_width adds 2 * SEGMENT_PAD (16.0), so label widths 24 and 284 give 40 and 300.
+        if i == 0 { 24.0 } else { 284.0 }
+    };
+    let area = Rect::new(0.0, 0.0, 108.0, HEIGHT);
+
+    // Resting end starts at segment 1's boundary (scroll = 54) with both indicators active.
+    let l0 = bar.layout_with(area, measure);
+    assert!(l0.overflow_rect().is_none(), "must stay in scroll mode");
+    assert!(l0.scroll_left_rect().is_some());
+    assert!(l0.scroll_right_rect().is_some());
+    assert!(l0.segment_rect(1).is_some());
+
+    // Pan right step by step to max_scroll.
+    let mut cur = l0;
+    for step in 0..10 {
+        let view = cur.scroll_view_rect();
+        let o = bar.wheel(&cur, view.cx(), view.cy(), 0.0, -48.0);
+        let next = bar.layout_with(area, measure);
+        assert!(
+            next.overflow_rect().is_none(),
+            "right step {step}: must never flip to overflow-only"
+        );
+        assert!(
+            !next.visible_segments().is_empty(),
+            "right step {step}: visible segments must never vanish"
+        );
+        assert!(
+            next.segment_rect(1).is_some(),
+            "right step {step}: oversized segment 1 must stay visible"
+        );
+        assert!(next.scroll_left_rect().is_some());
+        cur = next;
+        if !o.redraw() {
+            break;
+        }
+    }
+    assert!(!cur.can_scroll_right(), "should reach the right end");
+    assert!(cur.scroll_right_rect().is_none());
+
+    // Pan left step by step all the way back to scroll = 0.
+    for step in 0..12 {
+        let view = cur.scroll_view_rect();
+        let o = bar.wheel(&cur, view.cx(), view.cy(), 0.0, 48.0);
+        let next = bar.layout_with(area, measure);
+        assert!(
+            next.overflow_rect().is_none(),
+            "left step {step}: must never flip to overflow-only"
+        );
+        assert!(
+            !next.visible_segments().is_empty(),
+            "left step {step}: visible segments must never vanish"
+        );
+        assert!(next.scroll_right_rect().is_some());
+        cur = next;
+        if !o.redraw() {
+            break;
+        }
+    }
+    assert!(!cur.can_scroll_left(), "should reach the left end");
+    assert!(cur.segment_rect(0).is_some(), "segment 0 visible at start");
+}
+
+// L2: Resting scroll aligns to a whole-segment boundary (no sliced prefix).
+#[test]
+fn scroll_resting_end_aligns_to_whole_segment_boundary() {
     let bar = remote_bar();
     let area = Rect::new(0.0, 0.0, 320.0, HEIGHT);
     let l = bar.layout_with(area, approx_measure);
     assert!(l.can_scroll_left());
     assert!(!l.can_scroll_right());
     let first = l.visible_segments().first().expect("at least one visible");
-    // Leftmost visible segment at resting end is not clipped on its left edge.
     assert!(
         (first.rect.x - first.draw_rect.x).abs() < 0.5,
         "resting scroll should align on a whole segment boundary (rect {:?} vs draw {:?})",
         first.rect,
         first.draw_rect
     );
-
-    let wide_seg = PathBar::<String>::new()
-        .with_segments([
-            Segment::new("root", "r".into()),
-            Segment::new(
-                "extremely-long-remote-directory-name-exceeding-viewport",
-                "d".into(),
-            ),
-        ])
-        .with_separator(Separator::Slash)
-        .with_overflow(Overflow::Scroll);
-    let wl = wide_seg.layout_with(Rect::new(0.0, 0.0, 180.0, HEIGHT), approx_measure);
-    let last = wl.visible_segments().last().expect("visible last segment");
-    assert_eq!(last.index, 1);
-    assert!(last.elided, "segment wider than viewport should be elided");
-    assert!(last.rect.w <= wl.scroll_view_rect().w + 0.5);
 }

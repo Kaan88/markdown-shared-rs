@@ -570,13 +570,12 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         &self.field
     }
 
-    /// Mutable access to the underlying [`TextField`] (for caret blinking, selection adjustments
-    /// or styling).
+    /// Mutable access to the underlying [`TextField`] for selection, styling, and caret
+    /// operations only (L2).
     ///
-    /// Prefer [`Self::set_field_text`] when changing the field's text programmatically so stale
-    /// completions are cleared and [`Event::TextChanged`] is emitted. Even if text is mutated
-    /// directly here, [`Self::set_completions`] validates both [`RequestId`] and the exact query
-    /// text so replies for an earlier string are never accepted as fresh.
+    /// Completion generation tracking is guaranteed **only** for text changes made through
+    /// [`PathBar`] ([`Self::set_field_text`] and keyboard/pointer/IME input). Do not mutate the
+    /// text string directly via `field_mut()`.
     pub fn field_mut(&mut self) -> &mut TextField {
         &mut self.field
     }
@@ -635,12 +634,36 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
 
     /// Computes the [`Layout`] for `area` by measuring segment labels with `p` at
     /// [`Self::text_size`] (`Face::Semibold` for the final segment, `Face::Ui` for ancestors).
+    ///
+    /// Prefer [`Self::layout_mut`] when you have `&mut PathBar` so focus and open popups are
+    /// reconciled immediately against the new geometry (M1).
     pub fn layout(&self, p: &mut Painter, area: Rect) -> Layout {
         let size = self.text_size();
         self.layout_with(area, |_, label, is_last| {
             let face = if is_last { Face::Semibold } else { Face::Ui };
             p.measure(face, size, label)
         })
+    }
+
+    /// Combined [`Self::layout_with`] + [`Self::reconcile`] (M1): computes the layout for `area`
+    /// and immediately reconciles focus and open popups against it.
+    pub fn layout_with_mut(
+        &mut self,
+        area: Rect,
+        measure: impl FnMut(usize, &str, bool) -> f32,
+    ) -> Layout {
+        let layout = self.layout_with(area, measure);
+        self.reconcile(&layout);
+        layout
+    }
+
+    /// Combined [`Self::layout`] + [`Self::reconcile`] (M1): the recommended per-frame entry point
+    /// when `&mut PathBar` is available, guaranteeing stale focus and vanished popups are cleaned
+    /// up before drawing or handling async worker replies.
+    pub fn layout_mut(&mut self, p: &mut Painter, area: Rect) -> Layout {
+        let layout = self.layout(p, area);
+        self.reconcile(&layout);
+        layout
     }
 
     /// Pure unconstrained width using a measurement closure.

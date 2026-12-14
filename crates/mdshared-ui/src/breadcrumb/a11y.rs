@@ -20,7 +20,7 @@ use crate::a11y::{self, PopupNodes, Tree};
 use super::layout::Layout;
 use super::model::PathBar;
 use super::popup::OpenPopup;
-use super::{Event, FocusTarget, Outcome};
+use super::{FocusTarget, Outcome};
 
 /// The AccessKit nodes added for a [`PathBar`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -372,8 +372,8 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
     }
 
     /// Activates an [`A11yTarget`] resolved by [`Self::a11y_target`] (e.g. from an incoming
-    /// `a11y::Request::Click`) with full validation against `layout`, popup state, bounds, and
-    /// enabled state, returning the normal [`Outcome`] (M4).
+    /// `a11y::Request::Click`) with the exact same popup precedence and validation as pointer and
+    /// keyboard activation, returning the normal [`Outcome`] (M2 / M4).
     ///
     /// Supports every target, including breadcrumb buttons, scroll indicators, chevron/overflow
     /// triggers, open `MenuRow` items (chevron, overflow, completion, extra row), and open
@@ -381,71 +381,38 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
     pub fn activate_a11y(&mut self, layout: &Layout, target: A11yTarget) -> Outcome<K, M> {
         self.reconcile(layout);
         match target {
-            A11yTarget::Up => {
-                if self.show_up && self.up_enabled && layout.up_rect.is_some() {
-                    if self.editing {
-                        self.end_edit();
-                    }
-                    self.focused_item = Some(FocusTarget::Up);
-                    Outcome::Event(Event::UpPressed)
-                } else {
-                    Outcome::Unused
-                }
-            }
-            A11yTarget::ScrollLeft => {
-                if !self.editing && layout.scroll_left_rect.is_some() {
-                    self.focused_item = Some(FocusTarget::ScrollLeft);
-                    self.pan_scroll(layout, false)
-                } else {
-                    Outcome::Unused
-                }
-            }
-            A11yTarget::ScrollRight => {
-                if !self.editing && layout.scroll_right_rect.is_some() {
-                    self.focused_item = Some(FocusTarget::ScrollRight);
-                    self.pan_scroll(layout, true)
-                } else {
-                    Outcome::Unused
-                }
-            }
-            A11yTarget::Overflow => {
-                if !self.editing && layout.overflow_rect.is_some() {
-                    self.focused_item = Some(FocusTarget::Overflow);
-                    self.open_overflow(layout)
-                } else {
-                    Outcome::Unused
-                }
-            }
-            A11yTarget::Segment(i) => {
-                if !self.editing
-                    && layout.segment_rect(i).is_some()
-                    && let Some(key) = self.segments.get(i).map(|s| s.key.clone())
-                {
-                    self.close_popup();
-                    self.focused_item = Some(FocusTarget::Segment(i));
-                    Outcome::Event(Event::SegmentActivated(key))
-                } else {
-                    Outcome::Unused
-                }
-            }
+            A11yTarget::Up => self.activate_control(layout, FocusTarget::Up),
+            A11yTarget::ScrollLeft => self.activate_control(layout, FocusTarget::ScrollLeft),
+            A11yTarget::ScrollRight => self.activate_control(layout, FocusTarget::ScrollRight),
+            A11yTarget::Overflow => self.activate_control(layout, FocusTarget::Overflow),
+            A11yTarget::Segment(i) => self.activate_control(layout, FocusTarget::Segment(i)),
+            A11yTarget::Star => self.activate_control(layout, FocusTarget::Star),
             A11yTarget::Chevron(i) => {
+                if self.editing && self.field_input.menu_open() {
+                    self.field_input.close_menu();
+                    self.reopen_completions_if_fresh();
+                    return Outcome::Redraw;
+                }
                 if !self.editing && layout.chevron_rect(i).is_some() {
+                    if self.open_chevron_index() == Some(i) {
+                        self.close_popup();
+                        return Outcome::Redraw;
+                    }
+                    self.close_popup();
                     self.focused_item = Some(FocusTarget::Segment(i));
                     self.open_chevron(layout, i)
                 } else {
                     Outcome::Unused
                 }
             }
-            A11yTarget::Star => {
-                if self.show_star && layout.star_rect.is_some() {
-                    self.focused_item = Some(FocusTarget::Star);
-                    self.starred = !self.starred;
-                    Outcome::Event(Event::StarToggled)
-                } else {
-                    Outcome::Unused
+            A11yTarget::Field => {
+                if self.editing && self.field_input.menu_open() {
+                    self.field_input.close_menu();
+                    self.reopen_completions_if_fresh();
+                    return Outcome::Redraw;
                 }
+                self.begin_edit()
             }
-            A11yTarget::Field => self.begin_edit(),
             A11yTarget::MenuRow(row) => {
                 if self.editing && self.field_input.menu_open() {
                     return Outcome::Unused;

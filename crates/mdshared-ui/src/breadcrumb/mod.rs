@@ -17,7 +17,20 @@
 //! - **Generation-tracked async menus.** Clicking a segment's chevron (or pressing Down /
 //!   Alt+Down on a focused segment) opens the menu in a loading state and emits
 //!   [`Event::ChevronOpened`] carrying a [`RequestId`]. [`PathBar::set_menu_items`] and
-//!   [`PathBar::set_menu_failed`] require that [`RequestId`] and reject stale or duplicate replies.
+//!   [`PathBar::set_menu_failed`] take the current [`Layout`] and that [`RequestId`], reconciling
+//!   first so replies for vanished anchors, stale requests, or duplicates are always rejected.
+//! - **Frame lifecycle.** Each frame:
+//!   ```ignore
+//!   // 1. Lay out and reconcile focus/popups against the current rectangle.
+//!   let layout = bar.layout_mut(&mut painter, bar_rect);
+//!   // 2. Deliver any async worker replies against `layout`.
+//!   bar.set_menu_items(&layout, req, items);
+//!   // 3. Draw the bar, then draw any open popup last.
+//!   draw_pathbar(&mut painter, pal, &layout, &mut bar, look, caret_on);
+//!   draw_pathbar_popup(&mut painter, pal, &layout, &mut bar, window_rect);
+//!   ```
+//!   (Callers holding only `&PathBar` may use [`PathBar::layout`] / [`PathBar::layout_with`] and
+//!   call [`PathBar::reconcile`] explicitly; input methods and `set_menu_*` also reconcile.)
 //! - **Collapse or scroll.** [`Overflow::CollapseMiddle`] (default) folds middle segments into a
 //!   `"…"` menu button ([`Event::OverflowOpened`]), falling back to an overflow-only button
 //!   listing every segment when very narrow; [`Overflow::Scroll`] keeps all segments at full width

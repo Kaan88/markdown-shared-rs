@@ -119,12 +119,20 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         }
     }
 
-    /// Populates a pending chevron menu matching `request` with `items` (M2).
+    /// Populates a pending chevron menu matching `request` with `items`, reconciling against
+    /// `layout` first (M1 / M2).
     ///
-    /// Returns `false` if the menu was closed, reopened with a newer [`RequestId`], or already
-    /// completed (`pending == false`), preventing stale or duplicate async responses from
-    /// overwriting newer state. An empty `items` list displays a disabled [`Labels::empty`] row.
-    pub fn set_menu_items(&mut self, request: RequestId, items: Vec<Item<M>>) -> bool {
+    /// Returns `false` if the chevron's anchor disappeared from `layout`, the menu was closed or
+    /// reopened with a newer [`RequestId`], or it was already completed (`pending == false`),
+    /// preventing stale, vanished-anchor, or duplicate async responses from resurfacing later.
+    /// An empty `items` list displays a disabled [`Labels::empty`] row.
+    pub fn set_menu_items(
+        &mut self,
+        layout: &Layout,
+        request: RequestId,
+        items: Vec<Item<M>>,
+    ) -> bool {
+        self.reconcile(layout);
         let Some(OpenPopup::Chevron {
             request: open_req,
             pending,
@@ -157,9 +165,16 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         true
     }
 
-    /// Replaces a pending chevron menu matching `request` with a disabled error message row (M2).
-    /// Returns `false` if no matching pending request is open.
-    pub fn set_menu_failed(&mut self, request: RequestId, message: impl Into<String>) -> bool {
+    /// Replaces a pending chevron menu matching `request` with a disabled error message row,
+    /// reconciling against `layout` first (M1 / M2). Returns `false` if no matching pending
+    /// request is open for `layout`.
+    pub fn set_menu_failed(
+        &mut self,
+        layout: &Layout,
+        request: RequestId,
+        message: impl Into<String>,
+    ) -> bool {
+        self.reconcile(layout);
         let Some(OpenPopup::Chevron {
             request: open_req,
             pending,

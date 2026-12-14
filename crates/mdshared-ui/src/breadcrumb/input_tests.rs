@@ -263,7 +263,7 @@ fn wheel_pans_strip_in_logical_px_and_scrolls_popups_with_normalized_sign() {
     let many: Vec<Item<String>> = (0..30)
         .map(|i| Item::new(format!("dir-{i}"), format!("Folder {i}")))
         .collect();
-    assert!(bar.set_menu_items(req, many));
+    assert!(bar.set_menu_items(&bl, req, many));
 
     // Place inside a short window (180 px tall) so the 30-item menu overflows and can scroll.
     let short_win = Rect::new(0.0, 0.0, 520.0, 180.0);
@@ -311,15 +311,15 @@ fn async_request_ids_reject_stale_reordered_and_duplicate_replies() {
     assert_ne!(req1, req2);
 
     // Second request succeeds first.
-    assert!(bar.set_menu_items(req2, vec![Item::new("Users".into(), "Users")]));
+    assert!(bar.set_menu_items(&layout, req2, vec![Item::new("Users".into(), "Users")]));
     assert!(!bar.is_menu_pending());
     assert!(bar.pending_menu_request().is_none());
 
     // First request arrives late and fails -> MUST be rejected and NOT overwrite the good menu.
-    assert!(!bar.set_menu_failed(req1, "timed out"));
+    assert!(!bar.set_menu_failed(&layout, req1, "timed out"));
     // Duplicate reply for req2 after pending became false -> MUST also be rejected.
-    assert!(!bar.set_menu_failed(req2, "duplicate error"));
-    assert!(!bar.set_menu_items(req2, vec![Item::new("Other".into(), "Other")]));
+    assert!(!bar.set_menu_failed(&layout, req2, "duplicate error"));
+    assert!(!bar.set_menu_items(&layout, req2, vec![Item::new("Other".into(), "Other")]));
 
     // Verify the good menu item ("Users") is still intact and activatable.
     let plain = Mods::default();
@@ -423,7 +423,7 @@ fn focus_and_popups_reconcile_on_collapse_and_chevron_switch_updates_focus() {
     assert!(bar.is_menu_pending());
     assert!(bar.reconcile(&narrow));
     assert!(!bar.is_popup_open());
-    assert!(!bar.set_menu_items(req2, vec![Item::new("x".into(), "x")]));
+    assert!(!bar.set_menu_items(&narrow, req2, vec![Item::new("x".into(), "x")]));
 
     // 3. Switching directly from open chevron 0 to chevron 1 updates focused_item to Segment(1).
     let ch0 = wide.chevron_rect(0).unwrap();
@@ -870,6 +870,7 @@ fn pointer_popup_clicks_work_end_to_end_and_delayed_completions_wait_for_edit_me
         other => panic!("expected ChevronOpened, got {other:?}"),
     };
     assert!(bar.set_menu_items(
+        &layout,
         req,
         vec![
             Item::new("Users".into(), "Users"),
@@ -962,5 +963,102 @@ fn pointer_popup_clicks_work_end_to_end_and_delayed_completions_wait_for_edit_me
     assert!(
         bar.is_completion_open(),
         "fresh completions should reopen once edit menu closes"
+    );
+}
+
+// Round 3 M1: Even if caller forgets reconcile() after resize, set_menu_items(&narrow, R, ..)
+// reconciles first and rejects the vanished chevron so widening later never resurrects it;
+// layout_with_mut reconciles automatically in one call.
+#[test]
+fn set_menu_items_reconciles_against_layout_so_vanished_chevron_never_resurrects() {
+    let mut bar = local_bar();
+    let wide = bar.layout_with(Rect::new(0.0, 0.0, 680.0, HEIGHT), approx_measure);
+    let ch2 = wide.chevron_rect(2).unwrap();
+    let req = match bar.press(&wide, ch2.cx(), ch2.cy()) {
+        Outcome::Event(Event::ChevronOpened(_, r)) => r,
+        other => panic!("expected ChevronOpened, got {other:?}"),
+    };
+
+    // Resize so segment 2 collapses; caller uses layout_with + draw WITHOUT calling reconcile().
+    let narrow = bar.layout_with(Rect::new(0.0, 0.0, 240.0, HEIGHT), approx_measure);
+    assert!(narrow.hidden_segments().contains(&2));
+    place_popup_for_test(&mut bar, &narrow, Rect::new(0.0, 0.0, 400.0, 200.0));
+
+    // Async reply arrives against `narrow`: set_menu_items reconciles first, closes the vanished
+    // popup, and returns false. Widening later must NOT resurrect the old menu.
+    assert!(!bar.set_menu_items(&narrow, req, vec![Item::new("sub".into(), "sub")]));
+    assert!(!bar.is_popup_open());
+    let wide_again = bar.layout_with_mut(Rect::new(0.0, 0.0, 680.0, HEIGHT), approx_measure);
+    assert!(!bar.is_popup_open());
+    assert!(wide_again.chevron_rect(2).is_some());
+}
+
+// Round 3 M2: Star and Up activation with an open chevron menu OR open FieldInput edit menu
+// follows identical popup precedence (dismiss popup, do not toggle Star or emit UpPressed)
+// across pointer and keyboard routes (a11y route tested alongside in draw_tests).
+#[test]
+fn star_and_up_respect_open_chevron_and_edit_menu_precedence_for_pointer_and_keyboard() {
+    let mut gfx = Gfx::new();
+    let mut bar = local_bar().with_up(true).with_star(true);
+    let area = Rect::new(0.0, 0.0, 680.0, HEIGHT);
+    let layout = bar.layout_with(area, approx_measure);
+    let ch0 = layout.chevron_rect(0).unwrap();
+    let star = layout.star_rect().unwrap();
+    let up = layout.up_rect().unwrap();
+    let plain = Mods::default();
+
+    // 1. Open chevron menu + pointer click on Star -> dismisses menu, does NOT toggle Star.
+    assert!(matches!(
+        bar.press(&layout, ch0.cx(), ch0.cy()),
+        Outcome::Event(Event::ChevronOpened(_, _))
+    ));
+    assert_eq!(bar.press(&layout, star.cx(), star.cy()), Outcome::Redraw);
+    assert!(!bar.is_popup_open());
+    assert!(!bar.is_starred());
+
+    // 2. Open chevron menu + pointer click on Up -> dismisses menu, does NOT emit UpPressed.
+    assert!(matches!(
+        bar.press(&layout, ch0.cx(), ch0.cy()),
+        Outcome::Event(Event::ChevronOpened(_, _))
+    ));
+    assert_eq!(bar.press(&layout, up.cx(), up.cy()), Outcome::Redraw);
+    assert!(!bar.is_popup_open());
+
+    // 3. Open chevron menu + keyboard Enter -> does NOT toggle Star or emit UpPressed.
+    assert!(matches!(
+        bar.press(&layout, ch0.cx(), ch0.cy()),
+        Outcome::Event(Event::ChevronOpened(_, _))
+    ));
+    bar.set_focused_item(Some(FocusTarget::Star));
+    assert_eq!(
+        bar.key(&layout, &KeyName::Enter, plain, None, false),
+        Outcome::Taken
+    );
+    assert!(!bar.is_starred());
+    assert!(bar.close_popup());
+
+    // 4. Open FieldInput edit menu + pointer click on Star / Up -> dismisses edit menu only.
+    bar.begin_edit();
+    let edit_l = bar.layout_with(area, approx_measure);
+    let now = Instant::now();
+    let inside = (edit_l.field_rect().x + 20.0, edit_l.field_rect().cy());
+    assert_eq!(
+        bar.edit_secondary_press(&edit_l, &mut gfx, 1.0, inside, now),
+        Outcome::Redraw
+    );
+    assert!(bar.field_input().menu_open());
+    assert_eq!(bar.press(&edit_l, star.cx(), star.cy()), Outcome::Redraw);
+    assert!(!bar.field_input().menu_open());
+    assert!(!bar.is_starred());
+
+    assert_eq!(
+        bar.edit_secondary_press(&edit_l, &mut gfx, 1.0, inside, now),
+        Outcome::Redraw
+    );
+    assert_eq!(bar.press(&edit_l, up.cx(), up.cy()), Outcome::Redraw);
+    assert!(!bar.field_input().menu_open());
+    assert!(
+        bar.is_editing(),
+        "dismissing edit menu on Up must not cancel edit or emit UpPressed"
     );
 }
