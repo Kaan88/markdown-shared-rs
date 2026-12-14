@@ -83,6 +83,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         self.reconcile(layout);
         if self.editing && self.field_input.menu_open() {
             self.field_input.close_menu();
+            self.reopen_completions_if_fresh();
             return Outcome::Redraw;
         }
         if let Some(outcome) = self.press_open_popup(layout, x, y) {
@@ -224,6 +225,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         self.reconcile(layout);
         if self.editing && self.field_input.menu_open() {
             self.field_input.close_menu();
+            self.reopen_completions_if_fresh();
             return Outcome::Redraw;
         }
         if self.popup.is_some() && !matches!(self.popup, Some(OpenPopup::Completions { .. })) {
@@ -397,7 +399,13 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
             let o = self
                 .field_input
                 .key(&mut self.field, gfx, area, key, mods, typed);
-            return self.map_field_outcome(o);
+            let out = self.map_field_outcome(o);
+            if !self.field_input.menu_open()
+                && !matches!(out, Outcome::Event(Event::TextChanged(_)))
+            {
+                self.reopen_completions_if_fresh();
+            }
+            return out;
         }
         // 2. Shift+F10 opens the field edit menu at the caret (closing any completion popup).
         let shift_f10 =
@@ -452,7 +460,13 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
             let o = self
                 .field_input
                 .press(&mut self.field, gfx, area, at, mods, now);
-            return self.map_field_outcome(o);
+            let out = self.map_field_outcome(o);
+            if !self.field_input.menu_open()
+                && !matches!(out, Outcome::Event(Event::TextChanged(_)))
+            {
+                self.reopen_completions_if_fresh();
+            }
+            return out;
         }
         if !self.editing {
             return self.press(layout, at.0, at.1);
@@ -537,6 +551,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         }
         self.reconcile(layout);
         if self.editing && (self.field_input.menu_open() || layout.hit(at.0, at.1) == Hit::Field) {
+            let was_open = self.field_input.menu_open();
             if layout.hit(at.0, at.1) == Hit::Field {
                 self.close_popup();
             }
@@ -544,7 +559,11 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
             let o = self
                 .field_input
                 .secondary_press(&mut self.field, gfx, area, at, now);
-            return self.map_field_outcome(o);
+            let out = self.map_field_outcome(o);
+            if was_open && !self.field_input.menu_open() {
+                self.reopen_completions_if_fresh();
+            }
+            return out;
         }
         self.secondary_press(layout, at.0, at.1)
     }
@@ -582,10 +601,31 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         }
     }
 
-    fn on_text_edited(&mut self) -> Outcome<K, M> {
+    pub(crate) fn on_text_edited(&mut self) -> Outcome<K, M> {
         self.message = None;
         self.invalidate_completions();
         Outcome::Event(Event::TextChanged(self.field.text().to_string()))
+    }
+
+    pub(crate) fn reopen_completions_if_fresh(&mut self) {
+        if self.editing
+            && !self.field_input.menu_open()
+            && (self.has_fresh_completions() || self.extra_row.is_some())
+        {
+            self.rebuild_completion_menu();
+        }
+    }
+
+    pub(crate) fn pan_scroll(&mut self, layout: &Layout, right: bool) -> Outcome<K, M> {
+        let step = (layout.scroll_view_rect.w * 0.6).max(SCROLL_CLICK_MIN);
+        let target = if right {
+            layout.scroll + step
+        } else {
+            layout.scroll - step
+        };
+        let next = target.clamp(0.0, layout.max_scroll);
+        self.scroll_anchor = ScrollAnchor::Offset(next);
+        Outcome::Redraw
     }
 
     /// Keys handled by [`PathBar`] itself while editing (IME preedit guard H3, Escape, Tab,
@@ -689,6 +729,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         if self.field_input.menu_open() {
             if *key == KeyName::Escape {
                 self.field_input.close_menu();
+                self.reopen_completions_if_fresh();
                 return Outcome::Redraw;
             }
             return Outcome::Taken;
@@ -790,8 +831,14 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
             }
             KeyName::Enter | KeyName::Space if plain => match self.focused_item {
                 Some(FocusTarget::Up) if self.up_enabled => Outcome::Event(Event::UpPressed),
+                Some(FocusTarget::ScrollLeft) if layout.scroll_left_rect.is_some() => {
+                    self.pan_scroll(layout, false)
+                }
+                Some(FocusTarget::ScrollRight) if layout.scroll_right_rect.is_some() => {
+                    self.pan_scroll(layout, true)
+                }
                 Some(FocusTarget::Overflow) => self.open_overflow(layout),
-                Some(FocusTarget::Segment(i)) => self
+                Some(FocusTarget::Segment(i)) if layout.segment_rect(i).is_some() => self
                     .segments
                     .get(i)
                     .map(|s| Outcome::Event(Event::SegmentActivated(s.key.clone())))

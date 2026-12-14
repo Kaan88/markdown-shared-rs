@@ -127,12 +127,14 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 - **mdshared-ui**. New breadcrumb path bar module (`breadcrumb::PathBar`) with generic
   `(label, key)` segments, per-segment hit rects for drop targets, generation-tracked (`RequestId`)
-  asynchronous chevron menus, middle collapse (`"…"`) or horizontal scroll with explicit
-  leading/trailing overflow indicators, `with_fit_content` space reporting for adjacent controls,
-  optional Up and Star buttons (off by default), `menu_key`/`edit_menu_key` and `reconcile`,
-  unified `Sizes` via `with_sizes`, inline `TextField`/`FieldInput` editing with IME preedit
-  handling and generation-tracked async completions, an explicit extra row and message line,
-  `a11y` nodes (including `FieldInput` edit-menu cascade), and `glyph::{STAR, ARROW_UP}`.
+  asynchronous chevron menus, middle collapse (`"…"`) or horizontal scroll with whole-segment
+  resting alignment and keyboard-reachable leading/trailing overflow indicators,
+  `with_fit_content` space reporting for adjacent controls, optional Up and Star buttons (off by
+  default), `menu_key`/`edit_menu_key`, explicit `reconcile`, unified `Sizes` via `with_sizes`,
+  inline `TextField`/`FieldInput` editing (`set_field_text`, IME preedit handling,
+  query-and-generation-tracked async completions), an explicit extra row and message line,
+  `a11y` nodes + `activate_a11y` (including `FieldInput` edit-menu cascade), and
+  `glyph::{STAR, ARROW_UP}`.
   **[opt-in: `mdshared_ui::breadcrumb::PathBar`]**
   [Feature note](features/l6-breadcrumb-pathbar.md).
 

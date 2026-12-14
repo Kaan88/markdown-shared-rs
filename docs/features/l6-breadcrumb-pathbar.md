@@ -33,36 +33,50 @@ WebDAV and S3).
   menu button (`Event::OverflowOpened`) whose items emit `Event::SegmentActivated(key)` when
   chosen, falling back to an overflow-only button listing all segments at extreme narrow widths.
   `Overflow::Scroll` keeps all segments at full width in a horizontally scrollable strip starting
-  at the trailing end, with clickable leading/trailing overflow indicator buttons
-  (`scroll_left_rect` / `scroll_right_rect`, visible in high contrast) in reserved slots outside
-  `scroll_view_rect` whenever `can_scroll_left()` / `can_scroll_right()`. Wheel deltas are taken
-  directly in logical px with winit/`host::Event::Wheel` sign and normalized for popup menus.
+  at the earliest whole-segment boundary that keeps the current folder visible (falling back to
+  an overflow-only `"…"` button or elided single segment at very narrow widths so the viewport is
+  never empty), with keyboard-reachable (`FocusTarget::{ScrollLeft, ScrollRight}`) and clickable
+  leading/trailing overflow indicator buttons (`scroll_left_rect` / `scroll_right_rect`, visible
+  in high contrast) in reserved slots outside `scroll_view_rect` whenever `can_scroll_left()` /
+  `can_scroll_right()`. Wheel deltas are taken directly in logical px with
+  winit/`host::Event::Wheel` sign and normalized for popup menus.
+- **Explicit reconciliation & non-mutating drawing.** Call `bar.reconcile(&layout)` after
+  `layout` / `layout_with` on resize or scroll changes (input entry points also call it);
+  `draw_pathbar_popup` never mutates semantic model state. Open overflow menus record their
+  collapsed range and close on resize when that range changes; scroll panning reconciles focus to
+  a visible segment so keyboard activation, focus ring and `a11y` focus always agree.
 - **Generation-tracked asynchronous chevron menus.** Clicking a chevron or pressing Down /
   Alt+Down on a focused segment opens the menu immediately in a pending state (`"Loading…"`) and
-  emits `Event::ChevronOpened(key, RequestId)`. Callers populate it later via
+  emits `Event::ChevronOpened(key, RequestId)`. `RequestId` is local to one `PathBar` instance
+  (multi-pane callers should correlate by `(pane_id, RequestId)`). Callers populate it later via
   `set_menu_items(request, items)` or `set_menu_failed(request, message)`; stale, reordered, or
   duplicate replies (or replies after the anchor collapsed on resize via `reconcile`) are rejected.
 - **Inline editing, IME, FieldInput routing and async completions.** Clicking empty space in the
   bar or calling `begin_edit` switches to `TextField` / `FieldInput` with the whole path selected
   (`Event::EditBegan`); calling `begin_edit` again while editing selects the current draft without
-  replacing it (`begin_edit_with` replaces it). While an IME preedit is active, Enter/Tab/Up/Down
-  are consumed and the first Escape clears the preedit without leaving edit mode. Every edit
-  invalidates stale completions, closes the stale popup, clears any query-dependent `ExtraRow`,
-  and allocates a fresh `completion_request() -> Option<RequestId>` for `set_completions(request,
-  items)` (or `replace_completions(items)`). An open `FieldInput` edit menu gets first refusal on
-  pointer, wheel, secondary press, release, key, and menu-key events (`edit_key`, `edit_press`,
-  `edit_move`, `edit_release`, `edit_secondary_press`, `edit_menu_key`). Enter emits
-  `Event::Submitted(text)` (keeping edit mode open for `set_error` / `set_message` or navigation);
-  Escape or a click outside emits `Event::Cancelled`.
+  replacing it (`begin_edit_with` replaces it). Programmatic edits (such as `a11y` `SetValue`)
+  use `set_field_text(text)` to invalidate completions and emit `Event::TextChanged`; even direct
+  mutations via `field_mut()` cannot smuggle stale replies because `set_completions` validates
+  both `RequestId` and the exact query text recorded when the request was allocated. While an IME
+  preedit is active, Enter/Tab/Up/Down are consumed and the first Escape clears the preedit
+  without leaving edit mode. Delayed completions arriving while `FieldInput::menu_open()` are
+  stored without opening underneath the edit menu and reopen automatically when that menu closes.
+  An open `FieldInput` edit menu gets first refusal on pointer, wheel, secondary press, release,
+  key, and menu-key events (`edit_key`, `edit_press`, `edit_move`, `edit_release`,
+  `edit_secondary_press`, `edit_menu_key`). Enter emits `Event::Submitted(text)` (keeping edit
+  mode open for `set_error` / `set_message` or navigation); Escape or a click outside emits
+  `Event::Cancelled`.
 - **Optional Up and Star.** Both are off by default (`with_up`, `with_star`). Star left-click
   toggles and emits `Event::StarToggled`; Star right-click, Shift+F10, or `menu_key` (for
   `host::Event::MenuKey`) emits `Event::StarMenuRequested`, leaving the caller to anchor its
   favourites flyout to `Layout::star_rect()`.
 - **Accessibility (`a11y`).** `PathBar::a11y` builds the AccessKit group with children in visual
   left-to-right order (Up, ScrollLeft, segments/chevrons with `"…"` overflow at its visual
-  position, ScrollRight, Star), reconciles collapsed focus to Overflow and omits vanished-anchor
-  popups, exposes an open `FieldInput` edit menu via `a11y::cascade` (`A11yTarget::EditMenuRow`)
-  with precedence over the completion list, and maps all nodes back via `PathBar::a11y_target`.
+  position, ScrollRight, Star), reconciles collapsed/panned focus and omits vanished-anchor or
+  stale-overflow popups, exposes an open `FieldInput` edit menu via `a11y::cascade`
+  (`A11yTarget::EditMenuRow`) with precedence over the completion list, maps all nodes back via
+  `PathBar::a11y_target`, and dispatches checked activation for every target (including menu
+  rows, completions, extra row and edit-menu rows) via `PathBar::activate_a11y`.
 - **New glyphs.** Added `glyph::STAR` and `glyph::ARROW_UP` to `mdshared_ui::glyph` and
   `glyph::ALL`.
 

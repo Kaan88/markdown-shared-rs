@@ -88,7 +88,7 @@ pub struct SegmentLayout {
 /// the right of [`Self::used_rect`] and never intersects any painted frame or interactive control
 /// (it is non-empty when [`super::PathBar::with_fit_content`] is enabled and the breadcrumbs are
 /// narrower than `area`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layout {
     pub(crate) area: Rect,
     pub(crate) box_rect: Rect,
@@ -118,28 +118,8 @@ impl Layout {
     /// An empty layout for a degenerate (below 1 logical px, negative, NaN or infinite) area.
     pub(crate) fn empty(editing: bool) -> Layout {
         Layout {
-            area: Rect::default(),
-            box_rect: Rect::default(),
-            strip_rect: Rect::default(),
-            scroll_view_rect: Rect::default(),
-            up_rect: None,
-            overflow_rect: None,
-            overflow_sep_rect: None,
-            scroll_left_rect: None,
-            scroll_right_rect: None,
-            star_rect: None,
-            empty_rect: Rect::default(),
-            field_rect: Rect::default(),
-            text_rect: Rect::default(),
-            message_rect: None,
-            used_rect: Rect::default(),
-            remaining_rect: Rect::default(),
-            natural_width: 0.0,
-            scroll: 0.0,
-            max_scroll: 0.0,
-            hidden: 0..0,
-            visible: Vec::new(),
             editing,
+            ..Layout::default()
         }
     }
 
@@ -529,23 +509,14 @@ pub(crate) fn compute_layout<K>(
             strip_rect,
             scroll_view_rect: strip_rect,
             up_rect,
-            overflow_rect: None,
-            overflow_sep_rect: None,
-            scroll_left_rect: None,
-            scroll_right_rect: None,
             star_rect,
-            empty_rect: Rect::default(),
             field_rect,
             text_rect,
             message_rect,
             used_rect,
             remaining_rect,
             natural_width,
-            scroll: 0.0,
-            max_scroll: 0.0,
-            hidden: 0..0,
-            visible: Vec::new(),
-            editing: true,
+            ..Layout::empty(true)
         };
     }
 
@@ -569,81 +540,135 @@ pub(crate) fn compute_layout<K>(
                     starts.push(cx);
                     cx += seg_widths[i] + sep_widths[i];
                 }
+                let narrow_fallback =
+                    |visible: &mut Vec<SegmentLayout>,
+                     overflow_rect: &mut Option<Rect>,
+                     hidden: &mut Range<usize>,
+                     content_end_x: &mut f32| {
+                        if n >= 2 {
+                            let ov_w = OVERFLOW_W.min(strip_w);
+                            *overflow_rect = Some(Rect::new(strip_x, inner_y, ov_w, inner_h));
+                            *hidden = 0..n;
+                            *content_end_x = (strip_x + ov_w).min(strip_right);
+                        } else {
+                            visible.push(SegmentLayout {
+                                index: 0,
+                                rect: strip_rect,
+                                draw_rect: strip_rect,
+                                chevron_rect: None,
+                                chevron_draw_rect: None,
+                                separator_rect: None,
+                                elided: true,
+                            });
+                            *content_end_x = strip_right;
+                        }
+                    };
                 if total_crumbs_w <= strip_w {
                     scroll = 0.0;
                     max_scroll = 0.0;
                     scroll_view_rect = strip_rect;
+                } else if strip_w < MIN_SEGMENT_W + SCROLL_BTN_W {
+                    // M5: Too narrow for scroll buttons + a segment; fall back so viewport is never empty.
+                    scroll = 0.0;
+                    max_scroll = 0.0;
+                    scroll_view_rect = strip_rect;
+                    narrow_fallback(
+                        &mut visible,
+                        &mut overflow_rect,
+                        &mut hidden,
+                        &mut content_end_x,
+                    );
                 } else {
-                    // M8: Reserve explicit leading/trailing overflow indicator slots when the
-                    // strip overflows so a scrolled protocol/segment edge is never mistaken for
-                    // an unclipped label.
+                    // M8 / L2: Reserve leading/trailing indicator slots; `End` rests on a whole segment.
                     let hint_w = SCROLL_BTN_W.min((strip_w / 3.0).floor().max(0.0));
-                    let est_view = (strip_w - hint_w).max(0.0);
-                    let est_max = (total_crumbs_w - est_view).max(0.0);
-                    let est_scroll = resolve_scroll(
-                        params.scroll_anchor,
-                        &starts,
-                        &seg_widths,
-                        &sep_widths,
-                        est_view,
-                        est_max,
-                    );
-                    let mut can_left = est_scroll > 0.5 && hint_w > 0.0;
-                    let mut can_right = est_scroll + 0.5 < est_max && hint_w > 0.0;
-                    let left_w = if can_left { hint_w } else { 0.0 };
-                    let right_w = if can_right { hint_w } else { 0.0 };
-                    let view_w = (strip_w - left_w - right_w).max(0.0);
-                    max_scroll = (total_crumbs_w - view_w).max(0.0);
-                    scroll = resolve_scroll(
-                        params.scroll_anchor,
-                        &starts,
-                        &seg_widths,
-                        &sep_widths,
-                        view_w,
-                        max_scroll,
-                    );
-                    can_left = scroll > 0.5 && hint_w > 0.0;
-                    can_right = scroll + 0.5 < max_scroll && hint_w > 0.0;
-                    let left_w = if can_left { hint_w } else { 0.0 };
-                    let right_w = if can_right { hint_w } else { 0.0 };
+                    let (mut left_w, mut right_w) = (hint_w, 0.0f32);
+                    for _ in 0..3 {
+                        let view_w = (strip_w - left_w - right_w).max(0.0);
+                        let end_scroll = resting_end_scroll(&starts, total_crumbs_w, view_w);
+                        max_scroll = (total_crumbs_w - view_w).max(0.0).max(end_scroll);
+                        scroll = resolve_scroll(
+                            params.scroll_anchor,
+                            &starts,
+                            &seg_widths,
+                            &sep_widths,
+                            view_w,
+                            max_scroll,
+                            end_scroll,
+                        );
+                        let nl = if scroll > 0.5 && hint_w > 0.0 {
+                            hint_w
+                        } else {
+                            0.0
+                        };
+                        let nr = if scroll + 0.5 < max_scroll && hint_w > 0.0 {
+                            hint_w
+                        } else {
+                            0.0
+                        };
+                        if (nl - left_w).abs() < 0.01 && (nr - right_w).abs() < 0.01 {
+                            break;
+                        }
+                        left_w = nl;
+                        right_w = nr;
+                    }
                     let final_view_w = (strip_w - left_w - right_w).max(0.0);
-                    // Recompute final max_scroll if indicator count changed on boundary.
-                    max_scroll = (total_crumbs_w - final_view_w).max(0.0);
-                    scroll = scroll.clamp(0.0, max_scroll);
-
                     scroll_left_rect =
-                        can_left.then(|| Rect::new(strip_x, inner_y, left_w, inner_h));
-                    scroll_right_rect = can_right
+                        (left_w > 0.0).then(|| Rect::new(strip_x, inner_y, left_w, inner_h));
+                    scroll_right_rect = (right_w > 0.0)
                         .then(|| Rect::new(strip_right - right_w, inner_y, right_w, inner_h));
                     scroll_view_rect = Rect::new(strip_x + left_w, inner_y, final_view_w, inner_h);
                 }
 
-                for i in 0..n {
-                    let draw_x = scroll_view_rect.x + starts[i] - scroll;
-                    let draw_r = Rect::new(draw_x, inner_y, seg_widths[i], inner_h);
-                    let clipped = clip_x(draw_r, scroll_view_rect);
-                    let has_ch = has_chevron(params.separator, params.trailing_chevron, i, n);
-                    let has_ps = has_passive_sep(params.separator, i, n);
-                    let ch_draw =
-                        has_ch.then(|| Rect::new(draw_r.right(), inner_y, sep_widths[i], inner_h));
-                    let ch_clip = ch_draw.and_then(|r| clip_x(r, scroll_view_rect));
-                    let ps_clip = has_ps
-                        .then(|| Rect::new(draw_r.right(), inner_y, sep_widths[i], inner_h))
-                        .and_then(|r| clip_x(r, scroll_view_rect));
-                    if let Some(rect) = clipped {
-                        visible.push(SegmentLayout {
-                            index: i,
-                            rect,
-                            draw_rect: draw_r,
-                            chevron_rect: ch_clip,
-                            chevron_draw_rect: ch_draw,
-                            separator_rect: ps_clip,
-                            elided: false,
-                        });
+                if overflow_rect.is_none() && visible.is_empty() {
+                    for i in 0..n {
+                        let draw_x = scroll_view_rect.x + starts[i] - scroll;
+                        let wide_single = seg_widths[i] > scroll_view_rect.w
+                            && scroll_view_rect.w >= MIN_SEGMENT_W;
+                        let draw_w = if wide_single {
+                            scroll_view_rect.w
+                        } else {
+                            seg_widths[i]
+                        };
+                        let draw_r = Rect::new(draw_x, inner_y, draw_w, inner_h);
+                        let clipped = clip_x(draw_r, scroll_view_rect);
+                        let has_ch = has_chevron(params.separator, params.trailing_chevron, i, n);
+                        let has_ps = has_passive_sep(params.separator, i, n);
+                        let sep_x = draw_x + seg_widths[i];
+                        let ch_draw =
+                            has_ch.then(|| Rect::new(sep_x, inner_y, sep_widths[i], inner_h));
+                        let ch_clip = ch_draw.and_then(|r| clip_x(r, scroll_view_rect));
+                        let ps_clip = has_ps
+                            .then(|| Rect::new(sep_x, inner_y, sep_widths[i], inner_h))
+                            .and_then(|r| clip_x(r, scroll_view_rect));
+                        if let Some(rect) = clipped {
+                            visible.push(SegmentLayout {
+                                index: i,
+                                rect,
+                                draw_rect: draw_r,
+                                chevron_rect: ch_clip,
+                                chevron_draw_rect: ch_draw,
+                                separator_rect: ps_clip,
+                                elided: wide_single,
+                            });
+                        }
+                    }
+                    if visible.is_empty() {
+                        scroll_left_rect = None;
+                        scroll_right_rect = None;
+                        scroll_view_rect = strip_rect;
+                        scroll = 0.0;
+                        max_scroll = 0.0;
+                        narrow_fallback(
+                            &mut visible,
+                            &mut overflow_rect,
+                            &mut hidden,
+                            &mut content_end_x,
+                        );
+                    } else {
+                        content_end_x = (scroll_view_rect.x + total_crumbs_w - scroll)
+                            .clamp(scroll_view_rect.x, scroll_view_rect.right());
                     }
                 }
-                content_end_x = (scroll_view_rect.x + total_crumbs_w - scroll)
-                    .clamp(scroll_view_rect.x, scroll_view_rect.right());
             }
             Overflow::CollapseMiddle => {
                 if total_crumbs_w <= strip_w {
@@ -872,6 +897,17 @@ pub(crate) fn compute_layout<K>(
     }
 }
 
+fn resting_end_scroll(starts: &[f32], total_crumbs_w: f32, view_w: f32) -> f32 {
+    if total_crumbs_w <= view_w || starts.is_empty() {
+        return 0.0;
+    }
+    starts
+        .iter()
+        .copied()
+        .find(|&s| total_crumbs_w - s <= view_w + 0.5)
+        .unwrap_or_else(|| *starts.last().unwrap_or(&0.0))
+}
+
 fn resolve_scroll(
     anchor: ScrollAnchor,
     starts: &[f32],
@@ -879,9 +915,10 @@ fn resolve_scroll(
     sep_widths: &[f32],
     view_w: f32,
     max_scroll: f32,
+    resting_end: f32,
 ) -> f32 {
     match anchor {
-        ScrollAnchor::End => max_scroll,
+        ScrollAnchor::End => resting_end.clamp(0.0, max_scroll),
         ScrollAnchor::Offset(off) => sanitize_non_neg(off).clamp(0.0, max_scroll),
         ScrollAnchor::Reveal { base, index } => {
             let mut s = sanitize_non_neg(base).clamp(0.0, max_scroll);

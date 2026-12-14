@@ -159,6 +159,9 @@ pub fn draw_pathbar<K: Clone + PartialEq, M: Clone>(
                     true,
                     !look.disabled && bar.hover() == Hit::ScrollLeft,
                     !look.disabled && bar.shows_pressed_scroll_left(),
+                    !look.disabled
+                        && look.ring_visible
+                        && focus_target == Some(FocusTarget::ScrollLeft),
                     look.disabled,
                     hc,
                     seg_radius,
@@ -193,6 +196,9 @@ pub fn draw_pathbar<K: Clone + PartialEq, M: Clone>(
                     false,
                     !look.disabled && bar.hover() == Hit::ScrollRight,
                     !look.disabled && bar.shows_pressed_scroll_right(),
+                    !look.disabled
+                        && look.ring_visible
+                        && focus_target == Some(FocusTarget::ScrollRight),
                     look.disabled,
                     hc,
                     seg_radius,
@@ -250,6 +256,10 @@ pub fn draw_pathbar_blinking<K: Clone + PartialEq, M: Clone>(
 /// Draws any open popup of `bar` (chevron menu, overflow menu, completion list, or edit field
 /// context menu) inside `area` (typically the window rectangle). Call this last so popups paint
 /// over the rest of the window.
+///
+/// This function never mutates semantic model state (`reconcile` is an explicit model step called
+/// after `layout` and on input, M6); a popup whose anchor is absent from `layout`, or a
+/// completion popup while the edit context menu is open (M2), is simply not drawn.
 pub fn draw_pathbar_popup<K: Clone + PartialEq, M: Clone>(
     p: &mut Painter,
     pal: &Palette,
@@ -257,12 +267,13 @@ pub fn draw_pathbar_popup<K: Clone + PartialEq, M: Clone>(
     bar: &mut PathBar<K, M>,
     area: Rect,
 ) {
-    bar.sync_popup_anchor(layout);
-    match &mut bar.popup {
-        Some(OpenPopup::Chevron { menu, .. }) => menu.draw_in(p, pal, area),
-        Some(OpenPopup::Overflow { menu }) => menu.draw_in(p, pal, area),
-        Some(OpenPopup::Completions { menu }) => menu.draw_in(p, pal, area),
-        None => {}
+    if bar.sync_popup_anchor(layout) {
+        match &mut bar.popup {
+            Some(OpenPopup::Chevron { menu, .. }) => menu.draw_in(p, pal, area),
+            Some(OpenPopup::Overflow { menu, .. }) => menu.draw_in(p, pal, area),
+            Some(OpenPopup::Completions { menu }) => menu.draw_in(p, pal, area),
+            None => {}
+        }
     }
     if bar.is_editing() {
         bar.field_input_mut().draw_menu(p, pal, area);
@@ -277,6 +288,7 @@ fn draw_scroll_indicator(
     leading: bool,
     hovered: bool,
     pressed: bool,
+    focused: bool,
     disabled: bool,
     hc: bool,
     radius: f32,
@@ -300,6 +312,7 @@ fn draw_scroll_indicator(
         Rect::new(divider_x, r.cy() - divider_h / 2.0, 1.0, divider_h),
         if hc { pal.text } else { pal.line },
     );
+    // L2: Stronger resting chevron (12 px, legible ink) so scroll overflow is unmistakable.
     let ink = if disabled {
         pal.faint
     } else if pressed && hc {
@@ -307,14 +320,17 @@ fn draw_scroll_indicator(
     } else if hovered || pressed || hc {
         pal.text
     } else {
-        pal.muted
+        tokens::legible(mix(pal.muted, pal.text, 0.35), pal.field, 4.5)
     };
     let cx = btn.cx();
     let cy = btn.cy();
     if leading {
-        p.icon_rotated(glyph::RIGHT, 10.0, cx, cy, 180.0, ink);
+        p.icon_rotated(glyph::RIGHT, 12.0, cx, cy, 180.0, ink);
     } else {
-        p.icon(glyph::RIGHT, 10.0, cx, cy, ink);
+        p.icon(glyph::RIGHT, 12.0, cx, cy, ink);
+    }
+    if focused && sane(btn) {
+        draw_ring(p, pal, btn.inset(2.0), (radius - 1.5).max(1.5));
     }
 }
 

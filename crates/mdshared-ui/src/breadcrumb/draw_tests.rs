@@ -477,6 +477,139 @@ mod a11y_tests {
             Some(A11yTarget::ScrollRight)
         );
     }
+
+    // Round 2 M4: Direct checked activation via activate_a11y for chevron menu rows, overflow
+    // menu rows, completion suggestions, extra row, scroll buttons, and edit menu rows.
+    #[test]
+    fn a11y_activate_dispatches_menu_rows_completions_extra_row_and_edit_menu_rows() {
+        let mut gfx = Gfx::new();
+        let mut bar = local_bar();
+        let area = Rect::new(0.0, 0.0, 560.0, HEIGHT);
+        let layout = bar.layout_with(area, approx_measure);
+
+        // 1. Chevron MenuRow activation + disabled/out-of-bounds rejection.
+        let req = match bar.activate_a11y(&layout, A11yTarget::Chevron(0)) {
+            crate::breadcrumb::Outcome::Event(crate::breadcrumb::Event::ChevronOpened(_, r)) => r,
+            other => panic!("expected ChevronOpened, got {other:?}"),
+        };
+        assert_eq!(
+            bar.activate_a11y(&layout, A11yTarget::MenuRow(0)),
+            crate::breadcrumb::Outcome::Unused,
+            "disabled Loading placeholder row must not activate"
+        );
+        assert!(bar.set_menu_items(req, vec![Item::new("Users".into(), "Users")]));
+        assert_eq!(
+            bar.activate_a11y(&layout, A11yTarget::MenuRow(9)),
+            crate::breadcrumb::Outcome::Unused,
+            "out-of-bounds row must be rejected"
+        );
+        assert_eq!(
+            bar.activate_a11y(&layout, A11yTarget::MenuRow(0)),
+            crate::breadcrumb::Outcome::Event(crate::breadcrumb::Event::MenuItemChosen(
+                "C:\\".into(),
+                "Users".into()
+            ))
+        );
+
+        // 2. Completion MenuRow and ExtraRow activation.
+        bar.begin_edit_with("C:\\Pr");
+        let edit_l = bar.layout_with(area, approx_measure);
+        let c_req = bar.completion_request().unwrap();
+        assert!(bar.set_completions(c_req, vec![Completion::new("C:\\Projects")]));
+        bar.set_extra_row(Some(
+            crate::breadcrumb::ExtraRow::new("Search for 'Pr'").with_value("Pr"),
+        ));
+        assert_eq!(
+            bar.activate_a11y(&edit_l, A11yTarget::MenuRow(1)),
+            crate::breadcrumb::Outcome::Event(crate::breadcrumb::Event::ExtraRowActivated(
+                "Pr".into()
+            ))
+        );
+        bar.begin_edit_with("C:\\Pr");
+        let c_req2 = bar.completion_request().unwrap();
+        assert!(bar.set_completions(c_req2, vec![Completion::new("C:\\Projects")]));
+        assert_eq!(
+            bar.activate_a11y(&edit_l, A11yTarget::MenuRow(0)),
+            crate::breadcrumb::Outcome::Event(crate::breadcrumb::Event::Submitted(
+                "C:\\Projects".into()
+            ))
+        );
+
+        // 3. EditMenuRow activation (Select All in FieldInput context menu).
+        bar.begin_edit_with("C:\\Draft");
+        bar.key(
+            &edit_l,
+            &crate::keys::KeyName::End,
+            Mods::default(),
+            None,
+            false,
+        );
+        assert!(!bar.field().has_selection());
+        assert_eq!(
+            bar.edit_menu_key(&edit_l, &mut gfx, 1.0, Mods::default(), false),
+            crate::breadcrumb::Outcome::Redraw
+        );
+        let select_all_row = bar
+            .field_input()
+            .menu()
+            .and_then(|c| c.menu(0))
+            .and_then(|m| {
+                m.items
+                    .iter()
+                    .position(|it| it.id == crate::textfield::ContextAction::SelectAll)
+            })
+            .expect("SelectAll row");
+        assert_eq!(
+            bar.activate_a11y(
+                &edit_l,
+                A11yTarget::EditMenuRow {
+                    level: 0,
+                    row: select_all_row
+                }
+            ),
+            crate::breadcrumb::Outcome::Redraw
+        );
+        assert!(!bar.field_input().menu_open());
+        assert_eq!(bar.field().selected_text(), "C:\\Draft");
+    }
+
+    // Round 2 H2 + M1 in a11y: a11y focus agrees with reconciled visible scroll focus, and
+    // omits an overflow popup whose hidden range changed after resize.
+    #[test]
+    fn a11y_matches_visible_scroll_focus_and_omits_stale_overflow_menu_after_resize() {
+        let mut rbar = remote_bar();
+        let area = Rect::new(0.0, 0.0, 220.0, HEIGHT);
+        let l_end = rbar.layout_with(area, approx_measure);
+        rbar.set_focused_item(Some(FocusTarget::Segment(4)));
+        let view = l_end.scroll_view_rect();
+        rbar.wheel(&l_end, view.cx(), view.cy(), 0.0, 5000.0);
+        let l_start = rbar.layout_with(area, approx_measure);
+        assert!(l_start.segment_rect(4).is_none());
+
+        let mut tree = Tree::new(a11y::id("Root"));
+        tree.begin();
+        let nodes = rbar.a11y(&mut tree, &l_start, "Remote", "Rem");
+        let focused_target = rbar.a11y_target(&l_start, "Rem", nodes.focus);
+        assert!(
+            matches!(focused_target, Some(A11yTarget::Segment(i)) if l_start.segment_rect(i).is_some()),
+            "a11y focus must match a visible segment, got {focused_target:?}"
+        );
+
+        // M1: Overflow menu omitted from a11y when hidden range changed.
+        let mut bar = local_bar();
+        let l1 = bar.layout_with(Rect::new(0.0, 0.0, 360.0, HEIGHT), approx_measure);
+        let l2 = bar.layout_with(Rect::new(0.0, 0.0, 170.0, HEIGHT), approx_measure);
+        assert_ne!(l1.hidden_segments(), l2.hidden_segments());
+        let ov = l1.overflow_rect().unwrap();
+        bar.press(&l1, ov.cx(), ov.cy());
+        let mut tree2 = Tree::new(a11y::id("Root"));
+        tree2.begin();
+        let nodes2 = bar.a11y(&mut tree2, &l2, "Address", "Path");
+        assert!(
+            nodes2.popup.is_none(),
+            "stale overflow menu with changed hidden range must be omitted from a11y"
+        );
+    }
 }
 
 /// Visual specimen sheet for a person to judge: renders light and dark themes at scale 1.0 and

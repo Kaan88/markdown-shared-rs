@@ -421,3 +421,74 @@ fn sizes_drives_text_size_field_area_and_painter_layout_uniformly() {
     });
     assert_eq!(bad.text_size(), super::TEXT);
 }
+
+// M5: Scroll mode at very narrow widths (including 32 px with trailing chevron) never leaves
+// an empty viewport.
+#[test]
+fn narrow_scroll_mode_never_produces_empty_viewport_even_at_width_32_with_trailing_chevron() {
+    let bar = PathBar::<String>::new()
+        .with_segments([
+            Segment::new("sftp://prod", "a".into()),
+            Segment::new("releases", "b".into()),
+            Segment::new("2026-04", "c".into()),
+        ])
+        .with_separator(Separator::Chevron)
+        .with_trailing_chevron(true)
+        .with_overflow(Overflow::Scroll);
+
+    for w in [64.0_f32, 48.0, 36.0, 32.0, 24.0, 16.0, 8.0] {
+        let l = bar.layout_with(Rect::new(0.0, 0.0, w, HEIGHT), approx_measure);
+        assert!(
+            !l.visible_segments().is_empty() || l.overflow_rect().is_some(),
+            "width {w}: scroll mode must never leave an empty viewport"
+        );
+        if l.overflow_rect().is_some() {
+            assert_eq!(l.hidden_segments(), 0..3);
+        }
+    }
+
+    // Single-segment bar in Scroll mode at width 32 still shows elided segment 0.
+    let single = PathBar::<String>::new()
+        .with_segments([Segment::new("VeryLongRemoteShareName", "a".into())])
+        .with_separator(Separator::Chevron)
+        .with_trailing_chevron(true)
+        .with_overflow(Overflow::Scroll);
+    let sl = single.layout_with(Rect::new(0.0, 0.0, 32.0, HEIGHT), approx_measure);
+    assert_eq!(sl.visible_segments().len(), 1);
+    assert!(sl.visible_segments()[0].elided);
+}
+
+// L2: Resting scroll aligns to a whole-segment boundary (no sliced prefix), and an oversized
+// single segment is elided cleanly inside scroll_view_rect.
+#[test]
+fn scroll_resting_end_aligns_to_whole_segment_boundary_and_elides_oversized_single_segment() {
+    let bar = remote_bar();
+    let area = Rect::new(0.0, 0.0, 320.0, HEIGHT);
+    let l = bar.layout_with(area, approx_measure);
+    assert!(l.can_scroll_left());
+    assert!(!l.can_scroll_right());
+    let first = l.visible_segments().first().expect("at least one visible");
+    // Leftmost visible segment at resting end is not clipped on its left edge.
+    assert!(
+        (first.rect.x - first.draw_rect.x).abs() < 0.5,
+        "resting scroll should align on a whole segment boundary (rect {:?} vs draw {:?})",
+        first.rect,
+        first.draw_rect
+    );
+
+    let wide_seg = PathBar::<String>::new()
+        .with_segments([
+            Segment::new("root", "r".into()),
+            Segment::new(
+                "extremely-long-remote-directory-name-exceeding-viewport",
+                "d".into(),
+            ),
+        ])
+        .with_separator(Separator::Slash)
+        .with_overflow(Overflow::Scroll);
+    let wl = wide_seg.layout_with(Rect::new(0.0, 0.0, 180.0, HEIGHT), approx_measure);
+    let last = wl.visible_segments().last().expect("visible last segment");
+    assert_eq!(last.index, 1);
+    assert!(last.elided, "segment wider than viewport should be elided");
+    assert!(last.rect.w <= wl.scroll_view_rect().w + 0.5);
+}

@@ -103,6 +103,10 @@ pub const SEGMENT_RADIUS: f32 = 3.5;
 
 /// Opaque, monotonically increasing generation token for asynchronous chevron menus and
 /// completion requests. Prevents late or duplicate worker responses from overwriting newer state.
+///
+/// Each [`PathBar`] allocates its own `RequestId` sequence starting at `1`; multi-pane
+/// applications (such as `Inbound`) should correlate asynchronous worker replies by
+/// `(pane_id, RequestId)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RequestId(pub(crate) u64);
 
@@ -354,13 +358,18 @@ impl Default for Labels {
 
 /// Which control inside the breadcrumb bar holds keyboard focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FocusTarget {
     /// The optional Up button.
     Up,
+    /// The leading scroll button in [`Overflow::Scroll`] mode.
+    ScrollLeft,
     /// The `"…"` overflow button.
     Overflow,
     /// Breadcrumb segment at `usize` (index into [`PathBar::segments`]).
     Segment(usize),
+    /// The trailing scroll button in [`Overflow::Scroll`] mode.
+    ScrollRight,
     /// The optional Star toggle button.
     Star,
 }

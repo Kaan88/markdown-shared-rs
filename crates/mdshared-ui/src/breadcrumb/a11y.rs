@@ -17,10 +17,10 @@ use accesskit::{NodeId, Toggled};
 
 use crate::a11y::{self, PopupNodes, Tree};
 
-use super::FocusTarget;
 use super::layout::Layout;
 use super::model::PathBar;
 use super::popup::OpenPopup;
+use super::{Event, FocusTarget, Outcome};
 
 /// The AccessKit nodes added for a [`PathBar`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +128,9 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
                     a11y::button(&self.labels.scroll_left, &sl_author, sl, false),
                 );
                 kids.push(sl_id);
+                if effective_focus == Some(FocusTarget::ScrollLeft) {
+                    focus = sl_id;
+                }
             }
 
             // L3: Emit Overflow in visual left-to-right order (matching `focus_order`), right
@@ -204,6 +207,9 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
                     a11y::button(&self.labels.scroll_right, &sr_author, sr, false),
                 );
                 kids.push(sr_id);
+                if effective_focus == Some(FocusTarget::ScrollRight) {
+                    focus = sr_id;
+                }
             }
         }
 
@@ -275,8 +281,10 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
                     }
                     Some(nodes)
                 }
-                Some(OpenPopup::Overflow { menu })
-                    if !self.editing && layout.overflow_rect.is_some() =>
+                Some(OpenPopup::Overflow { hidden, menu })
+                    if !self.editing
+                        && layout.overflow_rect.is_some()
+                        && layout.hidden_segments() == *hidden =>
                 {
                     let nodes = a11y::menu(tree, menu, &self.labels.overflow, &menu_author);
                     if let Some(active) = nodes.active {
@@ -363,6 +371,155 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         None
     }
 
+    /// Activates an [`A11yTarget`] resolved by [`Self::a11y_target`] (e.g. from an incoming
+    /// `a11y::Request::Click`) with full validation against `layout`, popup state, bounds, and
+    /// enabled state, returning the normal [`Outcome`] (M4).
+    ///
+    /// Supports every target, including breadcrumb buttons, scroll indicators, chevron/overflow
+    /// triggers, open `MenuRow` items (chevron, overflow, completion, extra row), and open
+    /// [`FieldInput`](crate::textfield::FieldInput) `EditMenuRow` items.
+    pub fn activate_a11y(&mut self, layout: &Layout, target: A11yTarget) -> Outcome<K, M> {
+        self.reconcile(layout);
+        match target {
+            A11yTarget::Up => {
+                if self.show_up && self.up_enabled && layout.up_rect.is_some() {
+                    if self.editing {
+                        self.end_edit();
+                    }
+                    self.focused_item = Some(FocusTarget::Up);
+                    Outcome::Event(Event::UpPressed)
+                } else {
+                    Outcome::Unused
+                }
+            }
+            A11yTarget::ScrollLeft => {
+                if !self.editing && layout.scroll_left_rect.is_some() {
+                    self.focused_item = Some(FocusTarget::ScrollLeft);
+                    self.pan_scroll(layout, false)
+                } else {
+                    Outcome::Unused
+                }
+            }
+            A11yTarget::ScrollRight => {
+                if !self.editing && layout.scroll_right_rect.is_some() {
+                    self.focused_item = Some(FocusTarget::ScrollRight);
+                    self.pan_scroll(layout, true)
+                } else {
+                    Outcome::Unused
+                }
+            }
+            A11yTarget::Overflow => {
+                if !self.editing && layout.overflow_rect.is_some() {
+                    self.focused_item = Some(FocusTarget::Overflow);
+                    self.open_overflow(layout)
+                } else {
+                    Outcome::Unused
+                }
+            }
+            A11yTarget::Segment(i) => {
+                if !self.editing
+                    && layout.segment_rect(i).is_some()
+                    && let Some(key) = self.segments.get(i).map(|s| s.key.clone())
+                {
+                    self.close_popup();
+                    self.focused_item = Some(FocusTarget::Segment(i));
+                    Outcome::Event(Event::SegmentActivated(key))
+                } else {
+                    Outcome::Unused
+                }
+            }
+            A11yTarget::Chevron(i) => {
+                if !self.editing && layout.chevron_rect(i).is_some() {
+                    self.focused_item = Some(FocusTarget::Segment(i));
+                    self.open_chevron(layout, i)
+                } else {
+                    Outcome::Unused
+                }
+            }
+            A11yTarget::Star => {
+                if self.show_star && layout.star_rect.is_some() {
+                    self.focused_item = Some(FocusTarget::Star);
+                    self.starred = !self.starred;
+                    Outcome::Event(Event::StarToggled)
+                } else {
+                    Outcome::Unused
+                }
+            }
+            A11yTarget::Field => self.begin_edit(),
+            A11yTarget::MenuRow(row) => {
+                if self.editing && self.field_input.menu_open() {
+                    return Outcome::Unused;
+                }
+                let valid = match &self.popup {
+                    Some(OpenPopup::Chevron {
+                        segment_index,
+                        menu,
+                        ..
+                    }) => {
+                        !self.editing
+                            && layout.chevron_rect(*segment_index).is_some()
+                            && menu.items.get(row).is_some_and(|it| it.enabled)
+                    }
+                    Some(OpenPopup::Overflow { hidden, menu }) => {
+                        !self.editing
+                            && layout.overflow_rect.is_some()
+                            && layout.hidden_segments() == *hidden
+                            && menu.items.get(row).is_some_and(|it| it.enabled)
+                    }
+                    Some(OpenPopup::Completions { menu }) => {
+                        self.editing && menu.items.get(row).is_some_and(|it| it.enabled)
+                    }
+                    None => false,
+                };
+                if valid {
+                    self.activate_popup_row(row)
+                } else {
+                    Outcome::Unused
+                }
+            }
+            A11yTarget::EditMenuRow { level, row } => {
+                if !self.editing || !self.field_input.menu_open() {
+                    return Outcome::Unused;
+                }
+                if let Some(action) = self
+                    .field_input
+                    .menu()
+                    .and_then(|c| c.menu(level))
+                    .and_then(|m| m.items.get(row))
+                    .filter(|it| it.enabled)
+                    .map(|it| it.id)
+                {
+                    let before = self.field.text().to_string();
+                    self.field_input.close_menu();
+                    let _ = self.field.apply_context_action(action);
+                    if self.field.text() != before {
+                        return self.on_text_edited();
+                    }
+                    self.reopen_completions_if_fresh();
+                    return Outcome::Redraw;
+                }
+                if let Some(action) = self
+                    .field_input
+                    .edit_menu()
+                    .and_then(|c| c.menu(level))
+                    .and_then(|m| m.items.get(row))
+                    .filter(|it| it.enabled)
+                    .map(|it| it.id)
+                {
+                    let before = self.field.text().to_string();
+                    self.field_input.close_menu();
+                    let _ = self.field.apply_edit_action(action);
+                    if self.field.text() != before {
+                        return self.on_text_edited();
+                    }
+                    self.reopen_completions_if_fresh();
+                    return Outcome::Redraw;
+                }
+                Outcome::Unused
+            }
+        }
+    }
+
     fn active_menu_item_count(&self, layout: &Layout) -> Option<usize> {
         match &self.popup {
             Some(OpenPopup::Chevron {
@@ -372,12 +529,18 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
             }) if !self.editing && layout.chevron_rect(*segment_index).is_some() => {
                 Some(menu.items.len())
             }
-            Some(OpenPopup::Overflow { menu })
-                if !self.editing && layout.overflow_rect.is_some() =>
+            Some(OpenPopup::Overflow { hidden, menu })
+                if !self.editing
+                    && layout.overflow_rect.is_some()
+                    && layout.hidden_segments() == *hidden =>
             {
                 Some(menu.items.len())
             }
-            Some(OpenPopup::Completions { menu }) if self.editing => Some(menu.items.len()),
+            Some(OpenPopup::Completions { menu })
+                if self.editing && !self.field_input.menu_open() =>
+            {
+                Some(menu.items.len())
+            }
             _ => None,
         }
     }

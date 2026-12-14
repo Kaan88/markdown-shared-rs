@@ -733,3 +733,234 @@ fn generic_non_filesystem_keys_and_local_path_helpers_work() {
         assert_eq!(edit_text_from_path(p), "/usr/local/bin");
     }
 }
+
+// Round 2 H1: Direct mutation through field_mut() cannot smuggle stale completions;
+// set_field_text() invalidates completions and allocates a fresh RequestId.
+#[test]
+fn direct_field_mut_cannot_smuggle_stale_completions_and_set_field_text_invalidates_cleanly() {
+    let mut bar = local_bar();
+    bar.begin_edit_with("C:\\Pr");
+    let req = bar.completion_request().expect("req for C:\\Pr");
+
+    // Direct mutation behind PathBar's back: reply for old query must be rejected.
+    bar.field_mut().set_text("C:\\Private");
+    assert!(
+        !bar.set_completions(req, vec![Completion::new("C:\\Projects")]),
+        "set_completions must reject reply whose recorded query != current field text"
+    );
+    assert!(bar.completions().is_empty());
+
+    // Supported API: set_field_text invalidates, emits TextChanged, and allocates a fresh request.
+    assert_eq!(
+        bar.set_field_text("C:\\Private"),
+        Outcome::Event(Event::TextChanged("C:\\Private".into()))
+    );
+    let req2 = bar.completion_request().expect("fresh req2");
+    assert_ne!(req, req2);
+    assert!(bar.set_completions(req2, vec![Completion::new("C:\\Private\\Docs")]));
+    assert_eq!(bar.completions()[0].label, "C:\\Private\\Docs");
+}
+
+// Round 2 H2 + M3: Scroll mode reconciles focus after manual panning so Enter never activates
+// an invisible segment, and ScrollLeft/ScrollRight buttons are keyboard-reachable.
+#[test]
+fn scroll_mode_reconciles_panned_out_focus_and_supports_keyboard_scroll_buttons() {
+    let mut bar = remote_bar();
+    let area = Rect::new(0.0, 0.0, 220.0, HEIGHT);
+    let l_end = bar.layout_with(area, approx_measure);
+    let plain = Mods::default();
+
+    // Focus the last segment (index 4), then pan all the way left until segment 4 is invisible.
+    bar.set_focused_item(Some(FocusTarget::Segment(4)));
+    let view = l_end.scroll_view_rect();
+    bar.wheel(&l_end, view.cx(), view.cy(), 0.0, 5000.0);
+    let l_start = bar.layout_with(area, approx_measure);
+    assert!(
+        l_start.segment_rect(4).is_none(),
+        "segment 4 must be scrolled out"
+    );
+
+    // Enter must activate the reconciled visible segment, NEVER the invisible segment 4.
+    let activated = bar.key(&l_start, &KeyName::Enter, plain, None, false);
+    match activated {
+        Outcome::Event(Event::SegmentActivated(k)) => {
+            assert_ne!(k, "sftp://prod/srv/www/releases/2026-04");
+        }
+        other => panic!("expected visible SegmentActivated, got {other:?}"),
+    }
+    assert!(matches!(
+        bar.focused_item(),
+        Some(FocusTarget::Segment(i)) if l_start.segment_rect(i).is_some()
+    ));
+
+    // ScrollRight is keyboard-reachable and Space pans right; reaching the right end reconciles
+    // focus off the vanished ScrollRight button onto a visible segment.
+    assert!(l_start.scroll_right_rect().is_some());
+    bar.set_focused_item(Some(FocusTarget::ScrollRight));
+    assert_eq!(
+        bar.key(&l_start, &KeyName::Space, plain, None, false),
+        Outcome::Redraw
+    );
+    let l_after = bar.layout_with(area, approx_measure);
+    assert!(l_after.scroll() > l_start.scroll());
+
+    // Pan all the way right so ScrollRight disappears; reconcile moves focus to a visible segment.
+    bar.wheel(
+        &l_after,
+        l_after.scroll_view_rect().cx(),
+        l_after.scroll_view_rect().cy(),
+        0.0,
+        -5000.0,
+    );
+    let l_right_end = bar.layout_with(area, approx_measure);
+    assert!(l_right_end.scroll_right_rect().is_none());
+    assert!(bar.reconcile(&l_right_end));
+    assert!(matches!(
+        bar.focused_item(),
+        Some(FocusTarget::Segment(i)) if l_right_end.segment_rect(i).is_some()
+    ));
+}
+
+// Round 2 M1 + M6: Resizing closes an open overflow menu when its hidden range changes, and
+// draw_pathbar_popup never mutates semantic popup or focus state.
+#[test]
+fn overflow_menu_closes_when_hidden_range_changes_and_draw_popup_does_not_mutate_state() {
+    let mut bar = local_bar();
+    let l1 = bar.layout_with(Rect::new(0.0, 0.0, 290.0, HEIGHT), approx_measure);
+    let l2 = bar.layout_with(Rect::new(0.0, 0.0, 170.0, HEIGHT), approx_measure);
+    assert_ne!(
+        l1.hidden_segments(),
+        l2.hidden_segments(),
+        "narrower layout must widen hidden range"
+    );
+
+    let ov = l1.overflow_rect().unwrap();
+    assert_eq!(
+        bar.press(&l1, ov.cx(), ov.cy()),
+        Outcome::Event(Event::OverflowOpened)
+    );
+    assert!(bar.is_overflow_open());
+
+    // M6: Calling draw_pathbar_popup with the resized layout must NOT mutate model state.
+    place_popup_for_test(&mut bar, &l2, Rect::new(0.0, 0.0, 400.0, 200.0));
+    assert!(
+        bar.is_overflow_open(),
+        "draw_pathbar_popup must not mutate semantic popup state"
+    );
+
+    // Explicit reconcile closes the stale overflow menu.
+    assert!(bar.reconcile(&l2));
+    assert!(!bar.is_overflow_open());
+}
+
+// Round 2 M2 + L3: End-to-end pointer click-and-release in placed chevron menus, completion
+// suggestions, extra row, release outside pressed row, and delayed completions while edit menu open.
+#[test]
+fn pointer_popup_clicks_work_end_to_end_and_delayed_completions_wait_for_edit_menu() {
+    let mut gfx = Gfx::new();
+    let mut bar = local_bar();
+    let win = Rect::new(0.0, 0.0, 640.0, 320.0);
+    let area = Rect::new(10.0, 10.0, 560.0, HEIGHT);
+    let layout = bar.layout_with(area, approx_measure);
+
+    // 1. Placed chevron menu: press row 0, release outside -> no activation; press+release row 0 -> MenuItemChosen.
+    let ch0 = layout.chevron_rect(0).unwrap();
+    let req = match bar.press(&layout, ch0.cx(), ch0.cy()) {
+        Outcome::Event(Event::ChevronOpened(_, r)) => r,
+        other => panic!("expected ChevronOpened, got {other:?}"),
+    };
+    assert!(bar.set_menu_items(
+        req,
+        vec![
+            Item::new("Users".into(), "Users"),
+            Item::new("Windows".into(), "Windows"),
+        ],
+    ));
+    place_popup_for_test(&mut bar, &layout, win);
+    let row0 = (ch0.x + 20.0, ch0.bottom() + 20.0);
+    assert!(bar.popup_contains(row0.0, row0.1));
+    assert_eq!(bar.press(&layout, row0.0, row0.1), Outcome::Redraw);
+    // Release outside the pressed row -> does not emit MenuItemChosen.
+    assert_eq!(bar.release(&layout, 600.0, 300.0), Outcome::Redraw);
+    assert!(bar.is_popup_open());
+    // Press + release on row 0 -> activates.
+    assert_eq!(bar.press(&layout, row0.0, row0.1), Outcome::Redraw);
+    assert_eq!(
+        bar.release(&layout, row0.0, row0.1),
+        Outcome::Event(Event::MenuItemChosen("C:\\".into(), "Users".into()))
+    );
+
+    // 2. Placed completion popup: click suggestion row -> Submitted; click extra row -> ExtraRowActivated.
+    bar.begin_edit_with("C:\\Pr");
+    let edit_l = bar.layout_with(area, approx_measure);
+    let c_req = bar.completion_request().unwrap();
+    assert!(bar.set_completions(c_req, vec![Completion::new("C:\\Projects")]));
+    bar.set_extra_row(Some(ExtraRow::new("Search for 'Pr'").with_value("Pr")));
+    place_popup_for_test(&mut bar, &edit_l, win);
+    let comp_row0 = (
+        edit_l.field_rect().x + 30.0,
+        edit_l.field_rect().bottom() + 20.0,
+    );
+    assert!(bar.popup_contains(comp_row0.0, comp_row0.1));
+    assert_eq!(
+        bar.press(&edit_l, comp_row0.0, comp_row0.1),
+        Outcome::Redraw
+    );
+    assert_eq!(
+        bar.release(&edit_l, comp_row0.0, comp_row0.1),
+        Outcome::Event(Event::Submitted("C:\\Projects".into()))
+    );
+
+    // Extra row click (only extra row present so row 0 is Extra).
+    bar.begin_edit_with("query");
+    bar.set_extra_row(Some(
+        ExtraRow::new("Search for 'query'").with_value("query"),
+    ));
+    place_popup_for_test(&mut bar, &edit_l, win);
+    assert_eq!(
+        bar.press(&edit_l, comp_row0.0, comp_row0.1),
+        Outcome::Redraw
+    );
+    assert_eq!(
+        bar.release(&edit_l, comp_row0.0, comp_row0.1),
+        Outcome::Event(Event::ExtraRowActivated("query".into()))
+    );
+
+    // 3. M2: Delayed completion reply arrives while FieldInput edit menu is open.
+    bar.begin_edit_with("C:\\U");
+    let delayed_req = bar.completion_request().unwrap();
+    let now = Instant::now();
+    let inside = (edit_l.field_rect().x + 20.0, edit_l.field_rect().cy());
+    assert_eq!(
+        bar.edit_secondary_press(&edit_l, &mut gfx, 1.0, inside, now),
+        Outcome::Redraw
+    );
+    assert!(bar.field_input().menu_open());
+
+    // Delayed reply arrives while edit menu is open: accepted and stored, but completion popup stays closed.
+    assert!(bar.set_completions(delayed_req, vec![Completion::new("C:\\Users")]));
+    assert_eq!(bar.completions().len(), 1);
+    assert!(
+        !bar.is_completion_open(),
+        "completion popup must NOT open underneath an active edit context menu"
+    );
+
+    // Close the edit menu with Escape -> stored fresh completions reopen automatically!
+    assert_eq!(
+        bar.edit_key(
+            &edit_l,
+            &mut gfx,
+            1.0,
+            &KeyName::Escape,
+            Mods::default(),
+            None,
+            true
+        ),
+        Outcome::Redraw
+    );
+    assert!(!bar.field_input().menu_open());
+    assert!(
+        bar.is_completion_open(),
+        "fresh completions should reopen once edit menu closes"
+    );
+}

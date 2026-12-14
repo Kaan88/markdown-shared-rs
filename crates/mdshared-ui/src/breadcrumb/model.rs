@@ -47,9 +47,10 @@ pub struct PathBar<K = String, M = String> {
     pub(crate) placeholder: String,
     pub(crate) message: Option<(String, MessageTone)>,
     pub(crate) completions: Vec<Completion>,
-    /// The `(RequestId, text)` pair that `self.completions` were populated for (H2 / M2).
+    /// The `(RequestId, text)` pair that `self.completions` were populated for (H1 / H2 / M2).
     pub(crate) completions_for: Option<(RequestId, String)>,
-    pub(crate) completion_request: Option<RequestId>,
+    /// The active completion request `(RequestId, query_text)` (H1 / M2).
+    pub(crate) completion_request: Option<(RequestId, String)>,
     pub(crate) completion_pending: bool,
     pub(crate) extra_row: Option<ExtraRow>,
     pub(crate) popup: Option<OpenPopup<K, M>>,
@@ -488,7 +489,8 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         self.message = None;
         self.field.set_text(initial);
         self.field.select_all();
-        self.completion_request = Some(self.alloc_request());
+        let req = self.alloc_request();
+        self.completion_request = Some((req, self.field.text().to_string()));
         self.completion_pending = true;
         if was_editing {
             Outcome::Redraw
@@ -549,12 +551,32 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         self.message.as_ref().map(|(s, t)| (s.as_str(), *t))
     }
 
+    /// Replaces the inline edit field's text while in edit mode, clears any message, invalidates
+    /// stale completions and extra row, allocates a fresh [`Self::completion_request`], and emits
+    /// [`Event::TextChanged`] (H1; also the supported route for `a11y::Request::SetValue`).
+    /// Returns [`Outcome::Unused`] when not editing.
+    pub fn set_field_text(&mut self, text: &str) -> Outcome<K, M> {
+        if !self.editing {
+            return Outcome::Unused;
+        }
+        self.field.set_text(text);
+        self.message = None;
+        self.invalidate_completions();
+        Outcome::Event(Event::TextChanged(self.field.text().to_string()))
+    }
+
     /// The underlying single-line [`TextField`].
     pub fn field(&self) -> &TextField {
         &self.field
     }
 
-    /// Mutable access to the underlying [`TextField`].
+    /// Mutable access to the underlying [`TextField`] (for caret blinking, selection adjustments
+    /// or styling).
+    ///
+    /// Prefer [`Self::set_field_text`] when changing the field's text programmatically so stale
+    /// completions are cleared and [`Event::TextChanged`] is emitted. Even if text is mutated
+    /// directly here, [`Self::set_completions`] validates both [`RequestId`] and the exact query
+    /// text so replies for an earlier string are never accepted as fresh.
     pub fn field_mut(&mut self) -> &mut TextField {
         &mut self.field
     }
@@ -655,14 +677,19 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         self.focused_item = target;
     }
 
-    /// Reconciles `focused_item` and open popups against `layout` (M4):
+    /// Reconciles `focused_item` and open popups against `layout` (M4, M6):
     ///
     /// - A focused segment that collapsed into `"…"` moves focus to [`FocusTarget::Overflow`].
-    /// - A chevron or overflow popup whose anchor disappeared on resize is closed (so any pending
-    ///   async reply for that vanished chevron will be rejected).
+    /// - In [`Overflow::Scroll`], a focused segment that panned out of view moves focus to the
+    ///   nearest visible segment, and a focused scroll button that disappeared at an end moves
+    ///   focus to the adjacent visible segment.
+    /// - A chevron popup whose anchor disappeared, or an overflow popup whose anchor disappeared
+    ///   or whose collapsed range changed (M1), is closed (clearing any pending row press and
+    ///   rejecting late async replies).
     ///
-    /// Called automatically on input and drawing; callers may also call it immediately after a
-    /// resize layout before processing async worker results. Returns `true` if state changed.
+    /// Call this after [`Self::layout`] / [`Self::layout_with`] whenever the bar's width or
+    /// scroll changes and before processing async worker replies. Input entry points also call
+    /// it; drawing functions never mutate semantic state (M6). Returns `true` if state changed.
     pub fn reconcile(&mut self, layout: &Layout) -> bool {
         let mut changed = false;
         if !self.editing
@@ -678,7 +705,11 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
             Some(OpenPopup::Chevron { segment_index, .. }) => {
                 self.editing || layout.chevron_rect(*segment_index).is_none()
             }
-            Some(OpenPopup::Overflow { .. }) => self.editing || layout.overflow_rect.is_none(),
+            Some(OpenPopup::Overflow { hidden, .. }) => {
+                self.editing
+                    || layout.overflow_rect.is_none()
+                    || layout.hidden_segments() != *hidden
+            }
             Some(OpenPopup::Completions { .. }) => !self.editing,
             None => false,
         };
@@ -689,8 +720,9 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         changed
     }
 
-    /// The effective focus target for `layout` without mutating `self` (used by `draw` and `a11y`
-    /// so collapsed segments immediately focus `"…"` even before an input event arrives).
+    /// The effective focus target for `layout` without mutating `self` (used by `draw`, `a11y`
+    /// and `reconcile` so keyboard activation, focus ring and `a11y` focus always agree on one
+    /// visible control, H2 / M3).
     pub(crate) fn effective_focus(&self, layout: &Layout) -> Option<FocusTarget> {
         if self.editing {
             return None;
@@ -700,17 +732,44 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
             FocusTarget::Up if self.show_up && self.up_enabled && layout.up_rect.is_some() => {
                 Some(FocusTarget::Up)
             }
+            FocusTarget::ScrollLeft => {
+                if layout.scroll_left_rect.is_some() {
+                    Some(FocusTarget::ScrollLeft)
+                } else {
+                    layout
+                        .visible
+                        .first()
+                        .map(|s| FocusTarget::Segment(s.index))
+                        .or_else(|| self.focus_order(layout).first().copied())
+                }
+            }
+            FocusTarget::ScrollRight => {
+                if layout.scroll_right_rect.is_some() {
+                    Some(FocusTarget::ScrollRight)
+                } else {
+                    layout
+                        .visible
+                        .last()
+                        .map(|s| FocusTarget::Segment(s.index))
+                        .or_else(|| self.focus_order(layout).last().copied())
+                }
+            }
             FocusTarget::Star if self.show_star && layout.star_rect.is_some() => {
                 Some(FocusTarget::Star)
             }
             FocusTarget::Overflow if layout.overflow_rect.is_some() => Some(FocusTarget::Overflow),
             FocusTarget::Segment(i) => {
-                if (self.overflow == Overflow::Scroll && i < self.segments.len())
-                    || layout.segment_rect(i).is_some()
-                {
+                if layout.segment_rect(i).is_some() {
                     Some(FocusTarget::Segment(i))
                 } else if layout.overflow_rect.is_some() {
                     Some(FocusTarget::Overflow)
+                } else if let Some(nearest) = layout
+                    .visible
+                    .iter()
+                    .min_by_key(|s| s.index.abs_diff(i))
+                    .map(|s| FocusTarget::Segment(s.index))
+                {
+                    Some(nearest)
                 } else {
                     self.focus_order(layout).first().copied()
                 }
@@ -719,33 +778,29 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         }
     }
 
-    /// Visual left-to-right focus order for `layout`.
+    /// Visual left-to-right focus order for `layout`, matching `draw` and `a11y` (H2 / M3 / L3).
     pub(crate) fn focus_order(&self, layout: &Layout) -> Vec<FocusTarget> {
         let mut order = Vec::new();
         if self.show_up && self.up_enabled && layout.up_rect.is_some() {
             order.push(FocusTarget::Up);
         }
-        match self.overflow {
-            Overflow::Scroll => {
-                for i in 0..self.segments.len() {
-                    order.push(FocusTarget::Segment(i));
-                }
+        if layout.scroll_left_rect.is_some() {
+            order.push(FocusTarget::ScrollLeft);
+        }
+        let mut overflow_inserted = false;
+        let ov_start = layout.hidden.start;
+        for seg in &layout.visible {
+            if !overflow_inserted && layout.overflow_rect.is_some() && seg.index >= ov_start {
+                order.push(FocusTarget::Overflow);
+                overflow_inserted = true;
             }
-            Overflow::CollapseMiddle => {
-                let mut overflow_inserted = false;
-                let ov_start = layout.hidden.start;
-                for seg in &layout.visible {
-                    if !overflow_inserted && layout.overflow_rect.is_some() && seg.index >= ov_start
-                    {
-                        order.push(FocusTarget::Overflow);
-                        overflow_inserted = true;
-                    }
-                    order.push(FocusTarget::Segment(seg.index));
-                }
-                if !overflow_inserted && layout.overflow_rect.is_some() {
-                    order.push(FocusTarget::Overflow);
-                }
-            }
+            order.push(FocusTarget::Segment(seg.index));
+        }
+        if !overflow_inserted && layout.overflow_rect.is_some() {
+            order.push(FocusTarget::Overflow);
+        }
+        if layout.scroll_right_rect.is_some() {
+            order.push(FocusTarget::ScrollRight);
         }
         if self.show_star && layout.star_rect.is_some() {
             order.push(FocusTarget::Star);

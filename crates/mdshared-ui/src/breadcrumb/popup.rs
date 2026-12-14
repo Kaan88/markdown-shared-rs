@@ -1,6 +1,8 @@
 //! Popup menus owned by [`PathBar`]: asynchronous chevron menus (with [`RequestId`] generation
 //! tracking), collapsed `"…"` overflow menu, and inline edit completion dropdown + extra row.
 
+use std::ops::Range;
+
 use crate::menu::{self, Around, Item, Menu};
 use crate::popup::PointerOutcome;
 
@@ -29,6 +31,7 @@ pub(crate) enum OpenPopup<K, M> {
         menu: Menu<ChevronChoice<M>>,
     },
     Overflow {
+        hidden: Range<usize>,
         menu: Menu<usize>,
     },
     Completions {
@@ -196,19 +199,32 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
     /// Generation token of the current pending completion request while editing, or `None` when
     /// not editing or already fulfilled (M2). Read this after [`Event::EditBegan`] or
     /// [`Event::TextChanged`] and pass it back to [`Self::set_completions`].
+    ///
+    /// `RequestId` values are local to this [`PathBar`] instance; multi-pane applications should
+    /// correlate worker replies by `(pane_id, RequestId)`.
     pub fn completion_request(&self) -> Option<RequestId> {
-        (self.editing && self.completion_pending)
-            .then_some(self.completion_request)
-            .flatten()
+        if self.editing && self.completion_pending {
+            self.completion_request.as_ref().map(|(id, _)| *id)
+        } else {
+            None
+        }
     }
 
-    /// Supplies asynchronous completion suggestions for `request` (H2 / M2).
+    /// Supplies asynchronous completion suggestions for `request` (H1 / H2 / M2).
     ///
-    /// Returns `false` if the bar is not editing, the user has typed since `request` was issued
-    /// (even if they typed back to the same string `A -> B -> A`), or `request` was already
-    /// answered. Typing is never blocked.
+    /// Returns `false` if the bar is not editing, `request` does not match the active pending
+    /// request, the field's text changed since `request` was allocated (including direct edits
+    /// via [`Self::field_mut`]), or `request` was already answered. If the field's right-click
+    /// edit menu is currently open, results are stored without opening the completion popup until
+    /// that menu closes (M2). Typing is never blocked.
     pub fn set_completions(&mut self, request: RequestId, items: Vec<Completion>) -> bool {
-        if !self.editing || !self.completion_pending || self.completion_request != Some(request) {
+        if !self.editing || !self.completion_pending {
+            return false;
+        }
+        let Some((req_id, query)) = &self.completion_request else {
+            return false;
+        };
+        if *req_id != request || query != self.field.text() {
             return false;
         }
         self.completion_pending = false;
@@ -224,13 +240,15 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         if !self.editing {
             return false;
         }
-        let req = self
-            .completion_request
-            .unwrap_or_else(|| self.alloc_request());
-        self.completion_request = Some(req);
+        let text = self.field.text().to_string();
+        let req = match &self.completion_request {
+            Some((id, q)) if *q == text => *id,
+            _ => self.alloc_request(),
+        };
+        self.completion_request = Some((req, text.clone()));
         self.completion_pending = false;
         self.completions = items;
-        self.completions_for = Some((req, self.field.text().to_string()));
+        self.completions_for = Some((req, text));
         self.rebuild_completion_menu();
         true
     }
@@ -240,12 +258,16 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         &self.completions
     }
 
-    /// Whether `self.completions` belong to the current edit text and request generation (H2).
+    /// Whether `self.completions` belong to the current edit text and request generation (H1 / H2).
     pub(crate) fn has_fresh_completions(&self) -> bool {
         !self.completions.is_empty()
-            && self.completions_for.as_ref().is_some_and(|(req, text)| {
-                self.completion_request == Some(*req) && text == self.field.text()
-            })
+            && self
+                .completions_for
+                .as_ref()
+                .zip(self.completion_request.as_ref())
+                .is_some_and(|((c_req, c_text), (r_req, r_text))| {
+                    c_req == r_req && c_text == r_text && c_text == self.field.text()
+                })
     }
 
     /// Sets or clears the explicit extra row shown at the bottom of the completion popup
@@ -343,6 +365,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
             return Outcome::Taken;
         };
         let items: Vec<Item<usize>> = hidden
+            .clone()
             .filter_map(|i| {
                 let seg = self.segments.get(i)?;
                 let mut item = Item::new(i, seg.label.clone());
@@ -357,11 +380,19 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
             .with_look(self.menu_look);
         menu.set_high_contrast(self.high_contrast);
         self.popup_pressed = None;
-        self.popup = Some(OpenPopup::Overflow { menu });
+        self.popup = Some(OpenPopup::Overflow { hidden, menu });
         Outcome::Event(Event::OverflowOpened)
     }
 
     pub(crate) fn rebuild_completion_menu(&mut self) {
+        // M2: Never open the completion dropdown underneath an active FieldInput edit menu.
+        if self.field_input.menu_open() {
+            if matches!(self.popup, Some(OpenPopup::Completions { .. })) {
+                self.popup = None;
+                self.popup_pressed = None;
+            }
+            return;
+        }
         let fresh = self.has_fresh_completions();
         let count = if fresh { self.completions.len() } else { 0 };
         if count == 0 && self.extra_row.is_none() {
@@ -436,7 +467,8 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
             self.popup = None;
             self.popup_pressed = None;
         }
-        self.completion_request = Some(self.alloc_request());
+        let req = self.alloc_request();
+        self.completion_request = Some((req, self.field.text().to_string()));
         self.completion_pending = true;
     }
 
@@ -468,7 +500,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
                     }
                 }
             }
-            Some(OpenPopup::Overflow { menu }) => {
+            Some(OpenPopup::Overflow { menu, .. }) => {
                 if let Some(item) = menu.items.get(row).filter(|it| it.enabled)
                     && let Some(seg) = self.segments.get(item.id)
                 {
@@ -490,7 +522,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
     pub(crate) fn popup_contains(&self, x: f32, y: f32) -> bool {
         match &self.popup {
             Some(OpenPopup::Chevron { menu, .. }) => menu.contains(x, y),
-            Some(OpenPopup::Overflow { menu }) => menu.contains(x, y),
+            Some(OpenPopup::Overflow { menu, .. }) => menu.contains(x, y),
             Some(OpenPopup::Completions { menu }) => menu.contains(x, y),
             None => false,
         }
@@ -499,7 +531,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
     pub(crate) fn open_menu_hover(&self) -> Option<usize> {
         match &self.popup {
             Some(OpenPopup::Chevron { menu, .. }) => menu.hover,
-            Some(OpenPopup::Overflow { menu }) => menu.hover,
+            Some(OpenPopup::Overflow { menu, .. }) => menu.hover,
             Some(OpenPopup::Completions { menu }) => menu.hover,
             None => None,
         }
@@ -509,7 +541,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         let before = self.open_menu_hover();
         match &mut self.popup {
             Some(OpenPopup::Chevron { menu, .. }) => menu.step(forward),
-            Some(OpenPopup::Overflow { menu }) => menu.step(forward),
+            Some(OpenPopup::Overflow { menu, .. }) => menu.step(forward),
             Some(OpenPopup::Completions { menu }) => menu.step(forward),
             None => return false,
         }
@@ -520,7 +552,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         let before = self.open_menu_hover();
         let target = match &self.popup {
             Some(OpenPopup::Chevron { menu, .. }) => find_enabled(&menu.items, first),
-            Some(OpenPopup::Overflow { menu }) => find_enabled(&menu.items, first),
+            Some(OpenPopup::Overflow { menu, .. }) => find_enabled(&menu.items, first),
             Some(OpenPopup::Completions { menu }) => find_enabled(&menu.items, first),
             None => None,
         };
@@ -529,7 +561,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
                 Some(OpenPopup::Chevron { menu, .. }) => {
                     menu.highlight(idx);
                 }
-                Some(OpenPopup::Overflow { menu }) => {
+                Some(OpenPopup::Overflow { menu, .. }) => {
                     menu.highlight(idx);
                 }
                 Some(OpenPopup::Completions { menu }) => {
@@ -541,40 +573,52 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
         self.open_menu_hover() != before
     }
 
-    /// Re-anchors any open popup to the current `layout` (closing popups whose anchor vanished).
-    pub(crate) fn sync_popup_anchor(&mut self, layout: &Layout) {
-        self.reconcile(layout);
+    /// Re-anchors a still-valid open popup to `layout` for drawing without mutating semantic
+    /// model state (`self.popup`, `self.focused_item`, `self.popup_pressed`) (M6).
+    /// Returns `true` if the popup is valid for `layout` and should be drawn.
+    pub(crate) fn sync_popup_anchor(&mut self, layout: &Layout) -> bool {
         match &mut self.popup {
             Some(OpenPopup::Chevron {
                 segment_index,
                 menu,
                 ..
             }) => {
-                if let Some(anchor) = layout.chevron_rect(*segment_index)
+                if !self.editing
+                    && let Some(anchor) = layout.chevron_rect(*segment_index)
                     && sane(anchor)
                 {
                     menu.set_around(Around::Below(anchor));
+                    return true;
                 }
+                false
             }
-            Some(OpenPopup::Overflow { menu }) => {
-                if let Some(anchor) = layout.overflow_rect
+            Some(OpenPopup::Overflow { hidden, menu }) => {
+                if !self.editing
+                    && layout.hidden_segments() == *hidden
+                    && let Some(anchor) = layout.overflow_rect
                     && sane(anchor)
                 {
                     menu.set_around(Around::Below(anchor));
+                    return true;
                 }
+                false
             }
-            Some(OpenPopup::Completions { menu }) if sane(layout.field_rect) => {
-                menu.set_around(Around::Clear(layout.completion_anchor()));
-                menu.set_min_width(layout.field_rect.w);
+            Some(OpenPopup::Completions { menu }) => {
+                if self.editing && !self.field_input.menu_open() && sane(layout.field_rect) {
+                    menu.set_around(Around::Clear(layout.completion_anchor()));
+                    menu.set_min_width(layout.field_rect.w);
+                    return true;
+                }
+                false
             }
-            Some(OpenPopup::Completions { .. }) | None => {}
+            None => false,
         }
     }
 
     pub(crate) fn open_menu_mut(&mut self) -> Option<MenuRefMut<'_, M>> {
         match &mut self.popup {
             Some(OpenPopup::Chevron { menu, .. }) => Some(MenuRefMut::Chevron(menu)),
-            Some(OpenPopup::Overflow { menu }) => Some(MenuRefMut::Overflow(menu)),
+            Some(OpenPopup::Overflow { menu, .. }) => Some(MenuRefMut::Overflow(menu)),
             Some(OpenPopup::Completions { menu }) => Some(MenuRefMut::Completions(menu)),
             None => None,
         }
