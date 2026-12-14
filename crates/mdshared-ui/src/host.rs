@@ -65,9 +65,14 @@
 //! **The window.** Undecorated, with the size and the minimum size of the [`Config`], the
 //! system's shadow on Windows, and the dark title-bar mode and corners of the config. A mode
 //! the application chose ([`Config::dark`], [`Cx::set_dark`]) is kept through the system's
-//! settings changes, at each of which winit would put the system's own mode back. A press
-//! on the 8 px band at the edge of a restored window resizes it
-//! ([`window::edge_at`](crate::window::edge_at)) and shows the resize cursor there; the title row
+//! settings changes, at each of which winit would put the system's own mode back. On Windows a
+//! restored window keeps the invisible system sizing frame outside its left, right and bottom
+//! edges (`window::enable_outer_resize`) and an 8 px in-client band along the top
+//! ([`window::ResizeBand::TOP_ONLY`]), so scrollbars at the right and bottom keep the pointer;
+//! Linux `client-margin` resizes on its outer shadow margin alone
+//! ([`window::ResizeBand::OUTSIDE_ONLY`]), and other undecorated routes keep the 8 px in-client
+//! band ([`window::edge_at`](crate::window::edge_at)) with [`Cx::set_no_resize`] /
+//! [`Cx::add_no_resize_bars`] for edge scrollbars. The title row
 //! is the application's, which drags the window by [`Cx::drag_window`] and gets snap layouts by
 //! [`Cx::set_maximize_button`]. The application may hide the window but keep it alive, for a
 //! close to a tray ([`Cx::hide_window`], [`Cx::show_window`]): timers and messages still come,

@@ -547,6 +547,25 @@ fn the_animated_bars_at_rest_draw_the_plain_ones_in_both_palettes() {
     }
 }
 
+#[test]
+fn bar_tracks_returns_only_the_visible_scrollbar_tracks() {
+    let mut a = ScrollArea::new();
+    a.set_view((VIEW_RECT.w as f64, VIEW_RECT.h as f64));
+    a.set_content((VIEW_RECT.w as f64, VIEW_RECT.h as f64));
+    assert_eq!(a.bar_tracks(VIEW_RECT), (None, None));
+
+    a.set_content((VIEW_RECT.w as f64, 400.0));
+    let (v, h) = a.bar_tracks(VIEW_RECT);
+    assert!(v.is_some() && h.is_none());
+    assert_eq!(v.unwrap().right(), VIEW_RECT.right());
+
+    a.set_content((400.0, 400.0));
+    let (v, h) = a.bar_tracks(VIEW_RECT);
+    assert!(v.is_some() && h.is_some());
+    assert_eq!(v.unwrap().right(), VIEW_RECT.right());
+    assert_eq!(h.unwrap().bottom(), VIEW_RECT.bottom());
+}
+
 /// A sheet for a person to judge: `cargo test -p mdshared-ui scrollarea_sheet -- --ignored`
 /// writes `target/specimen/scrollarea.png`: a dialog card whose body is taller than the
 /// card, at the top and scrolled down, light above and dark below.

@@ -147,6 +147,10 @@ pub(crate) fn set_then_maximize(window: &Window, rect: Rect, maximize: bool) -> 
 fn set_now(window: &Window, rect: Rect) {
     use winit::dpi::{PhysicalPosition, PhysicalSize};
     window.set_maximized(false);
+    #[cfg(windows)]
+    if crate::snap::has_outer_resize(window) && set_now_outer_frame(window, rect) {
+        return;
+    }
     // The rectangle is the outer one; the size asked for is the inner one.
     let (outer, inner) = (window.outer_size(), window.inner_size());
     let frame_w = outer.width.saturating_sub(inner.width);
@@ -160,17 +164,100 @@ fn set_now(window: &Window, rect: Rect) {
     ));
 }
 
+/// Places a Windows window with the invisible outer sizing frame so that its visible client
+/// rectangle lands at `rect`. Re-applies once if moving to a monitor with a different DPI changed
+/// the frame thickness.
+#[cfg(windows)]
+fn set_now_outer_frame(window: &Window, rect: Rect) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) else {
+        return false;
+    };
+    let hwnd = handle.hwnd.get() as _;
+    let (fx, fy) = crate::snap::outer_frame_insets(window, false);
+    let out = add_frame(rect, fx, fy);
+    // SAFETY: `hwnd` is this live window; null insert-after is ignored with `SWP_NOZORDER`.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            out.x,
+            out.y,
+            out.w.max(1) as i32,
+            out.h.max(1) as i32,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    let (fx2, fy2) = crate::snap::outer_frame_insets(window, false);
+    if (fx2, fy2) != (fx, fy) {
+        let out = add_frame(rect, fx2, fy2);
+        // SAFETY: `hwnd` is this live window.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                out.x,
+                out.y,
+                out.w.max(1) as i32,
+                out.h.max(1) as i32,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+    true
+}
+
+/// Strips the invisible left, right and bottom sizing frame `(fx, fy)` from an outer Win32 window
+/// rectangle so callers see the visible window rectangle.
+#[cfg(any(windows, test))]
+fn strip_frame(rect: Rect, fx: i32, fy: i32) -> Rect {
+    let fx = fx.max(0);
+    let fy = fy.max(0);
+    let dx = (fx as u32).min(rect.w / 2);
+    let dy = (fy as u32).min(rect.h);
+    Rect {
+        x: rect.x.saturating_add(dx as i32),
+        y: rect.y,
+        w: rect.w.saturating_sub(dx.saturating_mul(2)).max(1),
+        h: rect.h.saturating_sub(dy).max(1),
+    }
+}
+
+/// Adds the invisible left, right and bottom sizing frame `(fx, fy)` around a visible window
+/// rectangle to get the Win32 outer window rectangle.
+#[cfg(any(windows, test))]
+fn add_frame(rect: Rect, fx: i32, fy: i32) -> Rect {
+    let fx = fx.max(0);
+    let fy = fy.max(0);
+    Rect {
+        x: rect.x.saturating_sub(fx),
+        y: rect.y,
+        w: rect.w.saturating_add((fx as u32).saturating_mul(2)),
+        h: rect.h.saturating_add(fy as u32),
+    }
+}
+
 /// The window's outer rectangle, where the desktop tells (a Wayland client is not told its
-/// position).
+/// position). On Windows, when the invisible outer sizing frame is active, this returns the
+/// visible rectangle so saved placements and side-by-side tiling do not shift or drift.
 pub fn outer(window: &Window) -> Option<Rect> {
     let at = window.outer_position().ok()?;
     let size = window.outer_size();
-    Some(Rect {
+    let rect = Rect {
         x: at.x,
         y: at.y,
         w: size.width,
         h: size.height,
-    })
+    };
+    #[cfg(windows)]
+    {
+        let (fx, fy) = crate::snap::outer_frame_insets(window, true);
+        if fx > 0 || fy > 0 {
+            return Some(strip_frame(rect, fx, fy));
+        }
+    }
+    Some(rect)
 }
 
 /// Where a window was before it was placed for a side-by-side preview.
@@ -299,16 +386,25 @@ fn remember(
 
 /// The rectangle a maximized window goes back to when it is restored, where the system keeps one
 /// (Windows). It is in the coordinates `GetWindowPlacement` uses, which `SetWindowPlacement`
-/// takes back as they are.
+/// takes back as they are, with the invisible outer sizing frame stripped when active so it
+/// matches [`outer`].
 #[cfg(windows)]
 pub(crate) fn normal_rect(window: &Window) -> Option<Rect> {
     let wp = placement(window)?;
     let r = wp.rcNormalPosition;
-    (r.right > r.left && r.bottom > r.top).then(|| Rect {
-        x: r.left,
-        y: r.top,
-        w: (r.right - r.left) as u32,
-        h: (r.bottom - r.top) as u32,
+    (r.right > r.left && r.bottom > r.top).then(|| {
+        let rect = Rect {
+            x: r.left,
+            y: r.top,
+            w: (r.right - r.left) as u32,
+            h: (r.bottom - r.top) as u32,
+        };
+        let (fx, fy) = crate::snap::outer_frame_insets(window, false);
+        if fx > 0 || fy > 0 {
+            strip_frame(rect, fx, fy)
+        } else {
+            rect
+        }
     })
 }
 
@@ -322,6 +418,12 @@ fn set_normal_rect(window: &Window, normal: Rect) {
     };
     let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) else {
         return;
+    };
+    let (fx, fy) = crate::snap::outer_frame_insets(window, false);
+    let normal = if fx > 0 || fy > 0 {
+        add_frame(normal, fx, fy)
+    } else {
+        normal
     };
     wp.rcNormalPosition.left = normal.x;
     wp.rcNormalPosition.top = normal.y;
@@ -614,6 +716,49 @@ mod tests {
         );
         assert_eq!(left.x + left.w as i32, right.x);
         assert_eq!(left.w + right.w, area.w);
+    }
+
+    #[test]
+    fn strip_frame_and_add_frame_round_trip_without_drift() {
+        for rect in [
+            Rect {
+                x: 0,
+                y: 0,
+                w: 1200,
+                h: 800,
+            },
+            Rect {
+                x: -1920,
+                y: 40,
+                w: 960,
+                h: 1040,
+            },
+            Rect {
+                x: 100,
+                y: 100,
+                w: 400,
+                h: 300,
+            },
+        ] {
+            for (fx, fy) in [(0, 0), (8, 8), (12, 12), (16, 16)] {
+                let outer = add_frame(rect, fx, fy);
+                assert_eq!(outer.x, rect.x - fx);
+                assert_eq!(outer.y, rect.y);
+                assert_eq!(outer.w, rect.w + (fx as u32) * 2);
+                assert_eq!(outer.h, rect.h + fy as u32);
+                assert_eq!(strip_frame(outer, fx, fy), rect);
+            }
+        }
+        // Negative insets are treated as zero and tiny rects stay at least 1x1.
+        let tiny = Rect {
+            x: 10,
+            y: 20,
+            w: 4,
+            h: 3,
+        };
+        let stripped = strip_frame(tiny, 8, 8);
+        assert!(stripped.w >= 1 && stripped.h >= 1);
+        assert_eq!(add_frame(tiny, -5, -5), tiny);
     }
 
     #[cfg(target_os = "linux")]

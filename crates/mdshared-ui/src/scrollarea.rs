@@ -472,6 +472,14 @@ impl ScrollArea {
         scroll::bar_at(self.bars(area), x, y)
     }
 
+    /// The track rectangles of the visible vertical and horizontal scrollbars in `area`, in
+    /// logical px (`(vertical, horizontal)`). Pass to `Cx::add_no_resize` (or pass `self.bars(area)`
+    /// to `Cx::add_no_resize_bars`) so a scrollbar on an in-client resize band keeps the pointer.
+    pub fn bar_tracks(&self, area: Rect) -> (Option<Rect>, Option<Rect>) {
+        let (down, across) = self.bars(area);
+        (down.map(|(t, _)| t), across.map(|(t, _)| t))
+    }
+
     /// Starts drawing the content: clips the painter to `area` and moves it so that content
     /// pixels are drawn directly, the content's top left at the area's top left when the offset
     /// is 0. Give the answer back to [`Scrolled::restore`] when the body is drawn.

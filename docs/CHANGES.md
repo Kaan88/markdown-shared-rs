@@ -125,6 +125,21 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
+- **mdshared-ui**. Undecorated `host` windows on Windows now keep the invisible system sizing frame
+  outside the left, right and bottom edges (`WM_NCCALCSIZE` at the window's DPI, top flush so
+  Windows 11 snap layouts still work, `WM_GETMINMAXINFO` adjusted for `min_inner_size`, and
+  `place` / `window_state` preserving the visible rectangle without drift), so scrollbars along
+  the right and bottom edges keep the pointer instead of losing 8 px to the in-client resize band;
+  Linux `client-margin` windows likewise resize on their outer shadow margin alone. Added
+  `window::ResizeBand` (`ALL`, `TOP_ONLY`, `OUTSIDE_ONLY`), `window::enable_outer_resize`,
+  `window::has_outer_resize`, `Cx::add_no_resize`, `Cx::add_no_resize_bars`, and
+  `ScrollArea::bar_tracks` (`window::EDGE` and `window::edge_at` are unchanged).
+  **[behaviour change: restored `host` windows resize from outside the left, right and bottom
+  edges on Windows (top stays an 8 px in-client band) and outside all four edges on Linux
+  `client-margin`, freeing edge scrollbars]**
+  **[opt-in: `Cx::add_no_resize`, `Cx::add_no_resize_bars`, `ScrollArea::bar_tracks`,
+  `window::enable_outer_resize`]** **[platform: Windows, Linux `client-margin`]**
+
 - **mdshared-ui**. Frosted menus can show pointer hover with just the usual fading fill. Keyboard
   highlights retain the low-contrast cue. **[opt-in: `Glass::with_pointer_hover_fill_only()`]**
   [Feature note](features/menu-glass-pointer-hover.md).
