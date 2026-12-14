@@ -273,6 +273,64 @@ fn tab_layout_derives_close_button_icon_and_label_room_from_metrics() {
             "label bled into close button at x={px_x}"
         );
     }
+    // Non-closable tabs do not reserve close-button space for label visibility or width:
+    // with_tab_close_size(32.0) and a 75 px tab still draws the label (29 px free) identically to
+    // Metrics::DEFAULT in both plain and animated draw paths.
+    let no_close = TabStyle::new().with_closable(false);
+    let mut bmp_nc_big = Bitmap::new(160, TITLE_H as u32);
+    let mut bmp_nc_def = Bitmap::new(160, TITLE_H as u32);
+    let mut bmp_nc_blank = Bitmap::new(160, TITLE_H as u32);
+    for (bmp, m, label) in [
+        (&mut bmp_nc_big, &big_close, "Tab"),
+        (&mut bmp_nc_def, &Metrics::DEFAULT, "Tab"),
+        (&mut bmp_nc_blank, &big_close, ""),
+    ] {
+        let mut p = Painter::new(bmp, &mut gfx, 1.0);
+        p.fill(Rect::new(0.0, 0.0, 160.0, TITLE_H), LIGHT.title);
+        let d = draw_tab_with(
+            m, &mut p, &LIGHT, 20.0, 75.0, 160.0, label, &active, &no_close,
+        );
+        assert_eq!(d.close, None);
+    }
+    assert_eq!(bmp_nc_big.pixels, bmp_nc_def.pixels);
+    assert_ne!(bmp_nc_big.pixels, bmp_nc_blank.pixels);
+
+    // Same for the animated quiet-hover path mid-fade (t in (0, 1)).
+    let quiet_hover = TabState {
+        hovered: true,
+        next_quiet: true,
+        ..TabState::default()
+    };
+    let clock = ManualClock::new();
+    let mut anim_big = Animator::new();
+    let mut anim_def = Animator::new();
+    let mut anim_blank = Animator::new();
+    for (advance, hovered) in [(0_u64, false), (0, true), (40, true)] {
+        if advance > 0 {
+            clock.advance_ms(advance);
+        }
+        let now = clock.now();
+        let st = TabState {
+            hovered,
+            ..quiet_hover
+        };
+        let mut run = |m: &Metrics, anim: &mut Animator, label: &str| {
+            let mut bmp = Bitmap::new(160, TITLE_H as u32);
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            p.fill(Rect::new(0.0, 0.0, 160.0, TITLE_H), LIGHT.title);
+            anim.begin_frame(now);
+            draw_tab_animated_with(
+                m, &mut p, &LIGHT, anim, "nc", 20.0, 75.0, 160.0, label, &st, &no_close,
+            );
+            anim.end_frame();
+            bmp.pixels
+        };
+        let px_big = run(&big_close, &mut anim_big, "Tab");
+        let px_def = run(&Metrics::DEFAULT, &mut anim_def, "Tab");
+        let px_blank = run(&big_close, &mut anim_blank, "");
+        assert_eq!(px_big, px_def);
+        assert_ne!(px_big, px_blank);
+    }
 }
 
 #[test]

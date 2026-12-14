@@ -160,6 +160,18 @@ struct TabLayout {
     natural_extra: f32,
 }
 
+impl TabLayout {
+    /// Width below which a tab hides its label and centres its icon. When the tab cannot show a
+    /// close button (`closable == false`), the threshold does not reserve close-button space.
+    fn tiny_w_for(&self, closable: bool) -> f32 {
+        if closable {
+            self.tiny_w
+        } else {
+            self.label_left + LABEL_RIGHT_PAD
+        }
+    }
+}
+
 const ICON_LEFT_PAD: f32 = 12.5;
 const ICON_LABEL_GAP: f32 = 8.5;
 const CLOSE_RIGHT_PAD: f32 = 9.0;
@@ -413,7 +425,7 @@ pub fn draw_tab_with(
     let layout = tab_layout(metrics);
     let cy = tab.cy();
     let show_close = drawn_rects.close.is_some();
-    let tiny = w < layout.tiny_w;
+    let tiny = w < layout.tiny_w_for(style.closable);
     let icon_x = if tiny {
         x + w / 2.0
     } else {
@@ -705,7 +717,7 @@ pub fn draw_tab_animated_with(
     let layout = tab_layout(metrics);
     let cy = tab.cy();
     let show_close = drawn_rects.close.is_some();
-    let tiny = w < layout.tiny_w;
+    let tiny = w < layout.tiny_w_for(style.closable);
     let icon_x = if tiny {
         x + w / 2.0
     } else {
