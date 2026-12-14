@@ -125,7 +125,7 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
-- **mdshared-ui**. Chrome (title row, tabs, command bar, caption buttons) and side panes accept
+- `<merge>` **mdshared-ui** Chrome (title row, tabs, command bar, caption buttons) and side panes accept
   caller-supplied sizes and corner radii through `chrome::Metrics` and `pane::Metrics` (both
   constructible from `tokens::Sizes` via `from_sizes` / `with_sizes`), and tabs accept per-tab
   placement (`y`), icon, close-button visibility and fills through `chrome::TabStyle` (roadmap CS5).
