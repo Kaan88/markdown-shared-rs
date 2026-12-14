@@ -44,7 +44,9 @@ WebDAV and S3).
   `layout_with_mut`) as the per-frame entry point to compute layout and reconcile focus/popups in
   one call; `set_menu_items(&layout, request, items)` and `set_menu_failed(&layout, request,
   message)` also reconcile against `layout` first so a vanished chevron can never resurrect on a
-  later widen. `draw_pathbar_popup` never mutates semantic model state. Open overflow menus record
+  later widen. Likewise, an open completion popup closes when `layout.field_rect` collapses to
+  empty (keeping fresh suggestion data and reopening automatically once the field is visible
+  again). `draw_pathbar_popup` never mutates semantic model state. Open overflow menus record
   their collapsed range and close on resize when that range changes; scroll panning reconciles
   focus to a visible segment so keyboard activation, focus ring and `a11y` focus always agree.
 - **Generation-tracked asynchronous chevron menus.** Clicking a chevron or pressing Down /
@@ -71,9 +73,10 @@ WebDAV and S3).
 - **Optional Up and Star.** Both are off by default (`with_up`, `with_star`). Star left-click
   toggles and emits `Event::StarToggled`; Star right-click, Shift+F10, or `menu_key` (for
   `host::Event::MenuKey`) emits `Event::StarMenuRequested`, leaving the caller to anchor its
-  favourites flyout to `Layout::star_rect()`. Pointer, keyboard and `a11y` activation share one
-  semantic helper with identical popup precedence (dismissing an open chevron/overflow/edit menu
-  without triggering Up or Star).
+  favourites flyout to `Layout::star_rect()`. Pointer, keyboard and `a11y` activation share the
+  same guarantee: the underlying Star/Up action is always suppressed while any menu (chevron,
+  overflow, or `FieldInput` edit menu) is open (pointer and `a11y` dismiss the menu, while
+  keyboard `Enter` with no highlighted row stays owned by the active menu).
 - **Accessibility (`a11y`).** `PathBar::a11y` builds the AccessKit group with children in visual
   left-to-right order (Up, ScrollLeft, segments/chevrons with `"…"` overflow at its visual
   position, ScrollRight, Star), reconciles collapsed/panned focus and omits vanished-anchor or

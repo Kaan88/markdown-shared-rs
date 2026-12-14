@@ -17,7 +17,7 @@ use accesskit::{NodeId, Toggled};
 
 use crate::a11y::{self, PopupNodes, Tree};
 
-use super::layout::Layout;
+use super::layout::{Layout, sane};
 use super::model::PathBar;
 use super::popup::OpenPopup;
 use super::{FocusTarget, Outcome};
@@ -292,7 +292,9 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
                     }
                     Some(nodes)
                 }
-                Some(OpenPopup::Completions { menu }) if self.editing => {
+                Some(OpenPopup::Completions { menu })
+                    if self.editing && !self.field_input.menu_open() && sane(layout.field_rect) =>
+                {
                     let nodes = a11y::menu(tree, menu, &self.labels.field, &menu_author);
                     if let Some(fid) = field_id {
                         a11y::set_controls(tree, fid, nodes.popup);
@@ -434,7 +436,9 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
                             && menu.items.get(row).is_some_and(|it| it.enabled)
                     }
                     Some(OpenPopup::Completions { menu }) => {
-                        self.editing && menu.items.get(row).is_some_and(|it| it.enabled)
+                        self.editing
+                            && sane(layout.field_rect)
+                            && menu.items.get(row).is_some_and(|it| it.enabled)
                     }
                     None => false,
                 };
@@ -504,7 +508,7 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
                 Some(menu.items.len())
             }
             Some(OpenPopup::Completions { menu })
-                if self.editing && !self.field_input.menu_open() =>
+                if self.editing && !self.field_input.menu_open() && sane(layout.field_rect) =>
             {
                 Some(menu.items.len())
             }

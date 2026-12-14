@@ -733,12 +733,22 @@ impl<K: Clone + PartialEq, M: Clone> PathBar<K, M> {
                     || layout.overflow_rect.is_none()
                     || layout.hidden_segments() != *hidden
             }
-            Some(OpenPopup::Completions { .. }) => !self.editing,
+            Some(OpenPopup::Completions { .. }) => !self.editing || !sane(layout.field_rect),
             None => false,
         };
         if close_popup {
             self.close_popup();
             changed = true;
+        }
+        // Round-4 M1: Reopen stored fresh completions when the edit field becomes visible again.
+        if self.editing
+            && self.popup.is_none()
+            && !self.field_input.menu_open()
+            && sane(layout.field_rect)
+            && (self.has_fresh_completions() || self.extra_row.is_some())
+        {
+            self.rebuild_completion_menu();
+            changed |= self.popup.is_some();
         }
         changed
     }

@@ -61,11 +61,13 @@ use crate::tokens::Sizes;
 
 #[cfg(feature = "a11y")]
 mod a11y;
+mod activate;
 mod draw;
 mod input;
 mod layout;
 mod model;
 mod popup;
+mod scroll_layout;
 
 #[cfg(feature = "a11y")]
 pub use a11y::{A11yTarget, PathBarNodes};
@@ -474,3 +476,5 @@ mod draw_tests;
 mod input_tests;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod popup_tests;
