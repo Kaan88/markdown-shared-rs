@@ -92,8 +92,8 @@ pub use cache::{
     write_cache,
 };
 pub use worker::{
-    DEFAULT_PROBE_DEADLINE, LOCAL_PROBE_RESERVE, MAX_CONCURRENT_PROBES, PathVolumeQuery,
-    VolumeProbe,
+    DEFAULT_PROBE_DEADLINE, LOCAL_PROBE_RESERVE, MAX_CONCURRENT_PROBES, MAX_IN_FLIGHT_PER_VOLUME,
+    PathVolumeQuery, VolumeProbe,
 };
 
 /// Maximum queued events held by a [`VolumeWatcher`] before coalescing to a general refresh.
@@ -242,6 +242,10 @@ pub struct Volume {
     pub guid: Option<String>,
     /// Remote network target (Windows UNC `\\server\share`, or Unix remote source), when known.
     pub remote_target: Option<String>,
+    /// True only when `guid` or `remote_target` was confirmed by a live OS probe for this mount,
+    /// rather than seeded from a cache file. [`find_same_volume`] prefers confirmed identities
+    /// over cached ones in every matching pass.
+    pub identity_confirmed: bool,
     /// Current state of the slow details.
     pub status: ProbeStatus,
 }
@@ -261,6 +265,7 @@ impl Volume {
             space: None,
             guid: None,
             remote_target: None,
+            identity_confirmed: false,
             status: ProbeStatus::Pending,
         }
     }
@@ -359,6 +364,7 @@ impl Volume {
         if self.remote_target.is_none() {
             self.remote_target = cached.remote_target.clone();
         }
+        self.identity_confirmed = false;
         self.status = ProbeStatus::Cached;
     }
 }
@@ -407,7 +413,9 @@ pub enum VolumeEvent {
 /// previously saved cache for the first frame, and [`VolumeProbe::start`] to populate labels,
 /// space, file systems and stable identities on worker threads.
 pub fn enumerate_fast() -> Vec<Volume> {
-    platform::enumerate_fast()
+    let vols = platform::enumerate_fast();
+    worker::record_fast_snapshot(&vols);
+    vols
 }
 
 /// Overlays cached labels, file systems, space and identities onto a freshly enumerated `fast`
@@ -431,29 +439,40 @@ pub fn seed_from_cache(mut fast: Vec<Volume>, cached: &[Volume]) -> Vec<Volume> 
 
 /// Finds the volume in `volumes` that best identifies the same underlying volume as `target`.
 ///
-/// Checks exact identities across all entries before falling back to mount root:
+/// Checks exact identities across all entries before falling back to mount root, and prefers
+/// probe-confirmed identities ([`Volume::identity_confirmed`]) over cached/unconfirmed entries
+/// within every pass:
 ///
-/// - Pass 1: if `target` has a `guid`, returns the first volume with a matching `guid` (ASCII
-///   case-insensitive), even if an unprobed entry sits earlier at `target`'s old root.
-/// - Pass 2: if `target` has a `remote_target`, returns the first volume with a matching
-///   `remote_target` (ASCII case-insensitive, ignoring trailing slashes).
+/// - Pass 1: if `target` has a `guid`, returns the first confirmed volume with a matching `guid`
+///   (ASCII case-insensitive), else the first unconfirmed volume with a matching `guid`.
+/// - Pass 2: if `target` has a `remote_target`, returns the first confirmed volume with a
+///   matching `remote_target` (ASCII case-insensitive, ignoring trailing slashes), else the first
+///   unconfirmed match.
 /// - Pass 3: falls back to the first volume with a matching `root` that does not carry a
-///   conflicting identity (`same_volume`).
+///   conflicting identity (`same_volume`), preferring confirmed entries first.
 pub fn find_same_volume<'a>(volumes: &'a [Volume], target: &Volume) -> Option<&'a Volume> {
     if let Some(target_guid) = target
         .guid
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        && let Some(hit) = volumes.iter().find(|v| {
+    {
+        let matches_guid = |v: &&Volume| {
             v.guid
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .is_some_and(|g| eq_ascii_trimmed(g, target_guid))
-        })
-    {
-        return Some(hit);
+        };
+        if let Some(hit) = volumes
+            .iter()
+            .find(|v| v.identity_confirmed && matches_guid(v))
+        {
+            return Some(hit);
+        }
+        if let Some(hit) = volumes.iter().find(matches_guid) {
+            return Some(hit);
+        }
     }
 
     if let Some(target_remote) = target
@@ -461,20 +480,30 @@ pub fn find_same_volume<'a>(volumes: &'a [Volume], target: &Volume) -> Option<&'
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        && let Some(hit) = volumes.iter().find(|v| {
+    {
+        let matches_remote = |v: &&Volume| {
             v.remote_target
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .is_some_and(|r| eq_remote(r, target_remote))
-        })
-    {
-        return Some(hit);
+        };
+        if let Some(hit) = volumes
+            .iter()
+            .find(|v| v.identity_confirmed && matches_remote(v))
+        {
+            return Some(hit);
+        }
+        if let Some(hit) = volumes.iter().find(matches_remote) {
+            return Some(hit);
+        }
     }
 
+    let matches_root = |v: &&Volume| same_root(&v.root, &target.root) && v.same_volume(target);
     volumes
         .iter()
-        .find(|v| same_root(&v.root, &target.root) && v.same_volume(target))
+        .find(|v| v.identity_confirmed && matches_root(v))
+        .or_else(|| volumes.iter().find(matches_root))
 }
 
 /// Decodes a Windows 26-bit logical drive bitmask (bit 0 = `'A'`, ..., bit 25 = `'Z'`) into
@@ -568,12 +597,20 @@ impl VolumeWatcher {
     pub fn take(&self) -> Vec<VolumeEvent> {
         self.inner.take()
     }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn exit_signal(
+        &self,
+    ) -> std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)> {
+        self.inner.exit_signal()
+    }
 }
 
 /// Shared bounded event inbox used by every platform's [`VolumeWatcher`] backend.
 pub(crate) struct EventInbox {
     state: std::sync::Mutex<InboxState>,
     wake: Box<dyn Fn() + Send + Sync>,
+    notify_global: bool,
 }
 
 struct InboxState {
@@ -584,6 +621,18 @@ struct InboxState {
 
 impl EventInbox {
     pub(crate) fn new(wake: Box<dyn Fn() + Send + Sync>) -> std::sync::Arc<EventInbox> {
+        Self::new_inner(wake, true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_detached(wake: Box<dyn Fn() + Send + Sync>) -> std::sync::Arc<EventInbox> {
+        Self::new_inner(wake, false)
+    }
+
+    fn new_inner(
+        wake: Box<dyn Fn() + Send + Sync>,
+        notify_global: bool,
+    ) -> std::sync::Arc<EventInbox> {
         std::sync::Arc::new(EventInbox {
             state: std::sync::Mutex::new(InboxState {
                 events: Vec::new(),
@@ -591,12 +640,16 @@ impl EventInbox {
                 closed: false,
             }),
             wake,
+            notify_global,
         })
     }
 
     /// Pushes `event`, deduplicating against the queue and bounding queue length at
     /// [`MAX_WATCHER_EVENTS`]. Wakes the caller once per undrained batch.
     pub(crate) fn push(&self, event: VolumeEvent) {
+        if self.notify_global {
+            worker::notify_watcher_event(&event);
+        }
         let should_wake = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.closed {

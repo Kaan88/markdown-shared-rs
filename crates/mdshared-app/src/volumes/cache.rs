@@ -24,49 +24,58 @@ pub const MAX_CACHE_BYTES: usize = 256 * 1024;
 /// Serialises `volumes` into a small UTF-8 text cache holding roots, letters, kinds, labels,
 /// file systems, GUIDs, remote targets and last known free/total space.
 ///
-/// The text is safe to pass to [`crate::settings::write_atomic`] or [`write_cache`].
+/// Output is bounded to at most [`MAX_CACHED_VOLUMES`] entries and [`MAX_CACHE_BYTES`] bytes
+/// (whole entries that would exceed the byte cap are omitted) so anything written by
+/// [`encode_cache`] or [`write_cache`] is always accepted back by [`decode_cache`] and
+/// [`read_cache`].
 pub fn encode_cache(volumes: &[Volume]) -> String {
     let mut out = String::new();
     out.push_str("[volumes]\n");
     out.push_str(&format!("version={CACHE_VERSION}\n"));
+    let mut entry = String::new();
     for vol in volumes.iter().take(MAX_CACHED_VOLUMES) {
-        out.push_str("\n[volume]\n");
-        out.push_str("root=");
-        out.push_str(&encode_path(&vol.root));
-        out.push('\n');
+        entry.clear();
+        entry.push_str("\n[volume]\n");
+        entry.push_str("root=");
+        entry.push_str(&encode_path(&vol.root));
+        entry.push('\n');
         if let Some(letter) = vol.letter.filter(|c| c.is_ascii_alphabetic()) {
-            out.push_str("letter=");
-            out.push(letter.to_ascii_uppercase());
-            out.push('\n');
+            entry.push_str("letter=");
+            entry.push(letter.to_ascii_uppercase());
+            entry.push('\n');
         }
-        out.push_str("kind=");
-        out.push_str(vol.kind.name());
-        out.push('\n');
+        entry.push_str("kind=");
+        entry.push_str(vol.kind.name());
+        entry.push('\n');
         if let Some(label) = vol.label.as_deref().filter(|s| !s.is_empty()) {
-            out.push_str("label=");
-            out.push_str(&escape(label));
-            out.push('\n');
+            entry.push_str("label=");
+            entry.push_str(&escape(label));
+            entry.push('\n');
         }
         if let Some(fs) = vol.file_system.as_deref().filter(|s| !s.is_empty()) {
-            out.push_str("fs=");
-            out.push_str(&escape(fs));
-            out.push('\n');
+            entry.push_str("fs=");
+            entry.push_str(&escape(fs));
+            entry.push('\n');
         }
         if let Some(space) = vol.space {
-            out.push_str(&format!("total={}\n", space.total));
-            out.push_str(&format!("available={}\n", space.available));
-            out.push_str(&format!("free={}\n", space.free));
+            entry.push_str(&format!("total={}\n", space.total));
+            entry.push_str(&format!("available={}\n", space.available));
+            entry.push_str(&format!("free={}\n", space.free));
         }
         if let Some(guid) = vol.guid.as_deref().filter(|s| !s.is_empty()) {
-            out.push_str("guid=");
-            out.push_str(&escape(guid));
-            out.push('\n');
+            entry.push_str("guid=");
+            entry.push_str(&escape(guid));
+            entry.push('\n');
         }
         if let Some(remote) = vol.remote_target.as_deref().filter(|s| !s.is_empty()) {
-            out.push_str("remote=");
-            out.push_str(&escape(remote));
-            out.push('\n');
+            entry.push_str("remote=");
+            entry.push_str(&escape(remote));
+            entry.push('\n');
         }
+        if out.len() + entry.len() > MAX_CACHE_BYTES {
+            break;
+        }
+        out.push_str(&entry);
     }
     out
 }
@@ -298,6 +307,7 @@ impl PartialVolume {
             space,
             guid: self.guid,
             remote_target: self.remote_target,
+            identity_confirmed: false,
             status: ProbeStatus::Cached,
         })
     }

@@ -20,7 +20,6 @@ use std::sync::Arc;
 use std::thread;
 
 use super::mountinfo::{self, MountEntry};
-use super::worker::unc_share_root;
 use super::{EventInbox, Kind, ProbeStatus, Space, Volume, VolumeEvent};
 
 const MOUNTINFO_PATH: &str = "/proc/self/mountinfo";
@@ -29,10 +28,6 @@ fn read_mountinfo() -> Vec<MountEntry> {
     fs::read(MOUNTINFO_PATH)
         .map(|bytes| mountinfo::parse_bytes(&bytes))
         .unwrap_or_default()
-}
-
-pub(crate) fn is_remote_path(path: &Path) -> bool {
-    unc_share_root(path).is_some()
 }
 
 /// Checks `/sys/class/block/<base_dev>/removable` for a `/dev/...` mount source.
@@ -174,6 +169,7 @@ pub(crate) fn probe_volume(mut vol: Volume) -> Volume {
     vol.file_system = fresh_fs;
     vol.remote_target = fresh_remote;
     vol.guid = fresh_guid;
+    vol.identity_confirmed = vol.guid.is_some() || vol.remote_target.is_some();
     vol.label = fresh_label;
     vol.space = space;
     vol.status = if space.is_some() {
@@ -202,6 +198,7 @@ pub(crate) fn probe_path(path: &Path) -> Volume {
             space: None,
             guid: None,
             remote_target,
+            identity_confirmed: false,
             status: ProbeStatus::Pending,
         }
     } else {

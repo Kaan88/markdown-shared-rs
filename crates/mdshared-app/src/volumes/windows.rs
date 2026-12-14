@@ -16,6 +16,8 @@ use std::mem::size_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::Condvar;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -44,7 +46,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE,
     DBT_DEVNODES_CHANGED, DBT_DEVTYP_VOLUME, DBTF_MEDIA, DBTF_NET, DEV_BROADCAST_HDR,
     DEV_BROADCAST_VOLUME, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-    GetClassInfoExW, GetMessageW, GetWindowLongPtrW, MSG, PostMessageW, PostQuitMessage,
+    GetClassInfoExW, GetMessageW, GetWindowLongPtrW, IsWindow, MSG, PostMessageW, PostQuitMessage,
     RegisterClassW, SetWindowLongPtrW, TranslateMessage, WM_APP, WM_DESTROY, WM_DEVICECHANGE,
     WM_NCCREATE, WNDCLASSEXW, WNDCLASSW, WS_OVERLAPPED,
 };
@@ -244,18 +246,6 @@ fn ensure_trailing_backslash(path: &Path) -> PathBuf {
     PathBuf::from(OsString::from_wide(&units))
 }
 
-/// Cheap, non-blocking check whether `path` targets a UNC path or mapped network drive.
-pub(crate) fn is_remote_path(path: &Path) -> bool {
-    if unc_share_root(path).is_some() {
-        return true;
-    }
-    if let Some(letter) = leading_drive_letter(path) {
-        let root_wide = [letter as u16, b':' as u16, b'\\' as u16, 0];
-        return drive_type_of(&root_wide) == Kind::Network;
-    }
-    false
-}
-
 /// Probes a single volume's slow metadata on a worker thread, replacing all cached identity and
 /// metadata fields with fresh results (absent values are cleared).
 pub(crate) fn probe_volume(mut vol: Volume) -> Volume {
@@ -291,6 +281,7 @@ pub(crate) fn probe_volume(mut vol: Volume) -> Volume {
     vol.kind = fresh_kind;
     vol.remote_target = fresh_remote;
     vol.guid = fresh_guid;
+    vol.identity_confirmed = vol.guid.is_some() || vol.remote_target.is_some();
     vol.label = info.as_ref().and_then(|(label, _)| label.clone());
     vol.file_system = info.as_ref().and_then(|(_, fs_name)| fs_name.clone());
     vol.space = space;
@@ -347,6 +338,7 @@ pub(crate) fn probe_path(path: &Path) -> Volume {
             space: None,
             guid: None,
             remote_target: None,
+            identity_confirmed: false,
             status: ProbeStatus::Unavailable,
         };
     };
@@ -474,14 +466,16 @@ unsafe extern "system" fn wnd_proc(
             true
         }
         WM_QUIT_WATCH => {
-            deregister_shell_notify(state);
-            // SAFETY: called on the thread that created `hwnd`.
-            unsafe { DestroyWindow(hwnd) };
+            // The owning thread performs all teardown after `GetMessageW` returns, under the
+            // handle lock, so `DestroyWindow` is never raced with `Drop`.
+            // SAFETY: ends the message loop on this thread.
+            unsafe { PostQuitMessage(0) };
             true
         }
         WM_DESTROY => {
             deregister_shell_notify(state);
-            // SAFETY: detaches `WindowState` and ends the message loop on this thread.
+            // SAFETY: detaches `WindowState` and ends the message loop on this thread if the
+            // window was destroyed externally (for example, during session shutdown).
             unsafe {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 PostQuitMessage(0);
@@ -749,15 +743,30 @@ struct WindowHandle {
     closed: bool,
 }
 
+#[cfg(test)]
+struct ExitGuard(Arc<(Mutex<bool>, Condvar)>);
+
+#[cfg(test)]
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        let mut done = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        *done = true;
+        self.0.1.notify_all();
+    }
+}
+
 pub(crate) struct Watcher {
     inbox: Arc<EventInbox>,
     handle: Arc<Mutex<WindowHandle>>,
+    #[cfg(test)]
+    exited: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Watcher {
     /// Spawns the hidden-window STA thread and returns immediately without blocking on Win32
     /// window creation or `SHChangeNotifyRegister` (which talks to Explorer). If background setup
-    /// fails, [`VolumeEvent::WatcherFailed`] is pushed and `wake` is called.
+    /// fails or the message loop exits unexpectedly, [`VolumeEvent::WatcherFailed`] is pushed and
+    /// `wake` is called.
     pub(crate) fn start(wake: Box<dyn Fn() + Send + Sync>) -> io::Result<Watcher> {
         let inbox = EventInbox::new(wake);
         let thread_inbox = inbox.clone();
@@ -766,10 +775,17 @@ impl Watcher {
             closed: false,
         }));
         let thread_handle = handle.clone();
+        #[cfg(test)]
+        let exited = Arc::new((Mutex::new(false), Condvar::new()));
+        #[cfg(test)]
+        let thread_exited = exited.clone();
 
         thread::Builder::new()
             .name("mdshared-vol-watch".into())
             .spawn(move || {
+                #[cfg(test)]
+                let _exit_guard = ExitGuard(thread_exited);
+
                 // SAFETY: initializes COM STA on this dedicated thread for Shell change
                 // notifications; balanced with `CoUninitialize` on exit if succeeded.
                 let com_hr =
@@ -797,7 +813,7 @@ impl Watcher {
                 }));
                 let title = wide_str("");
                 // SAFETY: hidden top-level `WS_OVERLAPPED` window (not `HWND_MESSAGE`) so it
-                // receives `WM_DEVICECHANGE` broadcasts; `state_ptr` is freed after the loop.
+                // receives `WM_DEVICECHANGE` broadcasts; `state_ptr` is freed after teardown.
                 let hwnd = unsafe {
                     CreateWindowExW(
                         0,
@@ -837,68 +853,87 @@ impl Watcher {
                     }
                 };
 
-                if already_closed {
-                    // SAFETY: called on the creating thread; `WM_DESTROY` clears `GWLP_USERDATA`
-                    // and posts `WM_QUIT`.
-                    unsafe { DestroyWindow(hwnd) };
-                } else {
+                if !already_closed {
                     // Best-effort shell registration; even if Explorer is absent, `WM_DEVICECHANGE`
-                    // still works. Re-check `closed` in case `Drop` ran during registration.
+                    // still works.
                     let sh_id = register_shell_notify(hwnd);
-                    // SAFETY: `state_ptr` lives on this thread until after the message loop below.
+                    // SAFETY: `state_ptr` lives on this thread until after teardown below.
                     unsafe { (*state_ptr).sh_notify_id.set(sh_id) };
 
                     let closed_during_reg = thread_handle
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .closed;
-                    if closed_during_reg {
-                        // SAFETY: called on the creating thread.
+                    if !closed_during_reg {
+                        // SAFETY: standard Win32 message loop for the hidden window on this thread.
                         unsafe {
-                            deregister_shell_notify(&*state_ptr);
-                            DestroyWindow(hwnd);
+                            let mut msg: MSG = std::mem::zeroed();
+                            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                                TranslateMessage(&msg);
+                                DispatchMessageW(&msg);
+                            }
                         }
                     }
                 }
 
-                // SAFETY: standard Win32 message loop for the hidden window on this thread.
+                // Single-owner teardown on EVERY exit path: clear `hwnd` under `thread_handle`
+                // BEFORE destroying the window so `Drop` can never post to a destroyed or
+                // recycled `HWND`.
+                let was_closed = {
+                    let mut h = thread_handle.lock().unwrap_or_else(|e| e.into_inner());
+                    h.hwnd = 0;
+                    h.closed
+                };
+
+                // SAFETY: called on the creating thread after `hwnd` was unpublished above;
+                // deregisters shell notifications, detaches `GWLP_USERDATA`, destroys the window
+                // if still alive, and frees `state_ptr` once no further messages can arrive.
                 unsafe {
-                    let mut msg: MSG = std::mem::zeroed();
-                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                        TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
+                    deregister_shell_notify(&*state_ptr);
+                    if IsWindow(hwnd) != 0 {
+                        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                        DestroyWindow(hwnd);
                     }
-                    // Free `WindowState` only after the message loop has completely exited.
                     drop(Box::from_raw(state_ptr));
                     if com_init {
                         CoUninitialize();
                     }
                 }
+
+                if !was_closed {
+                    thread_inbox.push(VolumeEvent::WatcherFailed);
+                }
             })?;
 
-        Ok(Watcher { inbox, handle })
+        Ok(Watcher {
+            inbox,
+            handle,
+            #[cfg(test)]
+            exited,
+        })
     }
 
     pub(crate) fn take(&self) -> Vec<VolumeEvent> {
         self.inbox.take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn exit_signal(&self) -> Arc<(Mutex<bool>, Condvar)> {
+        self.exited.clone()
     }
 }
 
 impl Drop for Watcher {
     fn drop(&mut self) {
         self.inbox.close();
-        let hwnd = {
-            let mut h = self.handle.lock().unwrap_or_else(|e| e.into_inner());
-            h.closed = true;
-            let hwnd = h.hwnd;
-            h.hwnd = 0;
-            hwnd
-        };
-        if hwnd != 0 {
-            // SAFETY: `PostMessageW` is thread-safe and returns immediately without blocking on
-            // the watcher thread; if the window already closed, it simply returns 0.
+        let mut h = self.handle.lock().unwrap_or_else(|e| e.into_inner());
+        h.closed = true;
+        if h.hwnd != 0 {
+            // SAFETY: `h.hwnd` is guaranteed alive while we hold `self.handle`, because the
+            // owning thread acquires `self.handle` and clears `h.hwnd = 0` before calling
+            // `DestroyWindow`. `PostMessageW` is non-blocking and thread-safe.
             unsafe {
-                PostMessageW(hwnd as HWND, WM_QUIT_WATCH, 0, 0);
+                PostMessageW(h.hwnd as HWND, WM_QUIT_WATCH, 0, 0);
             }
         }
     }

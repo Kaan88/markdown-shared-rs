@@ -19,15 +19,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use super::worker::unc_share_root;
 use super::{EventInbox, Kind, ProbeStatus, Space, Volume, VolumeEvent};
 
 /// Polling interval used by the macOS [`Watcher`].
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
-
-pub(crate) fn is_remote_path(path: &Path) -> bool {
-    unc_share_root(path).is_some()
-}
 
 fn c_buf_to_string(buf: &[libc::c_char]) -> String {
     let bytes: Vec<u8> = buf
@@ -136,8 +131,10 @@ fn volume_from_statfs(st: &libc::statfs, status: ProbeStatus) -> Volume {
         label,
         file_system: (!fs_type.is_empty()).then_some(fs_type),
         space,
-        guid,
-        remote_target,
+        guid: guid.clone(),
+        remote_target: remote_target.clone(),
+        identity_confirmed: status == ProbeStatus::Ready
+            && (guid.is_some() || remote_target.is_some()),
         status,
     }
 }
@@ -206,6 +203,7 @@ pub(crate) fn probe_volume(mut vol: Volume) -> Volume {
     vol.space = None;
     vol.guid = None;
     vol.remote_target = None;
+    vol.identity_confirmed = false;
     vol.status = ProbeStatus::Unavailable;
     vol
 }
@@ -231,6 +229,7 @@ pub(crate) fn probe_path(path: &Path) -> Volume {
         space: None,
         guid: None,
         remote_target: None,
+        identity_confirmed: false,
         status: ProbeStatus::Unavailable,
     }
 }

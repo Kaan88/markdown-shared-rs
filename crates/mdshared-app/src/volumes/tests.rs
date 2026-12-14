@@ -147,6 +147,52 @@ fn find_same_volume_prefers_exact_guid_and_remote_matches_over_earlier_root_fall
 }
 
 #[test]
+fn find_same_volume_prefers_confirmed_identity_over_earlier_cached_identity() {
+    // Stick A (GUID G1) moved from E:\ to F:\; Stick B took E:\ and inherited A's cached GUID
+    // before E:\ finished probing.
+    let mut target_stick_a = Volume::fast(PathBuf::from(r"E:\"), Kind::Removable);
+    target_stick_a.guid = Some(r"\\?\Volume{11111111-2222-3333-4444-555555555555}\".into());
+    target_stick_a.identity_confirmed = true;
+    target_stick_a.status = ProbeStatus::Ready;
+
+    let mut stick_b_cached_at_e = Volume::fast(PathBuf::from(r"E:\"), Kind::Removable);
+    stick_b_cached_at_e.merge_cached(&target_stick_a);
+    assert!(!stick_b_cached_at_e.identity_confirmed);
+    assert_eq!(stick_b_cached_at_e.status, ProbeStatus::Cached);
+
+    let mut stick_a_confirmed_at_f = Volume::fast(PathBuf::from(r"F:\"), Kind::Removable);
+    stick_a_confirmed_at_f.guid = target_stick_a.guid.clone();
+    stick_a_confirmed_at_f.identity_confirmed = true;
+    stick_a_confirmed_at_f.status = ProbeStatus::Ready;
+
+    let list = [stick_b_cached_at_e, stick_a_confirmed_at_f];
+    let found = find_same_volume(&list, &target_stick_a)
+        .expect("confirmed GUID match at F: must outrank cached GUID at E:");
+    assert_eq!(found.letter, Some('F'));
+    assert!(found.identity_confirmed);
+
+    // Same for remote target: confirmed match at Y:\ outranks cached match at Z:\.
+    let mut target_net = Volume::fast(PathBuf::from(r"Z:\"), Kind::Network);
+    target_net.remote_target = Some(r"\\nas\photos".into());
+    target_net.identity_confirmed = true;
+    target_net.status = ProbeStatus::Ready;
+
+    let mut cached_z = Volume::fast(PathBuf::from(r"Z:\"), Kind::Network);
+    cached_z.merge_cached(&target_net);
+
+    let mut confirmed_y = Volume::fast(PathBuf::from(r"Y:\"), Kind::Network);
+    confirmed_y.remote_target = Some(r"\\NAS\Photos".into());
+    confirmed_y.identity_confirmed = true;
+    confirmed_y.status = ProbeStatus::Ready;
+
+    let net_list = [cached_z, confirmed_y];
+    let found = find_same_volume(&net_list, &target_net)
+        .expect("confirmed remote match at Y: must outrank cached remote at Z:");
+    assert_eq!(found.letter, Some('Y'));
+    assert!(found.identity_confirmed);
+}
+
+#[test]
 fn remote_unc_identity_matches_same_share_across_letters_and_classifies_remote() {
     let mut mapped_y = Volume::fast(PathBuf::from(r"Y:\"), Kind::Unknown);
     mapped_y.remote_target = Some(r"\\nas\Media".into());
@@ -340,6 +386,7 @@ fn cache_round_trips_all_fields_and_special_characters() {
             }),
             guid: Some(r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\".into()),
             remote_target: None,
+            identity_confirmed: true,
             status: ProbeStatus::Ready,
         },
         Volume {
@@ -355,6 +402,7 @@ fn cache_round_trips_all_fields_and_special_characters() {
             }),
             guid: None,
             remote_target: Some(r"\\nas\Media".into()),
+            identity_confirmed: false,
             status: ProbeStatus::NotResponding,
         },
         Volume {
@@ -366,6 +414,7 @@ fn cache_round_trips_all_fields_and_special_characters() {
             space: None,
             guid: Some("ABCD-1234".into()),
             remote_target: None,
+            identity_confirmed: false,
             status: ProbeStatus::Pending,
         },
     ];
@@ -488,6 +537,32 @@ fn cache_file_write_and_read_round_trip_and_missing_file_is_empty() {
         "x".repeat(MAX_CACHE_BYTES + 64)
     );
     assert!(decode_cache(&big_text).is_empty());
+
+    // Writer enforces MAX_CACHE_BYTES by dropping whole entries so written files always read back.
+    let huge_vols: Vec<Volume> = (0..25)
+        .map(|i| {
+            let mut v = Volume::fast(PathBuf::from(format!("/mnt/big{i}")), Kind::Fixed);
+            v.label = Some("L".repeat(20 * 1024));
+            v
+        })
+        .collect();
+    let encoded = encode_cache(&huge_vols);
+    assert!(
+        encoded.len() <= MAX_CACHE_BYTES,
+        "encoded cache must never exceed MAX_CACHE_BYTES ({} > {})",
+        encoded.len(),
+        MAX_CACHE_BYTES
+    );
+    let capped_file = dir.join("capped.cache");
+    write_cache(&capped_file, &huge_vols).unwrap();
+    let round_tripped = read_cache(&capped_file).expect("written cache must always read back");
+    assert!(!round_tripped.is_empty());
+    assert!(round_tripped.len() < huge_vols.len());
+    assert!(
+        round_tripped
+            .iter()
+            .all(|v| v.label.as_deref().is_some_and(|l| l.len() == 20 * 1024))
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -725,7 +800,7 @@ fn path_volume_query_returns_ready_or_not_responding_at_deadline() {
 fn event_inbox_deduplicates_coalesces_wakes_and_caps_overflow() {
     let wakes = Arc::new(AtomicUsize::new(0));
     let wakes_cb = wakes.clone();
-    let inbox = EventInbox::new(Box::new(move || {
+    let inbox = EventInbox::new_detached(Box::new(move || {
         wakes_cb.fetch_add(1, Ordering::Relaxed);
     }));
 
@@ -942,7 +1017,6 @@ fn dead_remote_shares_do_not_starve_local_drives_and_large_batches_queue_cleanly
         PathVolumeQuery::start_with_registry(
             registry.clone(),
             PathBuf::from(r"\\dead3\s\folder"),
-            true,
             Duration::from_secs(5),
             || {},
             Box::new(move |_| {
@@ -998,10 +1072,10 @@ fn dead_remote_shares_do_not_starve_local_drives_and_large_batches_queue_cleanly
         "all queued local drives complete as Ready even while remote slots are saturated"
     );
 
+    registry.record_snapshot(&[Volume::fast(PathBuf::from("/local"), Kind::Fixed)]);
     let mut local_path = PathVolumeQuery::start_with_registry(
         registry.clone(),
         PathBuf::from("/local/folder"),
-        false,
         Duration::from_secs(2),
         || {},
         Box::new(|_| {
@@ -1024,6 +1098,174 @@ fn dead_remote_shares_do_not_starve_local_drives_and_large_batches_queue_cleanly
     for _ in 0..3 {
         let _ = gate_tx.send(());
     }
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0
+    }));
+}
+
+#[test]
+fn many_paths_on_stalled_nfs_usb_or_optical_mounts_cap_per_volume_and_preserve_fixed_reserve() {
+    // 4 total slots, 1 reserved for known Kind::Fixed => 3 non-reserved slots.
+    let registry = ProbeRegistry::new(4, 1);
+    registry.record_snapshot(&[
+        Volume::fast(PathBuf::from("/"), Kind::Fixed),
+        Volume::fast(PathBuf::from("/mnt/nas"), Kind::Network),
+        Volume::fast(PathBuf::from(r"E:\"), Kind::Removable),
+        Volume::fast(PathBuf::from(r"D:\"), Kind::Optical),
+    ]);
+
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let gate = Arc::new(std::sync::Mutex::new(gate_rx));
+    let mut held = Vec::new();
+
+    // 15 different directories on one stalled NFS mount must occupy at most 1 thread.
+    for i in 0..15 {
+        let g = gate.clone();
+        let q = PathVolumeQuery::start_with_registry(
+            registry.clone(),
+            PathBuf::from(format!("/mnt/nas/dir{i}")),
+            Duration::from_secs(5),
+            || {},
+            Box::new(move |_| {
+                let _ = g.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                Volume::fast(PathBuf::from("/mnt/nas"), Kind::Network)
+            }),
+        )
+        .unwrap();
+        held.push(q);
+    }
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 1
+    }));
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(
+        registry.live_thread_count(),
+        1,
+        "multiple paths on one stalled NFS mount must use only 1 worker"
+    );
+
+    // Stalled USB (E:\) and stalled optical (D:\) each take 1 non-reserved slot (total = 3).
+    for path in [r"E:\sub1", r"E:\sub2", r"D:\track1", r"D:\track2"] {
+        let g = gate.clone();
+        let q = PathVolumeQuery::start_with_registry(
+            registry.clone(),
+            PathBuf::from(path),
+            Duration::from_secs(5),
+            || {},
+            Box::new(move |_| {
+                let _ = g.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                Volume::fast(PathBuf::from(r"E:\"), Kind::Removable)
+            }),
+        )
+        .unwrap();
+        held.push(q);
+    }
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 3
+    }));
+
+    // An unclassified Windows drive letter (not in snapshot) goes to the non-reserved pool and
+    // must NOT consume the fixed-local reserve.
+    let mut unclassified = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from(r"X:\unknown\dir"),
+        Duration::from_millis(50),
+        || {},
+        Box::new(|_| Volume::fast(PathBuf::from(r"X:\"), Kind::Unknown)),
+    )
+    .unwrap();
+    assert_eq!(registry.live_thread_count(), 3);
+
+    // Known fixed-local `/` path MUST still succeed immediately via the fixed-local reserve!
+    let mut fixed = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from("/home/user/docs"),
+        Duration::from_secs(2),
+        || {},
+        Box::new(|_| {
+            let mut v = Volume::fast(PathBuf::from("/"), Kind::Fixed);
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !fixed.running()));
+    assert_eq!(fixed.take().unwrap().status, ProbeStatus::Ready);
+
+    // Unclassified query timed out cleanly without starving fixed-local.
+    assert!(wait_for(Duration::from_secs(2), || !unclassified.running()));
+    assert_eq!(
+        unclassified.take().unwrap().status,
+        ProbeStatus::NotResponding
+    );
+
+    drop(held);
+    for _ in 0..3 {
+        let _ = gate_tx.send(());
+    }
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0
+    }));
+}
+
+#[test]
+fn replacement_drive_on_same_letter_does_not_reuse_hung_obsolete_probe() {
+    let registry = ProbeRegistry::new(4, 1);
+    registry.record_snapshot(&[Volume::fast(PathBuf::from(r"E:\"), Kind::Network)]);
+
+    let (old_gate_tx, old_gate_rx) = mpsc::channel::<()>();
+    let old_gate = Arc::new(std::sync::Mutex::new(old_gate_rx));
+
+    // Old mapped network share probe on E:\ hangs past its deadline.
+    let old_probe = VolumeProbe::start_with_registry(
+        registry.clone(),
+        vec![Volume::fast(PathBuf::from(r"E:\"), Kind::Network)],
+        Duration::from_millis(40),
+        || {},
+        {
+            let g = old_gate.clone();
+            Arc::new(move |mut v| {
+                let _ = g.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                v.remote_target = Some(r"\\dead-nas\old".into());
+                v.identity_confirmed = true;
+                v.status = ProbeStatus::Ready;
+                v
+            })
+        },
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !old_probe.running()));
+    assert_eq!(old_probe.take()[0].status, ProbeStatus::NotResponding);
+    assert_eq!(registry.live_thread_count(), 1);
+
+    // Mapping removed, USB stick takes E:\ (Kind::Removable => generation bumped).
+    registry.record_snapshot(&[Volume::fast(PathBuf::from(r"E:\"), Kind::Removable)]);
+
+    let new_probe = VolumeProbe::start_with_registry(
+        registry.clone(),
+        vec![Volume::fast(PathBuf::from(r"E:\"), Kind::Removable)],
+        Duration::from_secs(2),
+        || {},
+        Arc::new(|mut v| {
+            v.guid = Some(r"\\?\Volume{99999999-aaaa-bbbb-cccc-dddddddddddd}\".into());
+            v.identity_confirmed = true;
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !new_probe.running()));
+    let got = new_probe.take();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].status, ProbeStatus::Ready);
+    assert_eq!(got[0].kind, Kind::Removable);
+    assert_eq!(got[0].remote_target, None);
+    assert!(got[0].guid.is_some());
+
+    // Abandoned old network probe still holds its global slot until it returns, then exits and
+    // its stale result is discarded.
+    assert_eq!(registry.live_thread_count(), 1);
+    let _ = old_gate_tx.send(());
     assert!(wait_for(Duration::from_secs(2), || {
         registry.live_thread_count() == 0
     }));
@@ -1117,7 +1359,7 @@ fn windows_probe_and_path_query_resolve_temp_drive_space_fs_and_guid() {
 #[cfg(windows)]
 #[test]
 fn windows_drive_mask_diff_reports_arrivals_and_removals_without_losing_events() {
-    let inbox = EventInbox::new(Box::new(|| {}));
+    let inbox = EventInbox::new_detached(Box::new(|| {}));
     // Previous mask had C (bit 2) and D (bit 3); new mask has C (bit 2) and E (bit 4).
     let prev = (1 << 2) | (1 << 3);
     let now = (1 << 2) | (1 << 4);
@@ -1145,13 +1387,27 @@ fn windows_drive_mask_diff_reports_arrivals_and_removals_without_losing_events()
 #[cfg(windows)]
 #[test]
 fn windows_volume_watcher_starts_non_blocking_and_drops_cleanly() {
-    // Immediate drop exercises drop-before/during background window initialization.
+    let wait_exit = |sig: &std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>| {
+        let (lock, cv) = &**sig;
+        let guard = lock.lock().unwrap();
+        let (guard, _) = cv
+            .wait_timeout_while(guard, Duration::from_secs(3), |done| !*done)
+            .unwrap();
+        assert!(*guard, "watcher background thread must exit after drop");
+    };
+
+    // Immediate drop exercises drop-before/during background window initialization, and we verify
+    // each background thread actually exits cleanly.
     for _ in 0..3 {
         let watcher = VolumeWatcher::start(|| {}).expect("watcher spawns immediately");
+        let exited = watcher.exit_signal();
         assert!(watcher.take().is_empty());
         drop(watcher);
+        wait_exit(&exited);
     }
+
     let watcher = VolumeWatcher::start(|| {}).expect("watcher spawns immediately");
+    let exited = watcher.exit_signal();
     std::thread::sleep(Duration::from_millis(30));
     let events = watcher.take();
     assert!(
@@ -1159,6 +1415,7 @@ fn windows_volume_watcher_starts_non_blocking_and_drops_cleanly() {
         "watcher initialized cleanly: {events:?}"
     );
     drop(watcher);
+    wait_exit(&exited);
 }
 
 // -----------------------------------------------------------------------------------------------

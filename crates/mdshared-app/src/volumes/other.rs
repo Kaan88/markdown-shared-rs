@@ -3,12 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use super::worker::unc_share_root;
 use super::{Kind, ProbeStatus, Volume, VolumeEvent};
-
-pub(crate) fn is_remote_path(path: &Path) -> bool {
-    unc_share_root(path).is_some()
-}
 
 pub(crate) fn enumerate_fast() -> Vec<Volume> {
     Vec::new()
@@ -29,6 +24,7 @@ pub(crate) fn probe_path(path: &Path) -> Volume {
         space: None,
         guid: None,
         remote_target: None,
+        identity_confirmed: false,
         status: ProbeStatus::Unavailable,
     }
 }

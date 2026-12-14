@@ -331,6 +331,7 @@ pub fn volumes_from_entries(
                 space: None,
                 guid: None,
                 remote_target,
+                identity_confirmed: false,
                 status: ProbeStatus::Pending,
             }
         })
