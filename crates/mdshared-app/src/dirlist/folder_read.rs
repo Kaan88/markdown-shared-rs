@@ -187,6 +187,8 @@ impl ReadEvent {
 struct QueueState {
     events: Vec<ReadEvent>,
     pending_batches: usize,
+    #[cfg(test)]
+    peak_pending_batches: usize,
     cancelled: bool,
 }
 
@@ -201,6 +203,8 @@ impl SharedQueue {
             state: Mutex::new(QueueState {
                 events: Vec::new(),
                 pending_batches: 0,
+                #[cfg(test)]
+                peak_pending_batches: 0,
                 cancelled: false,
             }),
             space: Condvar::new(),
@@ -350,6 +354,10 @@ impl FolderRead {
                     let was_empty = q.events.is_empty();
                     q.events.push(ReadEvent::Batch { id, entries });
                     q.pending_batches += 1;
+                    #[cfg(test)]
+                    {
+                        q.peak_pending_batches = q.peak_pending_batches.max(q.pending_batches);
+                    }
                     was_empty
                 };
                 if should_wake && !is_cancelled() {
@@ -525,6 +533,18 @@ impl FolderRead {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .pending_batches
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn peak_pending_batches(&self) -> usize {
+        self.stream.as_ref().map_or(0, |stream| {
+            stream
+                .queue
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .peak_pending_batches
         })
     }
 }

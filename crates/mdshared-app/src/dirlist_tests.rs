@@ -1426,17 +1426,26 @@ fn streaming_backpressure_bounds_pending_batches_and_coalesces_wakes() {
         "two queued batches coalesce into one wake for a slow consumer"
     );
 
-    // Drain progressively until Complete; every drain stays within the bound.
+    // Drain progressively until Complete; check actual queue occupancy independently of
+    // `take_events()`'s returned count (which drains twice when completion is observed).
     let mut streamed = Vec::new();
     let mut completed = false;
     wait_until(|| {
         assert!(job.pending_batches() <= 2);
         let events = job.take_events();
-        let batch_count = events
+        let has_complete = events
             .iter()
-            .filter(|e| matches!(e, ReadEvent::Batch { .. }))
-            .count();
-        assert!(batch_count <= 2, "at most 2 batches queued at once");
+            .any(|e| matches!(e, ReadEvent::Complete { .. }));
+        if !has_complete {
+            let batch_count = events
+                .iter()
+                .filter(|e| matches!(e, ReadEvent::Batch { .. }))
+                .count();
+            assert!(
+                batch_count <= 2,
+                "a non-completing drain takes at most 2 queued batches"
+            );
+        }
         for event in events {
             match event {
                 ReadEvent::Batch { entries, .. } => streamed.extend(entries),
@@ -1449,6 +1458,12 @@ fn streaming_backpressure_bounds_pending_batches_and_coalesces_wakes() {
         }
         completed
     });
+    assert!(
+        job.peak_pending_batches() <= 2,
+        "peak queue occupancy stayed within the 2-batch bound (saw {})",
+        job.peak_pending_batches()
+    );
+    assert_eq!(job.peak_pending_batches(), 2);
     let (_, full) = job.take().expect("full listing ready after Complete");
     assert_eq!(streamed, full);
 
