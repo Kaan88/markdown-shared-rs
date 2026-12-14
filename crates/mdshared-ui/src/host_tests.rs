@@ -2052,3 +2052,31 @@ fn set_dark_sets_the_mode_when_it_changes_and_also_at_the_first_pin() {
 fn the_title_bar_keeper_survives_another_subclass_and_a_destroy_inside_the_message() {
     crate::platform::title_theme::tests::order_and_teardown();
 }
+
+#[test]
+fn tiled_x11_window_keeps_in_client_resize_band_while_restored_client_margin_uses_outside_only() {
+    use super::run::resize_band;
+    use crate::window::ResizeBand;
+
+    // Restored Linux client-margin (Wayland or X11): outer shadow band is active on all 4 sides.
+    assert_eq!(resize_band(36, false, false), ResizeBand::OUTSIDE_ONLY);
+    // Tiled X11 client-margin keeps margin > 0 for child windows, but shadow.rs zeroes the outer
+    // input band; must fall back to the in-client band instead of losing resize altogether.
+    assert_eq!(resize_band(36, true, false), ResizeBand::ALL);
+    // Wayland tiled / maximized has margin == 0.
+    assert_eq!(resize_band(0, true, false), ResizeBand::ALL);
+    // Windows with outer sizing frame: top stays in-client, left/right/bottom outside.
+    assert_eq!(resize_band(0, false, true), ResizeBand::TOP_ONLY);
+    // Linux without client-margin (KWin or no shadow).
+    assert_eq!(resize_band(0, false, false), ResizeBand::ALL);
+}
+
+#[test]
+fn moved_position_offsets_left_by_outer_frame_inset_leaving_top_flush() {
+    use super::run::moved_position;
+
+    assert_eq!(moved_position((192, 100), (8, 8)), (200, 100));
+    assert_eq!(moved_position((-8, 0), (8, 8)), (0, 0));
+    assert_eq!(moved_position((200, 100), (0, 0)), (200, 100));
+    assert_eq!(moved_position((200, 100), (-4, -4)), (200, 100));
+}

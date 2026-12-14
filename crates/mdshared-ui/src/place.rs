@@ -164,9 +164,9 @@ fn set_now(window: &Window, rect: Rect) {
     ));
 }
 
-/// Places a Windows window with the invisible outer sizing frame so that its visible client
-/// rectangle lands at `rect`. Re-applies once if moving to a monitor with a different DPI changed
-/// the frame thickness.
+/// Places a Windows window with the invisible outer sizing frame so that its client rectangle
+/// (`GetClientRect` mapped via `ClientToScreen`) lands at `rect`. Queries the target monitor's
+/// DPI first and re-applies once if the window's effective DPI still differs after the move.
 #[cfg(windows)]
 fn set_now_outer_frame(window: &Window, rect: Rect) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
@@ -175,24 +175,16 @@ fn set_now_outer_frame(window: &Window, rect: Rect) -> bool {
         return false;
     };
     let hwnd = handle.hwnd.get() as _;
-    let (fx, fy) = crate::snap::outer_frame_insets(window, false);
+    let target = [
+        rect.x,
+        rect.y,
+        rect.x.saturating_add(rect.w as i32),
+        rect.y.saturating_add(rect.h as i32),
+    ];
+    let (fx, fy) = crate::snap::outer_frame_insets_for_rect(window, target);
     let out = add_frame(rect, fx, fy);
-    // SAFETY: `hwnd` is this live window; null insert-after is ignored with `SWP_NOZORDER`.
-    unsafe {
-        SetWindowPos(
-            hwnd,
-            std::ptr::null_mut(),
-            out.x,
-            out.y,
-            out.w.max(1) as i32,
-            out.h.max(1) as i32,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-    }
-    let (fx2, fy2) = crate::snap::outer_frame_insets(window, false);
-    if (fx2, fy2) != (fx, fy) {
-        let out = add_frame(rect, fx2, fy2);
-        // SAFETY: `hwnd` is this live window.
+    crate::snap::with_own_swp(window, || {
+        // SAFETY: `hwnd` is this live window; null insert-after is ignored with `SWP_NOZORDER`.
         unsafe {
             SetWindowPos(
                 hwnd,
@@ -204,7 +196,23 @@ fn set_now_outer_frame(window: &Window, rect: Rect) -> bool {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
-    }
+        let (fx2, fy2) = crate::snap::outer_frame_insets(window, false);
+        if (fx2, fy2) != (fx, fy) {
+            let out = add_frame(rect, fx2, fy2);
+            // SAFETY: `hwnd` is this live window.
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    out.x,
+                    out.y,
+                    out.w.max(1) as i32,
+                    out.h.max(1) as i32,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    });
     true
 }
 
@@ -239,8 +247,14 @@ fn add_frame(rect: Rect, fx: i32, fy: i32) -> Rect {
 }
 
 /// The window's outer rectangle, where the desktop tells (a Wayland client is not told its
-/// position). On Windows, when the invisible outer sizing frame is active, this returns the
-/// visible rectangle so saved placements and side-by-side tiling do not shift or drift.
+/// position).
+///
+/// On Windows, when the invisible outer sizing frame ([`crate::window::enable_outer_resize`]) is
+/// active on a restored window, this returns the **client rectangle** in screen pixels
+/// (`GetClientRect` mapped via `ClientToScreen`, equal to `GetWindowRect` less the system sizing
+/// frame insets on left, right and bottom — excluding DWM's 1 px drawn border rather than
+/// `DWMWA_EXTENDED_FRAME_BOUNDS`), so saved placements and side-by-side tiling round-trip exact
+/// client sizes with no hard-coded border offset and no drift.
 pub fn outer(window: &Window) -> Option<Rect> {
     let at = window.outer_position().ok()?;
     let size = window.outer_size();
@@ -386,8 +400,8 @@ fn remember(
 
 /// The rectangle a maximized window goes back to when it is restored, where the system keeps one
 /// (Windows). It is in the coordinates `GetWindowPlacement` uses, which `SetWindowPlacement`
-/// takes back as they are, with the invisible outer sizing frame stripped when active so it
-/// matches [`outer`].
+/// takes back as they are, with the invisible outer sizing frame at the restored rectangle's
+/// monitor DPI stripped when active so it matches [`outer`].
 #[cfg(windows)]
 pub(crate) fn normal_rect(window: &Window) -> Option<Rect> {
     let wp = placement(window)?;
@@ -399,7 +413,8 @@ pub(crate) fn normal_rect(window: &Window) -> Option<Rect> {
             w: (r.right - r.left) as u32,
             h: (r.bottom - r.top) as u32,
         };
-        let (fx, fy) = crate::snap::outer_frame_insets(window, false);
+        let (fx, fy) =
+            crate::snap::outer_frame_insets_for_rect(window, [r.left, r.top, r.right, r.bottom]);
         if fx > 0 || fy > 0 {
             strip_frame(rect, fx, fy)
         } else {
@@ -419,7 +434,13 @@ fn set_normal_rect(window: &Window, normal: Rect) {
     let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) else {
         return;
     };
-    let (fx, fy) = crate::snap::outer_frame_insets(window, false);
+    let target = [
+        normal.x,
+        normal.y,
+        normal.x.saturating_add(normal.w as i32),
+        normal.y.saturating_add(normal.h as i32),
+    ];
+    let (fx, fy) = crate::snap::outer_frame_insets_for_rect(window, target);
     let normal = if fx > 0 || fy > 0 {
         add_frame(normal, fx, fy)
     } else {
