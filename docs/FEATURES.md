@@ -68,6 +68,7 @@ requests adding different features do not touch the same lines.
 - [e1-thin-meter-outline.md](features/e1-thin-meter-outline.md): An opt-in outside ring for a thin progress meter in high contrast
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
 - [f2-dirwatch.md](features/f2-dirwatch.md): A watcher that says what changed (`dirwatch`)
+- [f4-volumes.md](features/f4-volumes.md): Mounted drives and volumes with non-blocking probes, caching and arrival/removal notifications (`volumes`)
 - [fable-d-review-fixes.md](features/fable-d-review-fixes.md): Property-grid, submenu, updater and library-pinning review fixes
 - [fable-f-end-tolerance.md](features/fable-f-end-tolerance.md): Feed keeps following within the half-pixel end tolerance
 - [fable-f-follow-up.md](features/fable-f-follow-up.md): Feed reattachment and RichView input review fixes

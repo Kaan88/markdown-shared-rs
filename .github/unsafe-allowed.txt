@@ -19,6 +19,9 @@ crates/mdshared-app/src/single/private_windows.rs
 crates/mdshared-app/src/single_mutex.rs
 crates/mdshared-app/src/single_mutex_tests.rs
 crates/mdshared-app/src/user_id.rs
+crates/mdshared-app/src/volumes/linux.rs
+crates/mdshared-app/src/volumes/macos.rs
+crates/mdshared-app/src/volumes/windows.rs
 crates/mdshared-fetch/src/curl.rs
 crates/mdshared-fetch/src/winhttp.rs
 crates/mdshared-md-engine/src/limit.rs
