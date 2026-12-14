@@ -2316,6 +2316,73 @@ fn cross_root_path_query_refines_unconfirmed_fast_enum_kind_but_rejects_confirme
     }));
 }
 
+#[test]
+fn late_network_result_is_rejected_after_confirmed_removable_replacement() {
+    let registry = ProbeRegistry::new(8, 2);
+    registry.record_snapshot(&[Volume::fast(PathBuf::from(r"C:\"), Kind::Fixed)]);
+
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+
+    // Old network-mount probe stalls with a confirmed UNC target (no GUID).
+    let mut late_net = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from(r"C:\mnt\archive\net-file"),
+        Duration::from_secs(2),
+        || {},
+        Box::new(move |_| {
+            let _ = gate_rx.recv_timeout(Duration::from_secs(5));
+            let mut v = Volume::fast(PathBuf::from(r"C:\mnt\archive\"), Kind::Network);
+            v.remote_target = Some(r"\\nas\old".into());
+            v.identity_confirmed = true;
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 1
+    }));
+
+    // Newer probe confirms a replacement removable drive with a GUID (no remote_target).
+    let mut newer_usb = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from(r"C:\mnt\archive\usb-file"),
+        Duration::from_secs(2),
+        || {},
+        Box::new(|_| {
+            let mut v = Volume::fast(PathBuf::from(r"C:\mnt\archive\"), Kind::Removable);
+            v.guid = Some(r"\\?\Volume{usb-new}\".into());
+            v.identity_confirmed = true;
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !newer_usb.running()));
+    assert_eq!(newer_usb.take().unwrap().status, ProbeStatus::Ready);
+    assert_eq!(
+        registry
+            .confirmed_guid_for(Path::new(r"C:\mnt\archive\"))
+            .as_deref(),
+        Some(r"\\?\Volume{usb-new}\")
+    );
+
+    // Release the late network result: confirmed kind conflict (Removable vs Network) must reject
+    // it without overwriting the replacement removable drive's confirmed GUID.
+    let _ = gate_tx.send(());
+    assert!(wait_for(Duration::from_secs(2), || !late_net.running()));
+    assert_eq!(late_net.take().unwrap().status, ProbeStatus::Unavailable);
+    assert_eq!(
+        registry
+            .confirmed_guid_for(Path::new(r"C:\mnt\archive\"))
+            .as_deref(),
+        Some(r"\\?\Volume{usb-new}\")
+    );
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0
+    }));
+}
+
 // -----------------------------------------------------------------------------------------------
 // Windows-only real OS enumeration, probe, single-path query and watcher tests
 // -----------------------------------------------------------------------------------------------

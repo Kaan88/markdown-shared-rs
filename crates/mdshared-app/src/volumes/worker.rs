@@ -275,18 +275,19 @@ impl MountSnapshot {
             guid_diff || remote_diff
         });
 
-        // If a query started before `key` was known (`!same_gen_root`) and `key` already has a
-        // conflicting CONFIRMED identity (`guid` / `remote_target` from a completed probe),
-        // reject this late result rather than overwriting the newer mount's identity. A
-        // preliminary `Kind` from fast enumeration may still be refined when no invalidation
-        // happened in between.
-        if !same_gen_root && identity_changed {
-            return true;
-        }
-
         let confirmed_kind_changed = prev.is_some_and(|existing| {
             existing.kind_confirmed && existing.kind != vol.kind && vol.kind != Kind::Unknown
         });
+
+        // If a query started before `key` was known (`!same_gen_root`) and `key` already has a
+        // conflicting CONFIRMED identity (`guid` / `remote_target`) or CONFIRMED `Kind` from a
+        // completed probe, reject this late result rather than overwriting the newer mount's
+        // identity. A preliminary (unconfirmed) `Kind` from fast enumeration may still be refined
+        // when no invalidation happened in between.
+        if !same_gen_root && (identity_changed || confirmed_kind_changed) {
+            return true;
+        }
+
         let from_fast_enum = prev.is_some_and(|existing| existing.from_fast_enum);
         let confirmed_guid = if vol.identity_confirmed {
             vol.guid.clone()

@@ -125,7 +125,7 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
-- **mdshared-app**. New `volumes` module (roadmap F4) for mounted drives and volumes: fast local
+- `<merge>` **mdshared-app** adds the `volumes` module (roadmap F4) for mounted drives and volumes: fast local
   enumeration (`enumerate_fast`), bounded first-frame cache format (`encode_cache`/`decode_cache`,
   `write_cache`/`read_cache`, `seed_from_cache`, capped at 256 entries / 256 KiB), process-wide
   bounded & deduplicated deadline worker probes (`VolumeProbe`, `PathVolumeQuery`, with a local
