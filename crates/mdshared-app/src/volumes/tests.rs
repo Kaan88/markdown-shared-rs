@@ -1590,6 +1590,340 @@ fn cache_seeded_fixed_drive_keeps_fixed_local_reserve_under_48_stalled_non_reser
     }));
 }
 
+#[test]
+fn uncertain_path_queries_are_capped_per_enclosing_root_and_at_four_overall() {
+    let registry = ProbeRegistry::new(MAX_CONCURRENT_PROBES, LOCAL_PROBE_RESERVE);
+    registry.record_snapshot(&[
+        Volume::fast(PathBuf::from(r"C:\"), Kind::Fixed),
+        Volume::fast(PathBuf::from(r"D:\"), Kind::Fixed),
+        Volume::fast(PathBuf::from(r"E:\"), Kind::Removable),
+        Volume::fast(PathBuf::from(r"F:\"), Kind::Fixed),
+        Volume::fast(PathBuf::from(r"G:\"), Kind::Fixed),
+        Volume::fast(PathBuf::from(r"H:\"), Kind::Fixed),
+        Volume::fast(PathBuf::from(r"I:\"), Kind::Fixed),
+        Volume::fast(PathBuf::from(r"Z:\"), Kind::Network),
+    ]);
+
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let gate = Arc::new(std::sync::Mutex::new(gate_rx));
+    let c_calls = Arc::new(AtomicUsize::new(0));
+
+    // Launch 48 stalled uncertain queries under one enclosing root C:\mnt\archive\d0..d47.
+    let mut c_queries = Vec::new();
+    for i in 0..48 {
+        let g = gate.clone();
+        let calls = c_calls.clone();
+        // Give the first query a long deadline so it holds C:\'s uncertain slot; give the rest
+        // a short deadline to confirm queued uncertain queries time out cleanly.
+        let deadline = if i == 0 {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(60)
+        };
+        let q = PathVolumeQuery::start_with_registry(
+            registry.clone(),
+            PathBuf::from(format!(r"C:\mnt\archive\d{i}")),
+            deadline,
+            || {},
+            Box::new(move |_| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                let _ = g.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                Volume::fast(PathBuf::from(r"C:\"), Kind::Fixed)
+            }),
+        )
+        .unwrap();
+        c_queries.push(q);
+    }
+
+    assert!(wait_for(Duration::from_secs(2), || {
+        c_calls.load(Ordering::Relaxed) == 1
+    }));
+    assert_eq!(
+        registry.live_thread_count(),
+        1,
+        "48 uncertain queries under C:\\ must use at most 1 live thread"
+    );
+    assert_eq!(registry.live_uncertain_count(), 1);
+
+    // Wait for the 47 queued C:\ queries to time out as NotResponding.
+    for q in &mut c_queries[1..] {
+        assert!(wait_for(Duration::from_secs(2), || !q.running()));
+        assert_eq!(q.take().unwrap().status, ProbeStatus::NotResponding);
+    }
+    assert_eq!(c_calls.load(Ordering::Relaxed), 1);
+
+    // Launch stalled uncertain queries across 5 more distinct enclosing roots: overall live
+    // uncertain workers must never exceed MAX_UNCERTAIN_PATH_PROBES (4).
+    let mut other_uncertain = Vec::new();
+    for letter in ['D', 'F', 'G', 'H', 'I'] {
+        let g = gate.clone();
+        let q = PathVolumeQuery::start_with_registry(
+            registry.clone(),
+            PathBuf::from(format!(r"{letter}:\mnt\stalled\sub")),
+            Duration::from_secs(5),
+            || {},
+            Box::new(move |_| {
+                let _ = g.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                Volume::fast(PathBuf::from(format!(r"{letter}:\")), Kind::Fixed)
+            }),
+        )
+        .unwrap();
+        other_uncertain.push(q);
+    }
+
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_uncertain_count() == MAX_UNCERTAIN_PATH_PROBES
+    }));
+    assert_eq!(registry.live_thread_count(), MAX_UNCERTAIN_PATH_PROBES);
+
+    // While all 4 uncertain slots are saturated, network, removable, and known-root probes must
+    // still get workers immediately and succeed.
+    let healthy = VolumeProbe::start_with_registry(
+        registry.clone(),
+        vec![
+            Volume::fast(PathBuf::from(r"Z:\"), Kind::Network),
+            Volume::fast(PathBuf::from(r"E:\"), Kind::Removable),
+            Volume::fast(PathBuf::from(r"C:\"), Kind::Fixed),
+        ],
+        Duration::from_secs(2),
+        || {},
+        Arc::new(|mut v| {
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !healthy.running()));
+    let got = healthy.take();
+    assert_eq!(got.len(), 3);
+    assert!(got.iter().all(|v| v.status == ProbeStatus::Ready));
+
+    drop(c_queries);
+    drop(other_uncertain);
+    for _ in 0..8 {
+        let _ = gate_tx.send(());
+    }
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0 && registry.live_uncertain_count() == 0
+    }));
+}
+
+#[test]
+fn distinct_paths_under_one_known_root_serialise_without_sharing_results() {
+    let registry = ProbeRegistry::new(8, 2);
+    registry.record_snapshot(&[Volume::fast(PathBuf::from("/"), Kind::Fixed)]);
+
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let docs_calls = Arc::new(AtomicUsize::new(0));
+    let nas_calls = Arc::new(AtomicUsize::new(0));
+
+    let mut q_docs_1 = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from("/home/user/docs"),
+        Duration::from_secs(2),
+        || {},
+        {
+            let c = docs_calls.clone();
+            Box::new(move |_| {
+                c.fetch_add(1, Ordering::Relaxed);
+                let _ = gate_rx.recv_timeout(Duration::from_secs(5));
+                let mut v = Volume::fast(PathBuf::from("/"), Kind::Fixed);
+                v.label = Some("Root".into());
+                v.status = ProbeStatus::Ready;
+                v
+            })
+        },
+    )
+    .unwrap();
+
+    assert!(wait_for(Duration::from_secs(2), || {
+        docs_calls.load(Ordering::Relaxed) == 1
+    }));
+
+    // Same normalised path shares the in-flight query's result.
+    let mut q_docs_2 = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from("/home/user/docs/"),
+        Duration::from_secs(2),
+        || {},
+        {
+            let c = docs_calls.clone();
+            Box::new(move |_| {
+                c.fetch_add(1, Ordering::Relaxed);
+                Volume::fast(PathBuf::from("/"), Kind::Fixed)
+            })
+        },
+    )
+    .unwrap();
+
+    // Distinct path under the same known root `/` must serialise behind `/` (still 1 live thread)
+    // and run its own prober instead of receiving `/home/user/docs`'s result.
+    let mut q_nas = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from("/home/user/link-to-nas"),
+        Duration::from_secs(2),
+        || {},
+        {
+            let c = nas_calls.clone();
+            Box::new(move |_| {
+                c.fetch_add(1, Ordering::Relaxed);
+                let mut v = Volume::fast(PathBuf::from("/mnt/nas"), Kind::Network);
+                v.label = Some("NAS".into());
+                v.remote_target = Some("//nas/share".into());
+                v.identity_confirmed = true;
+                v.status = ProbeStatus::Ready;
+                v
+            })
+        },
+    )
+    .unwrap();
+
+    assert_eq!(registry.live_thread_count(), 1);
+    assert_eq!(nas_calls.load(Ordering::Relaxed), 0);
+
+    let _ = gate_tx.send(());
+
+    assert!(wait_for(Duration::from_secs(2), || !q_docs_1.running()));
+    assert!(wait_for(Duration::from_secs(2), || !q_docs_2.running()));
+    assert!(wait_for(Duration::from_secs(2), || !q_nas.running()));
+
+    let r1 = q_docs_1.take().unwrap();
+    let r2 = q_docs_2.take().unwrap();
+    let r_nas = q_nas.take().unwrap();
+    assert_eq!(r1.label.as_deref(), Some("Root"));
+    assert_eq!(r2.label.as_deref(), Some("Root"));
+    assert_eq!(r_nas.label.as_deref(), Some("NAS"));
+    assert_eq!(r_nas.root, PathBuf::from("/mnt/nas"));
+    assert_eq!(r_nas.kind, Kind::Network);
+    assert_eq!(docs_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(nas_calls.load(Ordering::Relaxed), 1);
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0
+    }));
+}
+
+#[test]
+fn uncertain_path_succeeds_after_enclosing_drive_removal_and_reinsertion() {
+    let registry = ProbeRegistry::new(4, 1);
+    registry.record_snapshot(&[Volume::fast(PathBuf::from(r"E:\"), Kind::Fixed)]);
+
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let mut old_q = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from(r"E:\Photos"),
+        Duration::from_secs(2),
+        || {},
+        Box::new(move |_| {
+            let _ = gate_rx.recv_timeout(Duration::from_secs(5));
+            let mut v = Volume::fast(PathBuf::from(r"E:\"), Kind::Fixed);
+            v.label = Some("OldStick".into());
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 1
+    }));
+
+    // E:\ is removed and reinserted (bumping E:\'s generation).
+    registry.notify_event(&VolumeEvent::Removed {
+        root: Some(PathBuf::from(r"E:\")),
+        media: false,
+        network: false,
+    });
+    registry.record_snapshot(&[Volume::fast(PathBuf::from(r"E:\"), Kind::Fixed)]);
+
+    // Release the pre-removal query: its result must be discarded as stale.
+    let _ = gate_tx.send(());
+    assert!(wait_for(Duration::from_secs(2), || !old_q.running()));
+    assert_eq!(old_q.take().unwrap().status, ProbeStatus::Unavailable);
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0
+    }));
+
+    // A new query for E:\Photos captures E:\'s current generation and succeeds cleanly.
+    let mut fresh_q = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from(r"E:\Photos"),
+        Duration::from_secs(2),
+        || {},
+        Box::new(|_| {
+            let mut v = Volume::fast(PathBuf::from(r"E:\"), Kind::Fixed);
+            v.label = Some("NewStick".into());
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || !fresh_q.running()));
+    let got = fresh_q.take().unwrap();
+    assert_eq!(got.status, ProbeStatus::Ready);
+    assert_eq!(got.label.as_deref(), Some("NewStick"));
+}
+
+#[test]
+fn distinct_path_queries_do_not_grow_last_gen_map() {
+    let registry = ProbeRegistry::new(8, 2);
+    registry.record_snapshot(&[
+        Volume::fast(PathBuf::from(r"C:\"), Kind::Fixed),
+        Volume::fast(PathBuf::from("/"), Kind::Fixed),
+    ]);
+    let before = registry.last_gen_len();
+    assert_eq!(before, 2);
+
+    // Many distinct uncertain paths under C:\, known paths under /, and unmapped UNC paths
+    // must never insert per-path entries into MountSnapshot::last_gen.
+    for i in 0..40 {
+        let mut q1 = PathVolumeQuery::start_with_registry(
+            registry.clone(),
+            PathBuf::from(format!(r"C:\Users\me\folder_{i}")),
+            Duration::from_secs(2),
+            || {},
+            Box::new(|_| {
+                let mut v = Volume::fast(PathBuf::from(r"C:\"), Kind::Fixed);
+                v.status = ProbeStatus::Ready;
+                v
+            }),
+        )
+        .unwrap();
+        assert!(wait_for(Duration::from_secs(2), || !q1.running()));
+        assert_eq!(q1.take().unwrap().status, ProbeStatus::Ready);
+
+        let mut q2 = PathVolumeQuery::start_with_registry(
+            registry.clone(),
+            PathBuf::from(format!("/home/user/dir_{i}")),
+            Duration::from_secs(2),
+            || {},
+            Box::new(|_| {
+                let mut v = Volume::fast(PathBuf::from("/"), Kind::Fixed);
+                v.status = ProbeStatus::Ready;
+                v
+            }),
+        )
+        .unwrap();
+        assert!(wait_for(Duration::from_secs(2), || !q2.running()));
+        assert_eq!(q2.take().unwrap().status, ProbeStatus::Ready);
+
+        let mut q3 = PathVolumeQuery::start_with_registry(
+            registry.clone(),
+            PathBuf::from(format!(r"\\unseen{i}\share\sub")),
+            Duration::from_secs(2),
+            || {},
+            Box::new(|p| Volume::fast(p.to_path_buf(), Kind::Unknown)),
+        )
+        .unwrap();
+        assert!(wait_for(Duration::from_secs(2), || !q3.running()));
+        let _ = q3.take();
+    }
+
+    assert_eq!(
+        registry.last_gen_len(),
+        before,
+        "last_gen must only hold durable records for mount roots, never per path"
+    );
+}
+
 // -----------------------------------------------------------------------------------------------
 // Windows-only real OS enumeration, probe, single-path query and watcher tests
 // -----------------------------------------------------------------------------------------------

@@ -35,28 +35,38 @@ the `windows-sys` and `libc` crates already in `mdshared-app`.
   local volumes (determined from the live mount snapshot, so cache-seeded `Kind::Fixed` rows whose
   root and kind match fresh enumeration keep their reserved eligibility; network, removable,
   optical, RAM-disk and unclassified targets share the non-reserved pool).
-  - **One live thread per physical target across all generations:** concurrency is bounded per
-    normalized physical target (mount root string, case-normalised on Windows, or path string for
-    an uncertain path query) *across generations*. If a thread for that target is already running
-    — even an abandoned old-generation one — a new request never spawns a second thread: it
-    attaches as a waiter if generation and kind still match, or queues behind the old thread (and
-    times out as `ProbeStatus::NotResponding` at its own deadline if the old thread stays stuck).
-    When the old thread returns, its slot frees and its result is delivered only to waiters whose
-    generation, kind and expected remote target still match, otherwise discarded.
-  - **Minimal generation bumps & same-kind replacement:** a mount's generation bumps only on an
-    actual change to that root (removal, arrival, `Kind` change, or confirmed `guid` /
+  - **One live thread per physical slot across all generations, separate from result sharing:**
+    concurrency is bounded per normalized physical slot (mount root string, case-normalised on
+    Windows, or `"uncertain:<enclosing>"` for uncertain path queries) *across generations*. Result
+    sharing is keyed separately (`"vol:<root>"` for `VolumeProbe`, `"path:<norm>"` for
+    `PathVolumeQuery`), so two distinct paths under one known root (such as `/home/user/docs` and
+    `/home/user/link-to-nas` under `/`) serialise on `/` without sharing each other's result,
+    while duplicate concurrent queries for the same normalised path share one worker. If a thread
+    for that slot is already running — even an abandoned old-generation one — a new request never
+    spawns a second thread: it attaches as a waiter only if result key, generation and kind all
+    match, or queues behind the active thread (timing out as `ProbeStatus::NotResponding` at its
+    own deadline if the active thread stays stuck). When the active thread returns, its slot frees
+    and its result is delivered only to waiters whose generation, kind and expected remote target
+    still match, otherwise discarded.
+  - **Minimal generation bumps & mount-root-only generation history:** a mount's generation bumps
+    only on an actual change to that root (removal, arrival, `Kind` change, or confirmed `guid` /
     `remote_target` change). General refreshes and `VolumeEvent::Changed { root: None }` never
-    bump unchanged mounts. Known limit: if a same-kind drive is silently replaced without any
-    watcher event and without a known `guid` or `remote_target`, the OS provides no signal to
-    distinguish it until the in-flight probe completes.
-  - **In-memory mount snapshot & nested mounts (zero caller-thread I/O):** `enumerate_fast`,
-    completed probes (which also teach Windows nested mount roots such as `C:\mnt\archive\`,
-    preserved across drive-letter enumerations while the enclosing drive stays present) and
-    watcher events update an in-memory mount table. `PathVolumeQuery::start` searches longer
-    nested mount roots before drive-letter roots with zero filesystem or drive API calls on the
-    caller thread; uncertain path queries (such as an uncached Windows subdirectory under `C:\` or
-    an unknown drive letter) run under their own path key in the non-reserved pool until
-    resolved.
+    bump unchanged mounts. Durable generation records are kept only for mount roots — never per
+    path — so `last_gen` does not grow across distinct path queries and uncertain paths capture
+    and validate against their enclosing mount's current generation. Known limit: if a same-kind
+    drive is silently replaced without any watcher event and without a known `guid` or
+    `remote_target`, the OS provides no signal to distinguish it until the in-flight probe
+    completes.
+  - **In-memory mount snapshot, nested mounts & uncertain-path cap (zero caller-thread I/O):**
+    `enumerate_fast`, completed probes (which also teach Windows nested mount roots such as
+    `C:\mnt\archive\`, preserved across drive-letter enumerations while the enclosing drive stays
+    present) and watcher events update an in-memory mount table. `PathVolumeQuery::start` searches
+    longer nested mount roots before drive-letter roots with zero filesystem or drive API calls on
+    the caller thread. Uncertain path queries (such as an uncached Windows subdirectory under `C:\`
+    or an unknown drive letter / UNC share) run in the non-reserved pool capped at
+    `MAX_UNCERTAIN_PATH_PROBES = 4` live workers process-wide and at most one per enclosing drive
+    letter or UNC share (without taking the drive-letter root's own slot), so stalled uncertain
+    queries cannot starve network, removable, or known-root probes.
   - **No retained batches or wakes:** workers hold only weak waiter handles detached on timeout,
     cancellation or drop. Batches larger than the live cap queue excess targets onto returning
     workers. Fast local drives report `ProbeStatus::Ready` immediately; hung drives report
@@ -108,7 +118,7 @@ In `mdshared_app::volumes` (requires `mdshared-app`'s default `full` feature):
 - Workers: `VolumeProbe` (`start`, `start_with_deadline`, `running`, `pending`, `take`, `cancel`),
   `PathVolumeQuery` (`start`, `start_with_deadline`, `path`, `running`, `take`, `cancel`),
   `DEFAULT_PROBE_DEADLINE`, `MAX_CONCURRENT_PROBES`, `LOCAL_PROBE_RESERVE`,
-  `MAX_IN_FLIGHT_PER_VOLUME`.
+  `MAX_IN_FLIGHT_PER_VOLUME`, `MAX_UNCERTAIN_PATH_PROBES`.
 - Watcher: `VolumeWatcher` (`start`, `take`), `MAX_WATCHER_EVENTS`.
 - Cache: `encode_cache`, `decode_cache`, `write_cache`, `read_cache`, `CACHE_VERSION`,
   `MAX_CACHED_VOLUMES`, `MAX_CACHE_BYTES`.
@@ -126,6 +136,6 @@ In `mdshared_app::volumes` (requires `mdshared-app`'s default `full` feature):
   `VolumeProbe` + `PathVolumeQuery` resolving real drive space, file system and `\\?\Volume{...}\`
   GUID, and `VolumeWatcher` hidden window start/drop).
 - **Not run on Windows (compiled/checked only or left for CI):** Linux `linux.rs` (`statvfs`,
-  `poll` on `/proc/self/mountinfo`) and macOS `macos.rs` (`getmntinfo`, `statfs`, polling
+  `poll` on `/proc/self/mountinfo`) and macOS `macos.rs` (`getfsstat`, `statfs`, polling
   watcher) were not executed on Linux or macOS hosts; physical USB hot-plug, optical media
   insertion and live dead-SMB share stalls were not exercised against real hardware here.
