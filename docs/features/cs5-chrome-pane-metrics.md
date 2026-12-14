@@ -20,9 +20,7 @@ text size (`text_small`). Rather than asking callers to copy those into a second
   from `sizes.radius_popup` and keeps chrome-only metrics (`title_h`, `bar_h`, `win_btn_w`,
   `tab_min`, `tab_max`, `tab_floor`, `tabs_x`, `tabs_left`, `new_tab_w`, `drag_min`, etc.) in
   `chrome::Metrics`. `chrome::Metrics::from_sizes(&Sizes::DEFAULT)` equals `chrome::Metrics::DEFAULT`,
-  so an app using `Sizes::DEFAULT` (such as Inbound, with 40 px title rows, a 44 px command bar
-  and 28/30 px pane rows) gets matching defaults and can still override `with_bar_h(...)` or any
-  chrome-only field.
+  and callers can override `with_bar_h(...)` or any chrome-only field as needed.
 
 ## Public API added
 
