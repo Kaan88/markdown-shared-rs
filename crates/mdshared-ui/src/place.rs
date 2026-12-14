@@ -1,7 +1,7 @@
 //! Putting a window where the other application asked: the viewer and the editor side by side.
 //! Rectangles are in physical screen pixels, as winit reports them.
 //!
-//! On Windows and X11 the window is moved with winit. A Wayland client cannot position itself, so
+//! On Windows and X11 the window is moved directly. A Wayland client cannot position itself, so
 //! on KDE the window is moved by a small KWin script, loaded through KWin's scripting interface
 //! on the session bus; elsewhere on Wayland [`set`] returns false and the caller can say so.
 
@@ -166,7 +166,9 @@ fn set_now(window: &Window, rect: Rect) {
 
 /// Places a Windows window with the invisible outer sizing frame so that its client rectangle
 /// (`GetClientRect` mapped via `ClientToScreen`) lands at `rect`. Queries the target monitor's
-/// DPI first and re-applies once if the window's effective DPI still differs after the move.
+/// DPI first and re-applies once using the effective frame if the resulting client rectangle
+/// differs from the request. Winit may have changed both the client size and position in a DPI
+/// message during the first move.
 #[cfg(windows)]
 fn set_now_outer_frame(window: &Window, rect: Rect) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
@@ -181,25 +183,10 @@ fn set_now_outer_frame(window: &Window, rect: Rect) -> bool {
         rect.x.saturating_add(rect.w as i32),
         rect.y.saturating_add(rect.h as i32),
     ];
-    let (fx, fy) = crate::snap::outer_frame_insets_for_rect(window, target);
-    let out = add_frame(rect, fx, fy);
-    crate::snap::with_own_swp(window, || {
-        // SAFETY: `hwnd` is this live window; null insert-after is ignored with `SWP_NOZORDER`.
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                out.x,
-                out.y,
-                out.w.max(1) as i32,
-                out.h.max(1) as i32,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
-        let (fx2, fy2) = crate::snap::outer_frame_insets(window, false);
-        if (fx2, fy2) != (fx, fy) {
-            let out = add_frame(rect, fx2, fy2);
-            // SAFETY: `hwnd` is this live window.
+    let place_with_insets = |(fx, fy)| {
+        let out = add_frame(rect, fx, fy);
+        crate::snap::with_framed_resize(window, || {
+            // SAFETY: `hwnd` is this live window; `SWP_NOZORDER` ignores the insert-after handle.
             unsafe {
                 SetWindowPos(
                     hwnd,
@@ -211,9 +198,27 @@ fn set_now_outer_frame(window: &Window, rect: Rect) -> bool {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
-        }
-    });
+        });
+    };
+    place_with_insets(crate::snap::outer_frame_insets_for_rect(window, target));
+    if client_rect(window) != Some(rect) {
+        place_with_insets(crate::snap::outer_frame_insets(window, false));
+    }
     true
+}
+
+/// Reads the current client position and size via winit's `ClientToScreen` and `GetClientRect`
+/// calls, so placement can see what actually landed after synchronous window messages.
+#[cfg(windows)]
+fn client_rect(window: &Window) -> Option<Rect> {
+    let at = window.inner_position().ok()?;
+    let size = window.inner_size();
+    Some(Rect {
+        x: at.x,
+        y: at.y,
+        w: size.width,
+        h: size.height,
+    })
 }
 
 /// Strips the invisible left, right and bottom sizing frame `(fx, fy)` from an outer Win32 window

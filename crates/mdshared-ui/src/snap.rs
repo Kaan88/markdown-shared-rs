@@ -119,14 +119,21 @@ pub(crate) fn outer_frame_insets_for_rect(
     imp::outer_insets_for_rect(hwnd, rect)
 }
 
-/// Runs `f` (an already-framed `SetWindowPos` call made by the toolkit itself) with
-/// `WM_WINDOWPOSCHANGING` frame compensation suppressed so the outer frame is not added twice.
+/// Runs one synchronous Win32 `SetWindowPos` call whose dimensions already include the outer
+/// sizing frame installed by [`crate::window::enable_outer_resize`]. The call's
+/// `WM_WINDOWPOSCHANGING` uses those dimensions as given. A DPI change the call triggers can
+/// still adjust winit's own resize.
+///
+/// Call this on the window's event-loop thread and make `SetWindowPos` on that window the only
+/// operation in `f`. `WM_WINDOWPOSCHANGING` carries flags and dimensions, so a native call with
+/// the same flags as winit's inner-size request would otherwise receive the same frame adjustment.
+/// This always returns `f`'s result, including for a window without an installed outer frame.
 #[cfg(windows)]
-pub(crate) fn with_own_swp<R>(window: &winit::window::Window, f: impl FnOnce() -> R) -> R {
+pub fn with_framed_resize<R>(window: &winit::window::Window, f: impl FnOnce() -> R) -> R {
     let Some(hwnd) = hwnd_of(window) else {
         return f();
     };
-    imp::with_own_swp(hwnd, f)
+    imp::with_framed_resize(hwnd, f)
 }
 
 #[cfg(windows)]
@@ -183,9 +190,10 @@ fn scale_edge_for_dpi(len: i32, old_dpi: u32, new_dpi: u32) -> i32 {
 
 #[cfg(any(windows, test))]
 /// Whether `WM_WINDOWPOSCHANGING` flags match `winit::Window::request_inner_size` (and
-/// `set_min/max_inner_size`), which call `SetWindowPos` with `SWP_NOMOVE | SWP_NOZORDER |
-/// SWP_NOACTIVATE | SWP_NOREPOSITION` and an un-framed client size. Interactive drags,
-/// maximize/restore, Aero Snap and style changes do not match this combination.
+/// `set_min/max_inner_size`), which use `SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE |
+/// SWP_NOREPOSITION` with a client size, including during the modal move/resize loop. These flags
+/// are a heuristic: the message doesn't identify the caller or say whether its size includes the
+/// frame. Native calls with outer dimensions can use [`with_framed_resize`] on Windows.
 fn is_winit_inner_resize(flags: u32) -> bool {
     const SWP_NOSIZE_F: u32 = 0x0001;
     const SWP_NOMOVE_F: u32 = 0x0002;
@@ -274,10 +282,10 @@ mod imp {
         SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME, SW_HIDE, SWP_FRAMECHANGED,
         SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
         SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WINDOWPOS, WM_DPICHANGED,
-        WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETDPISCALEDSIZE, WM_GETMINMAXINFO, WM_LBUTTONDOWN,
-        WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-        WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_WINDOWPOSCHANGING,
-        WNDPROC, WS_THICKFRAME,
+        WM_GETDPISCALEDSIZE, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
+        WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_WINDOWPOSCHANGING, WNDPROC,
+        WS_THICKFRAME,
     };
 
     /// `WM_MOUSELEAVE`, which windows-sys keeps behind another feature.
@@ -300,10 +308,8 @@ mod imp {
         /// Keeps the standard invisible system sizing frame on left, right and bottom for a
         /// restored window (`WM_NCCALCSIZE`), with the top flush.
         outer_frame: Cell<bool>,
-        /// Inside a user interactive move/resize loop (`WM_ENTERSIZEMOVE`..`WM_EXITSIZEMOVE`).
-        in_size_move: Cell<bool>,
-        /// Nesting depth of our own already-framed `SetWindowPos` calls.
-        own_swp: Cell<u32>,
+        /// The next `WM_WINDOWPOSCHANGING` belongs to a call that already added the frame.
+        framed_resize_pending: Cell<bool>,
         /// Inside `WM_DPICHANGED`, holds `(fx, fy)` computed for the incoming DPI (`wparam`).
         dpi_change_insets: Cell<Option<(i32, i32)>>,
     }
@@ -348,8 +354,7 @@ mod imp {
             rect: Cell::new(None),
             over: Cell::new(false),
             outer_frame: Cell::new(false),
-            in_size_move: Cell::new(false),
-            own_swp: Cell::new(0),
+            framed_resize_pending: Cell::new(false),
             dpi_change_insets: Cell::new(None),
         });
         // The entry is in place before the procedure that looks for it.
@@ -427,18 +432,20 @@ mod imp {
         }
     }
 
-    /// Runs `f` with `own_swp` incremented on `hwnd`'s entry so `WM_WINDOWPOSCHANGING` does not
-    /// double-add the frame to a `SetWindowPos` that already includes it.
-    pub(super) fn with_own_swp<R>(hwnd: isize, f: impl FnOnce() -> R) -> R {
-        let guard = entry(hwnd);
-        if let Some(e) = &guard {
-            e.own_swp.set(e.own_swp.get().saturating_add(1));
+    pub(super) fn with_framed_resize<R>(hwnd: isize, f: impl FnOnce() -> R) -> R {
+        struct RestorePending<'a>(&'a Cell<bool>, bool);
+        impl Drop for RestorePending<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
         }
-        let out = f();
-        if let Some(e) = &guard {
-            e.own_swp.set(e.own_swp.get().saturating_sub(1));
-        }
-        out
+
+        let state = entry(hwnd);
+        let _restore = state.as_ref().map(|state| {
+            let pending = &state.framed_resize_pending;
+            RestorePending(pending, pending.replace(true))
+        });
+        f()
     }
 
     /// Enables the invisible outer sizing frame on `hwnd`, expanding the outer window rectangle
@@ -452,7 +459,7 @@ mod imp {
             return true;
         }
         let window = hwnd as HWND;
-        with_own_swp(hwnd, || {
+        with_framed_resize(hwnd, || {
             // SAFETY: `window` is a live window on this thread (checked by `install_or_get`).
             unsafe {
                 let zoomed_or_iconic = IsZoomed(window) != 0 || IsIconic(window) != 0;
@@ -726,14 +733,6 @@ mod imp {
                     }
                     call(state, hwnd, msg, wparam, lparam)
                 }
-                WM_ENTERSIZEMOVE => {
-                    state.in_size_move.set(true);
-                    call(state, hwnd, msg, wparam, lparam)
-                }
-                WM_EXITSIZEMOVE => {
-                    state.in_size_move.set(false);
-                    call(state, hwnd, msg, wparam, lparam)
-                }
                 WM_GETDPISCALEDSIZE if state.outer_frame.get() && lparam != 0 => {
                     // Report the outer size at the target DPI as (scaled client + target frame)
                     // so Windows computes the suggested rect with the exact new frame thickness.
@@ -772,27 +771,27 @@ mod imp {
                         && IsIconic(hwnd) == 0)
                         .then(|| frame_insets_for_dpi(new_dpi));
                     let prev = state.dpi_change_insets.replace(insets);
+                    // If DPI changes before the outer call's position notification, its pending
+                    // marker still belongs to that call. Winit's DPI resize gets its own frame.
+                    let pending = state.framed_resize_pending.replace(false);
                     let result = call(state, hwnd, msg, wparam, lparam);
+                    state.framed_resize_pending.set(pending);
                     state.dpi_change_insets.set(prev);
                     result
                 }
-                WM_WINDOWPOSCHANGING
-                    if state.outer_frame.get() && state.own_swp.get() == 0 && lparam != 0 =>
-                {
+                WM_WINDOWPOSCHANGING if state.outer_frame.get() && lparam != 0 => {
                     let wp = &mut *(lparam as *mut WINDOWPOS);
-                    if wp.flags & SWP_NOSIZE == 0 {
-                        if let Some((fx, fy)) = state.dpi_change_insets.get() {
-                            if fx > 0 || fy > 0 {
-                                wp.cx = wp.cx.saturating_add(fx.saturating_mul(2));
-                                wp.cy = wp.cy.saturating_add(fy);
+                    let framed = state.framed_resize_pending.replace(false);
+                    if !framed && wp.flags & SWP_NOSIZE == 0 {
+                        let (fx, fy) = state.dpi_change_insets.get().unwrap_or_else(|| {
+                            if is_winit_inner_resize(wp.flags) {
+                                frame_insets(hwnd, true)
+                            } else {
+                                (0, 0)
                             }
-                        } else if !state.in_size_move.get() && is_winit_inner_resize(wp.flags) {
-                            let (fx, fy) = frame_insets(hwnd, true);
-                            if fx > 0 || fy > 0 {
-                                wp.cx = wp.cx.saturating_add(fx.saturating_mul(2));
-                                wp.cy = wp.cy.saturating_add(fy);
-                            }
-                        }
+                        });
+                        wp.cx = wp.cx.saturating_add(fx.saturating_mul(2));
+                        wp.cy = wp.cy.saturating_add(fy);
                     }
                     call(state, hwnd, msg, wparam, lparam)
                 }
@@ -880,9 +879,13 @@ mod imp {
     mod tests {
         use super::*;
         use std::cell::RefCell;
+        use windows_sys::Win32::UI::Shell::{
+            DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass,
+        };
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, HTCAPTION, RegisterClassW,
-            SendMessageW, WNDCLASSW, WS_POPUP,
+            SWP_NOREPOSITION, SendMessageW, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_WINDOWPOSCHANGED,
+            WNDCLASSW, WS_POPUP,
         };
 
         thread_local! {
@@ -1359,6 +1362,68 @@ mod imp {
             unsafe { DestroyWindow(max_win) };
         }
 
+        /// Sends a simulated monitor DPI change from inside the first native placement call.
+        /// Returns the client size winit chose before `place::set` could correct it.
+        fn place_during_dpi_change(
+            window: &winit::window::Window,
+            target: mdshared_app::sister::Rect,
+            dpi: u32,
+            suggested: RECT,
+        ) -> Option<(i32, i32)> {
+            thread_local! {
+                static DPI_CHANGE: Cell<Option<(WPARAM, RECT)>> = const { Cell::new(None) };
+                static DPI_SIZE: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+            }
+
+            unsafe extern "system" fn on_position_changed(
+                hwnd: HWND,
+                msg: u32,
+                wparam: WPARAM,
+                lparam: LPARAM,
+                _id: usize,
+                _data: usize,
+            ) -> LRESULT {
+                // SAFETY: forward this window's message through the installed subclass chain.
+                let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+                if msg == WM_WINDOWPOSCHANGED
+                    && let Some((dpi, suggested)) = DPI_CHANGE.take()
+                {
+                    send(
+                        hwnd,
+                        WM_DPICHANGED,
+                        dpi,
+                        &suggested as *const RECT as LPARAM,
+                    );
+                    // SAFETY: `hwnd` is the window receiving this message and `client` is live.
+                    let mut client: RECT = unsafe { std::mem::zeroed() };
+                    if unsafe { GetClientRect(hwnd, &mut client) } != 0 {
+                        DPI_SIZE.set(Some((
+                            client.right - client.left,
+                            client.bottom - client.top,
+                        )));
+                    }
+                }
+                result
+            }
+
+            let hwnd = crate::snap::hwnd_of(window).expect("hwnd") as HWND;
+            // SAFETY: the window belongs to this thread and the callback is a static function.
+            assert_ne!(
+                unsafe { SetWindowSubclass(hwnd, Some(on_position_changed), 0, 0) },
+                0
+            );
+            DPI_CHANGE.set(Some((((dpi << 16) | dpi) as WPARAM, suggested)));
+            let placed = crate::place::set(window, target);
+            // SAFETY: removes the callback registered above from this same window.
+            assert_ne!(
+                unsafe { RemoveWindowSubclass(hwnd, Some(on_position_changed), 0) },
+                0
+            );
+            assert!(placed);
+            DPI_CHANGE.take();
+            DPI_SIZE.take()
+        }
+
         #[test]
         fn real_winit_window_preserves_inner_size_across_requests_min_max_dpi_and_moves() {
             use winit::application::ApplicationHandler;
@@ -1391,8 +1456,37 @@ mod imp {
                     let w = el.create_window(attrs).expect("create hidden winit window");
                     assert!(crate::window::enable_outer_resize(&w));
                     assert!(crate::window::has_outer_resize(&w));
+                    let hwnd = crate::snap::hwnd_of(&w).expect("hwnd") as HWND;
+                    let (fx_cur, fy_cur) = crate::snap::outer_frame_insets(&w, true);
 
                     // Client size is preserved immediately after enabling outer resize.
+                    assert_eq!(w.inner_size(), PhysicalSize::new(640, 400));
+
+                    // A programmatic size request during a modal move/resize still needs its frame.
+                    send(hwnd, WM_ENTERSIZEMOVE, 0, 0);
+                    let _ = w.request_inner_size(w.inner_size());
+                    send(hwnd, WM_EXITSIZEMOVE, 0, 0);
+                    assert_eq!(w.inner_size(), PhysicalSize::new(640, 400));
+
+                    // Native sizes with the same flags as winit already include the frame.
+                    let resized = crate::snap::with_framed_resize(&w, || {
+                        // SAFETY: `hwnd` is this thread's live window and the passed dimensions
+                        // include its current frame. The flags ignore the position and insert-after.
+                        unsafe {
+                            SetWindowPos(
+                                hwnd,
+                                std::ptr::null_mut(),
+                                0,
+                                0,
+                                660 + 2 * fx_cur,
+                                420 + fy_cur,
+                                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREPOSITION,
+                            )
+                        }
+                    });
+                    assert_ne!(resized, 0);
+                    assert_eq!(w.inner_size(), PhysicalSize::new(660, 420));
+                    let _ = w.request_inner_size(PhysicalSize::new(640u32, 400u32));
                     assert_eq!(w.inner_size(), PhysicalSize::new(640, 400));
 
                     // [RB-2] Repeatedly requesting the current inner size must never shrink it.
@@ -1417,8 +1511,6 @@ mod imp {
                     w.set_max_inner_size(Some(PhysicalSize::new(1600u32, 1200u32)));
                     assert_eq!(w.inner_size(), PhysicalSize::new(720, 460));
                     // WM_GETMINMAXINFO on the real winit window reports min/max + outer frame.
-                    let hwnd = crate::snap::hwnd_of(&w).expect("hwnd") as HWND;
-                    let (fx_cur, fy_cur) = crate::snap::outer_frame_insets(&w, true);
                     let mut mmi: MINMAXINFO = unsafe { std::mem::zeroed() };
                     send(
                         hwnd,
@@ -1530,6 +1622,35 @@ mod imp {
                             "returning to 100% must restore exact original client size"
                         );
                     }
+
+                    // Simulate a different-DPI monitor taking over before SetWindowPos returns.
+                    // The notification changes winit's scale without changing the monitor's DPI.
+                    // Placement must retry even though the monitor insets it reads still agree.
+                    let across_dpi = mdshared_app::sister::Rect {
+                        x: 220,
+                        y: 160,
+                        ..target
+                    };
+                    let suggested = RECT {
+                        left: across_dpi.x + 10 - fx_hi,
+                        top: across_dpi.y + 10,
+                        right: across_dpi.x + 10 + expected_hi.width as i32 + fx_hi,
+                        bottom: across_dpi.y + 10 + expected_hi.height as i32 + fy_hi,
+                    };
+                    assert_eq!(
+                        place_during_dpi_change(&w, across_dpi, hi_dpi, suggested),
+                        Some((expected_hi.width as i32, expected_hi.height as i32)),
+                        "winit's nested DPI resize must add the incoming frame"
+                    );
+                    assert_eq!(w.inner_position().unwrap(), PhysicalPosition::new(220, 160));
+                    assert_eq!(w.inner_size(), base_size);
+                    assert_eq!(crate::place::outer(&w), Some(across_dpi));
+                    send(
+                        hwnd,
+                        WM_DPICHANGED,
+                        ((base_dpi << 16) | base_dpi) as WPARAM,
+                        &suggested as *const RECT as LPARAM,
+                    );
 
                     // [RB-4] Trigger a move and check WindowEvent::Moved against client origin.
                     self.moved_events.clear();

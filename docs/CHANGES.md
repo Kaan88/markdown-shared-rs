@@ -125,8 +125,8 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
-- **mdshared-ui**. Undecorated `host` windows on Windows now keep the invisible system sizing frame
-  outside the left, right and bottom edges (`WM_NCCALCSIZE` at the window's DPI, top flush so
+- `<merge>` **mdshared-ui** keeps the invisible system sizing frame of undecorated Windows
+  `host` windows outside the left, right and bottom edges (`WM_NCCALCSIZE` at the window's DPI, top flush so
   Windows 11 snap layouts still work; `WM_GETDPISCALEDSIZE`, `WM_DPICHANGED`,
   `WM_WINDOWPOSCHANGING` and `WM_GETMINMAXINFO` adjusted so cross-DPI moves,
   `Window::request_inner_size`, and `set_min/max_inner_size` preserve exact client sizes;
@@ -138,11 +138,20 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
   `window::ResizeBand` (`ALL`, `TOP_ONLY`, `OUTSIDE_ONLY`), `window::enable_outer_resize`,
   `window::has_outer_resize`, `Cx::add_no_resize`, `Cx::add_no_resize_bars`, and
   `ScrollArea::bar_tracks` (`window::EDGE` and `window::edge_at` are unchanged).
+  On Windows, `place::set` checks the actual client rectangle after the move and reapplies the
+  requested rectangle if winit's DPI resize moved or resized it. Winit's inner-size requests
+  still receive the frame adjustment during a modal move or resize. The adjustment identifies
+  winit's size-only requests by their `SetWindowPos` flags, which native callers can also use.
+  Native integrations supplying dimensions that include the frame should wrap their synchronous
+  `SetWindowPos` call in `snap::with_framed_resize` on the window's event-loop thread.
   **[behaviour change: restored `host` windows resize from outside the left, right and bottom
   edges on Windows (top stays an 8 px in-client band) and outside all four edges on restored Linux
   `client-margin`, freeing edge scrollbars]**
   **[opt-in: `Cx::add_no_resize`, `Cx::add_no_resize_bars`, `ScrollArea::bar_tracks`,
-  `window::enable_outer_resize`]** **[platform: Windows, Linux `client-margin`]**
+  `window::enable_outer_resize`, `snap::with_framed_resize`]**
+  **[platform: Windows, Linux `client-margin`]**
+  The Windows hidden-window regression passed with simulated DPI and modal-loop messages and a
+  native resize. Physical cross-monitor moves and the on-screen resize band were unverified.
 
 - **mdshared-ui**. Frosted menus can show pointer hover with just the usual fading fill. Keyboard
   highlights retain the low-contrast cue. **[opt-in: `Glass::with_pointer_hover_fill_only()`]**
