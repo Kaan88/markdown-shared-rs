@@ -224,6 +224,41 @@ fn non_default_pane_metrics_change_rows_head_radii_and_hit_testing() {
 }
 
 #[test]
+fn from_sizes_matches_default_and_propagates_shared_tokens() {
+    use crate::tokens::Sizes;
+
+    assert_eq!(Metrics::from_sizes(&Sizes::DEFAULT), Metrics::DEFAULT);
+    assert_eq!(Metrics::from(Sizes::DEFAULT), Metrics::DEFAULT);
+
+    let dense = Sizes {
+        row: 22.0,
+        row_pitch: 24.0,
+        radius: 3.0,
+        text_small: 11.0,
+        ..Sizes::DEFAULT
+    };
+    let m = Metrics::from_sizes(&dense);
+    assert_eq!(m.row_h(), 22.0);
+    assert_eq!(m.row_pitch(), 24.0);
+    assert_eq!(m.row_radius(), 3.0);
+    assert_eq!(m.switch_radius(), 3.0);
+    assert_eq!(m.switch_text_size(), 11.0);
+    // Pane-only fields keep their defaults.
+    assert_eq!(m.head_h(), HEAD);
+    assert_eq!(m.head_action(), HEAD_ACTION);
+
+    // Non-finite fields in Sizes fall back cleanly.
+    let bad = Sizes {
+        row: f32::NAN,
+        row_pitch: -4.0,
+        radius: f32::INFINITY,
+        text_small: 0.0,
+        ..Sizes::DEFAULT
+    };
+    assert_eq!(Metrics::from_sizes(&bad), Metrics::DEFAULT);
+}
+
+#[test]
 fn nonsense_pane_metrics_and_inputs_never_panic() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -5.0] {
         let m = Metrics::new()

@@ -514,6 +514,31 @@ fn animated_with_matches_plain_with_at_rest_for_custom_metrics_and_style() {
 }
 
 #[test]
+fn from_sizes_matches_default_and_keeps_chrome_only_fields() {
+    use crate::tokens::Sizes;
+
+    assert_eq!(Metrics::from_sizes(&Sizes::DEFAULT), Metrics::DEFAULT);
+    assert_eq!(Metrics::from(Sizes::DEFAULT), Metrics::DEFAULT);
+
+    let sizes = Sizes {
+        radius_popup: 4.0,
+        ..Sizes::DEFAULT
+    };
+    let m = Metrics::from_sizes(&sizes).with_bar_h(36.0);
+    assert_eq!(m.tab_radius(), 4.0);
+    assert_eq!(m.bar_h(), 36.0);
+    assert_eq!(m.title_h(), TITLE_H);
+    assert_eq!(m.tab_min(), TAB_MIN);
+    assert_eq!(m.win_btn_w(), WIN_BTN_W);
+
+    let bad = Sizes {
+        radius_popup: f32::NAN,
+        ..Sizes::DEFAULT
+    };
+    assert_eq!(Metrics::from_sizes(&bad), Metrics::DEFAULT);
+}
+
+#[test]
 fn nonsense_metrics_and_inputs_never_panic() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -10.0] {
         let m = Metrics::new()

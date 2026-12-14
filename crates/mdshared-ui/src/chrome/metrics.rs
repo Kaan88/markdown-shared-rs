@@ -1,6 +1,7 @@
 //! Metrics and per-tab style overrides for [`super`].
 
 use crate::gfx::{Rect, Rgb};
+use crate::tokens::Sizes;
 
 /// Height of the title row and of the command bar under it, logical px.
 pub const TITLE_H: f32 = 40.0;
@@ -111,6 +112,22 @@ impl Metrics {
     /// Starts from [`Metrics::DEFAULT`].
     pub const fn new() -> Metrics {
         Metrics::DEFAULT
+    }
+
+    /// Builds chrome metrics from a [`crate::tokens::Sizes`], taking `tab_radius` from
+    /// `sizes.radius_popup` and keeping chrome-only fields (`title_h`, `bar_h`, `win_btn_w`,
+    /// `tab_min`, `tab_max`, `tab_floor`, `tabs_x`, `tabs_left`, `new_tab_w`, `drag_min`, etc.)
+    /// at [`Metrics::DEFAULT`].
+    ///
+    /// `Metrics::from_sizes(&Sizes::DEFAULT)` equals [`Metrics::DEFAULT`].
+    pub fn from_sizes(sizes: &Sizes) -> Metrics {
+        Metrics::DEFAULT.with_sizes(sizes)
+    }
+
+    /// Applies the shared popup corner radius (`sizes.radius_popup`) to `tab_radius`, leaving
+    /// chrome-only fields unchanged.
+    pub fn with_sizes(self, sizes: &Sizes) -> Self {
+        self.with_tab_radius(sizes.radius_popup)
     }
 
     /// Sets the title row height (must be finite and positive).
@@ -362,6 +379,18 @@ impl Metrics {
 impl Default for Metrics {
     fn default() -> Metrics {
         Metrics::DEFAULT
+    }
+}
+
+impl From<&Sizes> for Metrics {
+    fn from(sizes: &Sizes) -> Metrics {
+        Metrics::from_sizes(sizes)
+    }
+}
+
+impl From<Sizes> for Metrics {
+    fn from(sizes: Sizes) -> Metrics {
+        Metrics::from_sizes(&sizes)
     }
 }
 

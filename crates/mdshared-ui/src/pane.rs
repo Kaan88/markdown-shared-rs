@@ -10,6 +10,7 @@
 
 use crate::gfx::{Face, Painter, Rect, Rgb};
 use crate::theme::Palette;
+use crate::tokens::Sizes;
 
 /// Row pitch and height in a pane's list.
 pub const ROW: f32 = 30.0;
@@ -101,6 +102,26 @@ impl Metrics {
     /// Starts from [`Metrics::DEFAULT`].
     pub const fn new() -> Metrics {
         Metrics::DEFAULT
+    }
+
+    /// Builds pane metrics from a [`crate::tokens::Sizes`], taking `row`, `row_pitch`, `radius`
+    /// (for both list rows and head switches) and `text_small` (for switch labels) from `sizes`,
+    /// and keeping pane-only fields at [`Metrics::DEFAULT`].
+    ///
+    /// `Metrics::from_sizes(&Sizes::DEFAULT)` equals [`Metrics::DEFAULT`]. Non-finite or
+    /// out-of-range fields in `sizes` fall back to the default.
+    pub fn from_sizes(sizes: &Sizes) -> Metrics {
+        Metrics::DEFAULT.with_sizes(sizes)
+    }
+
+    /// Applies the shared row, pitch, radius and small-text fields from `sizes` onto `self`,
+    /// leaving pane-only fields unchanged.
+    pub fn with_sizes(self, sizes: &Sizes) -> Self {
+        self.with_row_h(sizes.row)
+            .with_row_pitch(sizes.row_pitch)
+            .with_row_radius(sizes.radius)
+            .with_switch_radius(sizes.radius)
+            .with_switch_text_size(sizes.text_small)
     }
 
     /// Sets the vertical pitch between consecutive list rows (must be finite and positive).
@@ -338,6 +359,18 @@ impl Metrics {
 impl Default for Metrics {
     fn default() -> Metrics {
         Metrics::DEFAULT
+    }
+}
+
+impl From<&Sizes> for Metrics {
+    fn from(sizes: &Sizes) -> Metrics {
+        Metrics::from_sizes(sizes)
+    }
+}
+
+impl From<Sizes> for Metrics {
+    fn from(sizes: Sizes) -> Metrics {
+        Metrics::from_sizes(&sizes)
     }
 }
 

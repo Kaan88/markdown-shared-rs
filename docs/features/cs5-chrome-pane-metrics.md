@@ -5,6 +5,25 @@ corner radius from a `Skin` struct, or `claude-switch`, which places tabs below 
 custom icons and fills) need `chrome` and `pane` geometry, hit-testing and drawing driven by
 caller-supplied metrics rather than the built-in `pub const` values alone.
 
+### Relation to `tokens::Sizes`
+
+`mdshared_ui::tokens::Sizes` already holds the toolkit's shared row height (`row`), row pitch
+(`row_pitch`), control corner radius (`radius`), popup corner radius (`radius_popup`) and small
+text size (`text_small`). Rather than asking callers to copy those into a second struct by hand:
+
+- `pane::Metrics::from_sizes(&Sizes)` (and `with_sizes` / `From<&Sizes>`) reads `row`, `row_pitch`,
+  `radius` (for both list rows and head switches) and `text_small` (for switch labels) from
+  `Sizes`, leaving pane-only metrics (`head_h`, `head_action`, `accent_*`, `splitter_hit_w`, etc.)
+  at their defaults for optional `with_*` overrides. `pane::Metrics::from_sizes(&Sizes::DEFAULT)`
+  equals `pane::Metrics::DEFAULT`.
+- `chrome::Metrics::from_sizes(&Sizes)` (and `with_sizes` / `From<&Sizes>`) reads `tab_radius`
+  from `sizes.radius_popup` and keeps chrome-only metrics (`title_h`, `bar_h`, `win_btn_w`,
+  `tab_min`, `tab_max`, `tab_floor`, `tabs_x`, `tabs_left`, `new_tab_w`, `drag_min`, etc.) in
+  `chrome::Metrics`. `chrome::Metrics::from_sizes(&Sizes::DEFAULT)` equals `chrome::Metrics::DEFAULT`,
+  so an app using `Sizes::DEFAULT` (such as Inbound, with 40 px title rows, a 44 px command bar
+  and 28/30 px pane rows) gets matching defaults and can still override `with_bar_h(...)` or any
+  chrome-only field.
+
 ## Public API added
 
 All existing `pub const` values and functions in `mdshared_ui::chrome` and `mdshared_ui::pane`
