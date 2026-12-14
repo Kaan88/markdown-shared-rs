@@ -2105,6 +2105,150 @@ fn distinct_path_queries_do_not_grow_last_gen_map() {
     );
 }
 
+#[test]
+fn initial_snapshot_discovery_between_submission_and_completion_delivers_result() {
+    let registry = ProbeRegistry::new(8, 2);
+
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let mut q = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from("/home/user/docs"),
+        Duration::from_secs(2),
+        || {},
+        Box::new(move |_| {
+            let _ = gate_rx.recv_timeout(Duration::from_secs(5));
+            let mut v = Volume::fast(PathBuf::from("/"), Kind::Fixed);
+            v.label = Some("System".into());
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 1
+    }));
+
+    // Initial mount-table snapshot arrives while the first path query is still running.
+    registry.record_snapshot(&[Volume::fast(PathBuf::from("/"), Kind::Fixed)]);
+
+    let _ = gate_tx.send(());
+    assert!(wait_for(Duration::from_secs(2), || !q.running()));
+    let got = q.take().unwrap();
+    assert_eq!(got.status, ProbeStatus::Ready);
+    assert_eq!(got.label.as_deref(), Some("System"));
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0
+    }));
+}
+
+#[test]
+fn two_concurrent_discoveries_of_same_new_nested_mount_both_succeed() {
+    let registry = ProbeRegistry::new(8, 2);
+    registry.record_snapshot(&[Volume::fast(PathBuf::from(r"C:\"), Kind::Fixed)]);
+
+    let (gate1_tx, gate1_rx) = mpsc::channel::<()>();
+    let (gate2_tx, gate2_rx) = mpsc::channel::<()>();
+
+    let mut q1 = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from(r"C:\mnt\archive\a"),
+        Duration::from_secs(2),
+        || {},
+        Box::new(move |_| {
+            let _ = gate1_rx.recv_timeout(Duration::from_secs(5));
+            let mut v = Volume::fast(PathBuf::from(r"C:\mnt\archive\"), Kind::Removable);
+            v.guid = Some(r"\\?\Volume{same-nested}\".into());
+            v.identity_confirmed = true;
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+
+    let mut q2 = PathVolumeQuery::start_with_registry(
+        registry.clone(),
+        PathBuf::from(r"C:\mnt\archive\b"),
+        Duration::from_secs(2),
+        || {},
+        Box::new(move |_| {
+            let _ = gate2_rx.recv_timeout(Duration::from_secs(5));
+            let mut v = Volume::fast(PathBuf::from(r"C:\mnt\archive\"), Kind::Removable);
+            v.guid = Some(r"\\?\Volume{same-nested}\".into());
+            v.identity_confirmed = true;
+            v.status = ProbeStatus::Ready;
+            v
+        }),
+    )
+    .unwrap();
+
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 2
+    }));
+
+    // First query discovers `C:\mnt\archive\`; second concurrent query returns the same identity
+    // and must also succeed as Ready instead of being rejected as stale.
+    let _ = gate1_tx.send(());
+    assert!(wait_for(Duration::from_secs(2), || !q1.running()));
+    assert_eq!(q1.take().unwrap().status, ProbeStatus::Ready);
+
+    let _ = gate2_tx.send(());
+    assert!(wait_for(Duration::from_secs(2), || !q2.running()));
+    assert_eq!(q2.take().unwrap().status, ProbeStatus::Ready);
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry.live_thread_count() == 0
+    }));
+}
+
+#[test]
+fn background_snapshot_seeding_dedupes_in_flight_and_retries_after_empty_enumeration() {
+    let registry = ProbeRegistry::new(4, 1);
+
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let second_called = Arc::new(AtomicUsize::new(0));
+
+    // 1) Start a seed worker that will return an empty list (simulating a failed mount read).
+    registry.ensure_snapshot_seeded_with(move || {
+        let _ = started_tx.send(());
+        let _ = gate_rx.recv_timeout(Duration::from_secs(5));
+        let _ = done_tx.send(());
+        Vec::new()
+    });
+    assert!(started_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+
+    // 2) While the first seed worker is still active, a second call must not spawn another worker.
+    let c = second_called.clone();
+    registry.ensure_snapshot_seeded_with(move || {
+        c.fetch_add(1, Ordering::Relaxed);
+        vec![Volume::fast(PathBuf::from("/"), Kind::Fixed)]
+    });
+    assert_eq!(second_called.load(Ordering::Relaxed), 0);
+
+    // 3) Let the empty seed worker finish; once it resets to idle, a retry succeeds and latches.
+    let _ = gate_tx.send(());
+    assert!(done_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+    assert!(wait_for(Duration::from_secs(2), || {
+        registry
+            .ensure_snapshot_seeded_with(|| vec![Volume::fast(PathBuf::from("/"), Kind::Fixed)]);
+        registry.is_snapshot_seeded()
+    }));
+    assert_eq!(
+        registry.longest_match_root(Path::new("/home/user")),
+        Some(PathBuf::from("/"))
+    );
+
+    // 4) Once seeded, further calls are no-ops.
+    let after_called = Arc::new(AtomicUsize::new(0));
+    let c2 = after_called.clone();
+    registry.ensure_snapshot_seeded_with(move || {
+        c2.fetch_add(1, Ordering::Relaxed);
+        vec![Volume::fast(PathBuf::from("/"), Kind::Fixed)]
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(after_called.load(Ordering::Relaxed), 0);
+}
+
 // -----------------------------------------------------------------------------------------------
 // Windows-only real OS enumeration, probe, single-path query and watcher tests
 // -----------------------------------------------------------------------------------------------

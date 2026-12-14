@@ -44,9 +44,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -104,8 +102,9 @@ struct KnownMount {
 struct MountSnapshot {
     next_gen: u64,
     active: HashMap<String, KnownMount>,
-    /// Last known generation per root key, retained after removal so a mount returning on the
-    /// same letter gets a strictly newer generation than any hung probe from before removal.
+    /// Invalidation generation per mount root key. Starts at `0` on first discovery and only
+    /// advances on removal, re-appearance after removal, `Kind` change, or conflicting identity,
+    /// so compatible first discoveries never invalidate in-flight probes.
     last_gen: HashMap<String, u64>,
 }
 
@@ -117,9 +116,11 @@ impl MountSnapshot {
 
     /// Updates active mounts from a fresh [`super::enumerate_fast`] call.
     ///
-    /// Bumps generations ONLY for roots that were removed, newly arrived, changed `Kind`, or
-    /// changed a known `remote_target`. Learned nested mounts (`from_fast_enum == false`, such as
-    /// `C:\mnt\archive\`) are preserved as long as their enclosing mount root is still present.
+    /// Advances invalidation generations ONLY for roots that were removed, re-appeared after a
+    /// prior invalidation, changed `Kind`, or changed a known `remote_target`. Compatible first
+    /// discovery keeps invalidation generation `0`. Learned nested mounts
+    /// (`from_fast_enum == false`, such as `C:\mnt\archive\`) are preserved as long as their
+    /// enclosing mount root is still present.
     fn record_fast(&mut self, volumes: &[Volume]) {
         let mut present: HashMap<String, (PathBuf, Kind, Option<String>)> =
             HashMap::with_capacity(volumes.len());
@@ -171,7 +172,15 @@ impl MountSnapshot {
                         )
                     }
                 }
-                None => (self.bump_gen(), None, remote),
+                None => {
+                    // First discovery keeps invalidation generation 0; re-appearance after a
+                    // prior removal/invalidation (> 0) bumps to a strictly newer generation.
+                    let g = match self.last_gen.get(&key).copied() {
+                        Some(prev) if prev > 0 => self.bump_gen(),
+                        _ => 0,
+                    };
+                    (g, None, remote)
+                }
             };
             self.last_gen.insert(key.clone(), generation);
             self.active.insert(
@@ -263,6 +272,14 @@ impl MountSnapshot {
         });
 
         let kind_changed = prev.is_some_and(|existing| existing.kind != vol.kind);
+
+        // If a query started before `key` was known (`!same_gen_root`) and `key` has since been
+        // discovered with a conflicting kind or confirmed identity, reject this late result
+        // rather than overwriting the newer mount's identity.
+        if !same_gen_root && prev.is_some() && (kind_changed || identity_changed) {
+            return true;
+        }
+
         let from_fast_enum = prev.is_some_and(|existing| existing.from_fast_enum);
         let confirmed_guid = if vol.identity_confirmed {
             vol.guid.clone()
@@ -275,10 +292,15 @@ impl MountSnapshot {
             prev.and_then(|e| e.confirmed_remote.clone())
         };
 
-        let generation = if kind_changed || identity_changed || (prev.is_none() && !same_gen_root) {
+        let generation = if kind_changed || identity_changed {
             self.bump_gen()
+        } else if prev.is_none() {
+            match self.last_gen.get(&key).copied() {
+                Some(prev_inv) if prev_inv > 0 => self.bump_gen(),
+                _ => 0,
+            }
         } else {
-            self.last_gen.get(&key).copied().unwrap_or(expected_gen)
+            self.last_gen.get(&key).copied().unwrap_or(0)
         };
 
         self.last_gen.insert(key.clone(), generation);
@@ -339,10 +361,7 @@ impl MountSnapshot {
                 (g, kind == Kind::Fixed)
             }
             None => {
-                let g = *self.last_gen.entry(key.clone()).or_insert_with(|| {
-                    self.next_gen = self.next_gen.saturating_add(1).max(1);
-                    self.next_gen
-                });
+                let g = *self.last_gen.entry(key.clone()).or_insert(0);
                 if !is_cached && kind != Kind::Unknown {
                     self.active.insert(
                         key.clone(),
@@ -731,10 +750,14 @@ impl RegistryState {
     }
 }
 
+const SEED_IDLE: u8 = 0;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+const SEED_IN_PROGRESS: u8 = 1;
+const SEED_DONE: u8 = 2;
+
 pub(crate) struct ProbeRegistry {
     next_waiter_id: AtomicU64,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    snapshot_seeded: AtomicBool,
+    seed_state: AtomicU8,
     state: Mutex<RegistryState>,
 }
 
@@ -766,8 +789,7 @@ impl ProbeRegistry {
         let max_per_enclosing = MAX_PATH_PROBES_PER_ENCLOSING.min(max_path_pool);
         Arc::new(ProbeRegistry {
             next_waiter_id: AtomicU64::new(1),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            snapshot_seeded: AtomicBool::new(false),
+            seed_state: AtomicU8::new(SEED_IDLE),
             state: Mutex::new(RegistryState {
                 max_live,
                 max_non_reserved,
@@ -785,28 +807,74 @@ impl ProbeRegistry {
     }
 
     pub(crate) fn record_snapshot(&self, volumes: &[Volume]) {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        self.snapshot_seeded.store(true, Ordering::Relaxed);
+        if !volumes.is_empty() {
+            self.seed_state.store(SEED_DONE, Ordering::Release);
+        }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.snapshot.record_fast(volumes);
     }
 
     /// Populates the Unix mount snapshot once on a background worker thread before the first
     /// standalone [`PathVolumeQuery`] if [`super::enumerate_fast`] has never run yet. Never
-    /// performs I/O on the calling thread; until the worker finishes, paths are treated as
-    /// uncertain in the path-query pool.
+    /// performs I/O on the calling thread; keeps at most one seed worker active and retries on
+    /// spawn failure or empty/failed enumeration.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn ensure_unix_snapshot_seeded(self: &Arc<Self>) {
-        if self.snapshot_seeded.swap(true, Ordering::AcqRel) {
+        self.ensure_snapshot_seeded_with(platform::enumerate_fast);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
+    pub(crate) fn ensure_snapshot_seeded_with(
+        self: &Arc<Self>,
+        enumerate: impl FnOnce() -> Vec<Volume> + Send + 'static,
+    ) {
+        if self
+            .seed_state
+            .compare_exchange(
+                SEED_IDLE,
+                SEED_IN_PROGRESS,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
             return;
         }
         let registry = self.clone();
-        let _ = thread::Builder::new()
+        if thread::Builder::new()
             .name("mdshared-vol-seed".into())
             .spawn(move || {
-                let vols = platform::enumerate_fast();
-                registry.record_snapshot(&vols);
-            });
+                struct SeedResetGuard<'a>(&'a ProbeRegistry);
+                impl Drop for SeedResetGuard<'_> {
+                    fn drop(&mut self) {
+                        let _ = self.0.seed_state.compare_exchange(
+                            SEED_IN_PROGRESS,
+                            SEED_IDLE,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        );
+                    }
+                }
+                let _guard = SeedResetGuard(&registry);
+                let vols = enumerate();
+                if !vols.is_empty() {
+                    registry.record_snapshot(&vols);
+                }
+            })
+            .is_err()
+        {
+            let _ = self.seed_state.compare_exchange(
+                SEED_IN_PROGRESS,
+                SEED_IDLE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_snapshot_seeded(&self) -> bool {
+        self.seed_state.load(Ordering::Acquire) == SEED_DONE
     }
 
     pub(crate) fn notify_event(&self, event: &VolumeEvent) {

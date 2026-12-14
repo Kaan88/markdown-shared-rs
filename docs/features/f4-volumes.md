@@ -52,20 +52,23 @@ the `windows-sys` and `libc` crates already in `mdshared-app`.
     workers overall, released only when the OS call returns. A stalled symlink or mount point under
     `/` or `C:\` therefore never blocks the root's `VolumeProbe` or another local path query, nor
     can it starve network, removable, or known-root probes. On Unix, the first standalone
-    `PathVolumeQuery` triggers a one-time background mount-table read on a worker thread if
-    `enumerate_fast` has not run yet (treating paths as uncertain until it lands, with zero
-    caller-thread I/O).
-  - **Minimal generation bumps, mount-root-only history & global generation guard:** a mount's
-    generation bumps only on an actual change to that root (removal, arrival, `Kind` change, or
-    confirmed `guid` / `remote_target` change). General refreshes and
+    `PathVolumeQuery` triggers a background mount-table read on a worker thread (at most one seed
+    worker active, retrying on spawn failure or empty enumeration) if `enumerate_fast` has not run
+    yet (treating paths as uncertain until it lands, with zero caller-thread I/O).
+  - **Minimal invalidation generations, mount-root-only history & global generation guard:** a
+    mount's invalidation generation starts at `0` on first discovery and advances only on an actual
+    invalidation of that root (removal, re-appearance after removal, `Kind` change, or conflicting
+    confirmed `guid` / `remote_target`), so compatible first discoveries or concurrent discoveries
+    of the same new nested mount never invalidate in-flight results. General refreshes and
     `VolumeEvent::Changed { root: None }` never bump unchanged mounts. Durable generation records
     are kept only for mount roots — never per path — so `last_gen` does not grow across distinct
     path queries. Each submission also captures the snapshot's global generation counter; when a
-    late path query resolves to a different nested mount root whose generation is already newer
-    than the captured counter, its result is rejected so it cannot overwrite the newer nested-mount
-    identity. Known limit: if a same-kind drive is silently replaced without any watcher event and
-    without a known `guid` or `remote_target`, the OS provides no signal to distinguish it until
-    the in-flight probe completes.
+    late path query resolves to a different nested mount root whose invalidation generation is
+    already newer than the captured counter (or whose already-discovered kind/identity conflicts),
+    its result is rejected so it cannot overwrite the newer nested-mount identity. Known limit: if
+    a same-kind drive is silently replaced without any watcher event and without a known `guid` or
+    `remote_target`, the OS provides no signal to distinguish it until the in-flight probe
+    completes.
   - **In-memory mount snapshot & nested mounts (zero caller-thread I/O):** `enumerate_fast`,
     completed probes (which also teach Windows nested mount roots such as `C:\mnt\archive\`,
     preserved across drive-letter enumerations while the enclosing drive stays present) and
