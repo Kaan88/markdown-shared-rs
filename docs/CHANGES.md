@@ -125,7 +125,7 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
-- **mdshared-ui**. Leave the host window free for an application's own OLE drop target
+- `<merge>` **mdshared-ui** Leave the host window free for an application's own OLE drop target
   and skip winit's `OleInitialize` call at window creation. The default is unchanged.
   **[opt-in: `host::Config::new(title).winit_drop_target(false)`]** **[platform: Windows]**
   [Feature note](features/host-winit-drop-target.md).
