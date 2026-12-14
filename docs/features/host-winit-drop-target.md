@@ -14,6 +14,11 @@ target disabled, winit sends no file hover or drop events. `file_drop_points(tru
 only groups incoming files, so it cannot turn the target back on. The setting has
 no effect outside Windows.
 
+An application that registers its own target should know that winit still calls
+`RevokeDragDrop` on the window when it handles `WM_DESTROY`, whether or not its own
+target was enabled (`platform_impl/windows/event_loop.rs`, lines 1260–1263). So the
+application's target is revoked at window destruction without the application doing it.
+
 **COM still starts before the first frame.** In winit 0.30.13, window creation
 also calls `set_skip_taskbar` even when the window belongs on the taskbar.
 That path calls `CoInitializeEx` independently of the drop target
