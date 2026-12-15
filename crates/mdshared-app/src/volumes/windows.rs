@@ -16,6 +16,7 @@ use std::mem::size_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
 #[cfg(test)]
 use std::sync::Condvar;
 use std::sync::{Arc, Mutex};
@@ -37,11 +38,9 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
-    CSIDL_DRIVES, ILFree, SHCNE_DRIVEADD, SHCNE_DRIVEADDGUI, SHCNE_DRIVEREMOVED, SHCNE_FREESPACE,
-    SHCNE_MEDIAINSERTED, SHCNE_MEDIAREMOVED, SHCNE_NETSHARE, SHCNE_NETUNSHARE,
-    SHCNRF_InterruptLevel, SHCNRF_NewDelivery, SHCNRF_ShellLevel, SHChangeNotification_Lock,
-    SHChangeNotification_Unlock, SHChangeNotifyDeregister, SHChangeNotifyEntry,
-    SHChangeNotifyRegister, SHGetPathFromIDListW, SHGetSpecialFolderLocation,
+    CSIDL_DRIVES, ILFree, SHCNRF_InterruptLevel, SHCNRF_NewDelivery, SHCNRF_ShellLevel,
+    SHChangeNotification_Lock, SHChangeNotification_Unlock, SHChangeNotifyDeregister,
+    SHChangeNotifyEntry, SHChangeNotifyRegister, SHGetPathFromIDListW, SHGetSpecialFolderLocation,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE,
@@ -52,6 +51,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, WM_APP, WM_DESTROY, WM_DEVICECHANGE, WM_NCCREATE, WM_QUIT, WNDCLASSEXW,
     WNDCLASSW, WS_OVERLAPPED,
 };
+
+mod shell;
 
 use super::worker::{leading_drive_letter, unc_share_root};
 use super::{
@@ -599,108 +600,54 @@ fn push_arrival_or_removal(
     media: bool,
     network: bool,
 ) {
-    if arrived {
-        inbox.push(VolumeEvent::Arrived {
-            root,
-            media,
-            network,
-        });
-    } else {
-        inbox.push(VolumeEvent::Removed {
-            root,
-            media,
-            network,
-        });
-    }
+    inbox.push(shell::arrival_or_removal(arrived, root, media, network));
 }
 
 fn handle_sh_notify(state: &WindowState, wparam: WPARAM, lparam: LPARAM) {
-    let mut ppidl: *mut *mut ITEMIDLIST = std::ptr::null_mut();
+    let mut items: *mut *mut ITEMIDLIST = std::ptr::null_mut();
     let mut event_id: i32 = 0;
     // SAFETY: `SHCNRF_NewDelivery` passes the change-notification handle in `wparam` and the
     // sending process id in `lparam` to `SHChangeNotification_Lock`.
     let lock = unsafe {
-        SHChangeNotification_Lock(wparam as HANDLE, lparam as u32, &mut ppidl, &mut event_id)
+        SHChangeNotification_Lock(wparam as HANDLE, lparam as u32, &mut items, &mut event_id)
     };
-    if lock.is_null() {
+    let Some(event) = shell::decode(
+        NonNull::new(lock),
+        event_id as u32,
+        |handle| {
+            // SAFETY: the guard releases this successful lock exactly once.
+            unsafe { SHChangeNotification_Unlock(handle.as_ptr()) };
+        },
+        || {
+            // SAFETY: decode calls this only under the lock for a path-bearing event.
+            unsafe { notification_path(items) }
+        },
+    ) else {
         return;
-    }
-
-    let path = if !ppidl.is_null() {
-        // SAFETY: `SHChangeNotification_Lock` returned a valid array of up to two PIDL pointers.
-        let pidl1 = unsafe { *ppidl };
-        if !pidl1.is_null() {
-            let mut buf = [0u16; MAX_PATH as usize + 1];
-            // SAFETY: `pidl1` is valid while `lock` is held, and `buf` holds at least `MAX_PATH`
-            // UTF-16 code units as required by `SHGetPathFromIDListW`.
-            let ok = unsafe { SHGetPathFromIDListW(pidl1, buf.as_mut_ptr()) };
-            if ok != 0 {
-                let p = path_from_wide_nul(&buf);
-                (!p.as_os_str().is_empty()).then_some(p)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    } else {
-        None
     };
+    if matches!(
+        event,
+        VolumeEvent::Arrived { media: false, .. } | VolumeEvent::Removed { media: false, .. }
+    ) {
+        // SAFETY: GetLogicalDrives takes no arguments.
+        state.last_drive_mask.set(unsafe { GetLogicalDrives() });
+    }
+    state.inbox.push(event);
+}
 
-    // SAFETY: unlocks the handle returned by `SHChangeNotification_Lock`.
-    unsafe { SHChangeNotification_Unlock(lock) };
-
-    let ev = event_id as u32;
-    if (ev & (SHCNE_DRIVEADD | SHCNE_DRIVEADDGUI)) != 0 {
-        // SAFETY: updates cached mask after handling an explicit drive arrival.
-        state.last_drive_mask.set(unsafe { GetLogicalDrives() });
-        let network = path.as_deref().is_some_and(|p| {
-            let w = wide_path(&ensure_trailing_backslash(p));
-            drive_type_of(&w) == Kind::Network
-        });
-        state.inbox.push(VolumeEvent::Arrived {
-            root: path,
-            media: false,
-            network,
-        });
-    } else if (ev & SHCNE_DRIVEREMOVED) != 0 {
-        // SAFETY: updates cached mask after handling an explicit drive removal.
-        state.last_drive_mask.set(unsafe { GetLogicalDrives() });
-        state.inbox.push(VolumeEvent::Removed {
-            root: path,
-            media: false,
-            network: false,
-        });
-    } else if (ev & SHCNE_MEDIAINSERTED) != 0 {
-        state.inbox.push(VolumeEvent::Arrived {
-            root: path,
-            media: true,
-            network: false,
-        });
-    } else if (ev & SHCNE_MEDIAREMOVED) != 0 {
-        state.inbox.push(VolumeEvent::Removed {
-            root: path,
-            media: true,
-            network: false,
-        });
-    } else if (ev & SHCNE_NETSHARE) != 0 {
-        // SAFETY: updates cached mask after handling a network share arrival.
-        state.last_drive_mask.set(unsafe { GetLogicalDrives() });
-        state.inbox.push(VolumeEvent::Arrived {
-            root: path,
-            media: false,
-            network: true,
-        });
-    } else if (ev & SHCNE_NETUNSHARE) != 0 {
-        // SAFETY: updates cached mask after handling a network share removal.
-        state.last_drive_mask.set(unsafe { GetLogicalDrives() });
-        state.inbox.push(VolumeEvent::Removed {
-            root: path,
-            media: false,
-            network: true,
-        });
-    } else if (ev & SHCNE_FREESPACE) != 0 {
-        state.inbox.push(VolumeEvent::Changed { root: path });
+/// `items` must be null or the still-locked output for a path-bearing Shell event.
+unsafe fn notification_path(items: *mut *mut ITEMIDLIST) -> Option<PathBuf> {
+    let slots = NonNull::new(items)?;
+    // SAFETY: ShlObj_core.h declares _Outptr_opt_result_buffer_(2) PIDLIST_ABSOLUTE **.
+    // Copy only slot zero, without assuming alignment or borrowing the unused second slot.
+    let first = NonNull::new(unsafe { slots.read_unaligned() })?;
+    let mut buf = [0u16; MAX_PATH as usize + 1];
+    // SAFETY: the first PIDL is live until unlock; the buffer holds at least MAX_PATH units.
+    if unsafe { SHGetPathFromIDListW(first.as_ptr(), buf.as_mut_ptr()) } == 0 {
+        None
+    } else {
+        let path = path_from_wide_nul(&buf);
+        (!path.as_os_str().is_empty()).then_some(path)
     }
 }
 
@@ -722,14 +669,7 @@ fn register_shell_notify(hwnd: HWND) -> u32 {
             fRecursive: 1,
         }
     };
-    let events = (SHCNE_DRIVEADD
-        | SHCNE_DRIVEADDGUI
-        | SHCNE_DRIVEREMOVED
-        | SHCNE_MEDIAINSERTED
-        | SHCNE_MEDIAREMOVED
-        | SHCNE_NETSHARE
-        | SHCNE_NETUNSHARE
-        | SHCNE_FREESPACE) as i32;
+    let events = shell::EVENTS as i32;
     let sources = SHCNRF_InterruptLevel | SHCNRF_ShellLevel | SHCNRF_NewDelivery;
     // SAFETY: `hwnd` is a valid window on this thread and `entry` lives for the call.
     let reg_id = unsafe { SHChangeNotifyRegister(hwnd, sources, events, WM_SHNOTIFY, 1, &entry) };
@@ -1021,5 +961,24 @@ impl Drop for Watcher {
                 PostMessageW(h.hwnd as HWND, WM_QUIT_WATCH, 0, 0);
             }
         }
+    }
+}
+
+#[test]
+fn shell_path_checks_both_nulls_and_copies_the_first_drive_pidl() {
+    use windows_sys::Win32::UI::Shell::ILCreateFromPathW;
+    let root = PathBuf::from(format!(r"{}\", std::env::var("SystemDrive").unwrap()));
+    let mut slots = [std::ptr::null_mut(); 2];
+    // SAFETY: initialize this test thread's apartment for Shell calls and
+    // balance it after releasing the PIDL. Only the live first slot is read.
+    unsafe {
+        assert_eq!(notification_path(std::ptr::null_mut()), None);
+        assert_eq!(notification_path(slots.as_mut_ptr()), None);
+        assert!(CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0);
+        slots[0] = ILCreateFromPathW(wide_path(&root).as_ptr());
+        let path = notification_path(slots.as_mut_ptr());
+        ILFree(slots[0]);
+        CoUninitialize();
+        assert_eq!(path, Some(root));
     }
 }

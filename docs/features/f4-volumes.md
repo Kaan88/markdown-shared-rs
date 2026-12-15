@@ -109,7 +109,10 @@ the `windows-sys` and `libc` crates already in `mdshared-app`.
     top-level message window listens to `WM_DEVICECHANGE` (`DBT_DEVICEARRIVAL`, `DBT_DEVICEREMOVECOMPLETE`, and
     `DBT_DEVNODES_CHANGED` diffed against the previous `GetLogicalDrives` mask before storing
     the new mask) plus `SHChangeNotifyRegister` (`CSIDL_DRIVES`, `SHCNRF_NewDelivery`) for drive,
-    media, network share and free-space notifications.
+    media, network share and free-space notifications. Drive, media and share paths are copied
+    while the notification is locked. Free-space notifications can describe a set of drives.
+    For these and combined events involving a subscribed change, the watcher reports
+    `Changed { root: None }` without trying to convert a path.
   - Linux: `poll(POLLPRI | POLLERR)` on `/proc/self/mountinfo` paired with a wakeup pipe for
     clean shutdown on drop, staying idle until the mount table changes.
   - macOS: polls `getfsstat(MNT_NOWAIT)` every two seconds on a background thread with a
@@ -142,7 +145,9 @@ In `mdshared_app::volumes` (requires `mdshared-app`'s default `full` feature):
   `NotResponding`, cancellation and worker-panic tests with fake probers; `EventInbox`
   deduplication and overflow coalescing) and Windows-only live tests (`enumerate_fast`,
   `VolumeProbe` + `PathVolumeQuery` resolving real drive space, file system and `\\?\Volume{...}\`
-  GUID, and `VolumeWatcher` hidden window start/drop).
+  GUID, and `VolumeWatcher` hidden window start/drop). Windows tests also round-trip a real
+  system drive PIDL, check null outputs and use a simulated lock to check path lifetime,
+  exactly-once release and the free-space and combined-event bypasses.
 - **Not run on Windows (compiled/checked only or left for CI):** Linux `linux.rs` (`statvfs`,
   `poll` on `/proc/self/mountinfo`) and macOS `macos.rs` (`getfsstat`, `statfs`, polling
   watcher) were not executed on Linux or macOS hosts; physical USB hot-plug, optical media
