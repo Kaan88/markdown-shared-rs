@@ -131,6 +131,7 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
   `Table::with_deferred_resize(true)` for flex on the last shown column after the first
   resize (`false` keeps the ordinary flex policy), `reset_edge` and `resize_key`]**
   [Feature note](features/l22-marquee.md).
+- `<merge>` **mdshared-ui** Six file manager icons, appended to `glyph::ALL`. **[opt-in: pass `glyph::{HOME, NEW_FOLDER, USB, GRID_VIEW, TREE_VIEW, TERMINAL}` to `Painter::icon`]** [File manager glyphs](features/mdfile-glyphs.md).
 
 ### 2026-12-14
 
