@@ -125,10 +125,20 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-15
 
+- `<merge>` **mdshared-ui** Lists can select rows by dragging from empty space, scroll at the
+  edges and preview the result. Table headers can restore a column by double click or resize
+  it with Shift+Left/Right. **[opt-in: `select::Marquee` and `draw_marquee`,
+  `Table::with_deferred_resize(true)` for flex on the last shown column after the first
+  resize (`false` keeps the ordinary flex policy), `reset_edge` and `resize_key`]**
+  [Feature note](features/l22-marquee.md).
 - `<merge>` **mdshared-ui** Six file manager icons, appended to `glyph::ALL`. **[opt-in: pass `glyph::{HOME, NEW_FOLDER, USB, GRID_VIEW, TREE_VIEW, TERMINAL}` to `Painter::icon`]** [File manager glyphs](features/mdfile-glyphs.md).
 
 ### 2026-12-14
 
+- `<merge>` **mdshared-ui** Leave the host window free for an application's own OLE drop target
+  and skip winit's `OleInitialize` call at window creation. The default is unchanged.
+  **[opt-in: `host::Config::new(title).winit_drop_target(false)`]** **[platform: Windows]**
+  [Feature note](features/host-winit-drop-target.md).
 - `<merge>` **mdshared-ui** New breadcrumb path bar module (`breadcrumb::PathBar`) with generic
   `(label, key)` segments, per-segment hit rects for drop targets, generation-tracked (`RequestId`)
   asynchronous chevron menus, middle collapse (`"…"`) or horizontal scroll with whole-segment
