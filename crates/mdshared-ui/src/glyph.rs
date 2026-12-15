@@ -194,6 +194,10 @@ pub const BULB: &str = "M5.5 10.5a4 4 0 1 1 5 0v1.5h-5zM6.5 14.5h3";
 /// Three boxes in a row joined by short lines: stages one after the other, a chain of
 /// effects or a pipeline. From mdmix.
 pub const CHAIN: &str = "M1.5 6h3.5v4H1.5zM6.25 6h3.5v4h-3.5zM11 6h3.5v4H11zM5 8h1.25M9.75 8H11";
+/// A five-pointed star: a favourite or bookmark toggle (e.g. `breadcrumb::PathBar`).
+pub const STAR: &str = "M8 2l1.5 4.1 4.4.2-3.4 2.7 1.1 4.2L8 10.8l-3.6 2.4 1.1-4.2-3.4-2.7 4.4-.2z";
+/// An arrow pointing up: go to the parent folder (the vertical twin of [`BACK`]).
+pub const ARROW_UP: &str = "M8 13V3M4 7l4-4 4 4";
 
 /// Every icon with its name, for the tests and the specimen sheet.
 pub const ALL: &[(&str, &str)] = &[
@@ -325,6 +329,8 @@ pub const ALL: &[(&str, &str)] = &[
     ("WAVE", WAVE),
     ("BULB", BULB),
     ("CHAIN", CHAIN),
+    ("STAR", STAR),
+    ("ARROW_UP", ARROW_UP),
 ];
 
 // ---- the tree's disclosure ---------------------------------------------------------------------
