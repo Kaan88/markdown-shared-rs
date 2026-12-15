@@ -12,6 +12,7 @@ motion ([ANIMATION.md](ANIMATION.md)).
 
 ## I want to ...
 
+- **Sort file names with “track 2” before “track 10”:** [`mdshared-app`'s `fmt::natural_cmp`](#application-plumbing-mdshared-app-mdshared-fetch) compares names without allocating, even for numbers too long to fit an integer.
 - **Port an application to the toolkit, or start a new one:** [PORTING.md](PORTING.md): the host or a loop of your own, the dependency lines and features, the rules every application keeps, what to use when, the order of work, testing, and a block for the application's AGENTS.md.
 - **Learn what changed since my pin (new opt-ins, deprecations, changes in behaviour):** [CHANGES.md](CHANGES.md), newest first; read it every time the pin moves ([PORTING.md, "Staying current"](PORTING.md#10-staying-current)).
 - **Drive the title row, tabs, command bar or side panes from your own sizes and corner radii, or draw a tab at a chosen y, with a chosen icon, no close button or a custom fill (CS5):** [`chrome::Metrics`, `chrome::TabStyle` and `pane::Metrics`](#widgets-mdshared-ui) with the `*_with` layout, hit-test and drawing functions; defaults match the built-in constants and existing functions draw unchanged ([features/cs5-chrome-pane-metrics.md](features/cs5-chrome-pane-metrics.md)).
@@ -508,7 +509,7 @@ No window system. All of it is usable from a test with a temporary folder.
 
 | Module | For | Start at |
 |---|---|---|
-| `fmt` | Sizes, counts, lengths of time, how long ago, dates, natural order of names | `size(bytes)`, `count(n)`, `duration(secs)`, `age(secs)` ("now", "5 min", "2 h", "3 d", "4 mo", "2 y"), `date`, `date_time(unix_secs, offset_minutes)`, `Civil::from_unix`, `natural_cmp` |
+| `fmt` | Sizes, counts, lengths of time, how long ago, dates, natural order of names without allocating | `size(bytes)`, `count(n)`, `duration(secs)`, `age(secs)` ("now", "5 min", "2 h", "3 d", "4 mo", "2 y"), `date`, `date_time(unix_secs, offset_minutes)`, `Civil::from_unix`, `natural_cmp` |
 | `settings` | The `key=value` settings file: sections, escaping, atomic save, the data folder | `default_settings_path`, `read`, `pairs`, `Writer::new(section)` with `line(key, value)` and `finish()`, `write_atomic`, `escape`, `encode_path` |
 | `paths`, `files` | One identity per file; regular-file opens; reading with change stamps and decoding; creating without replacing (no replace at the last instant either: a rename that refuses a taken name, else a hard link, else nothing written and `Unsupported`); replacing safely | `paths::same_path`, `canonical_or_absolute`, `tab_labels`, `open_regular` (requires `full` on Unix); `files::read_stable`, `read_bounded` (one read, never past a limit), `stamp`, `decode`, `create_new`, `replace` |
 | `recents`, `places` | The recent-files list; where the user was in each file | `Recents`, `Places` |

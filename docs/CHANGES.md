@@ -125,6 +125,8 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-15
 
+- `<merge>` **mdshared-app** `fmt::natural_cmp` compares numbered names without allocating
+  temporary strings and keeps the same sort order. **[behaviour change: faster name comparisons]**
 - `<merge>` **mdshared-app** Browse large folders with lossless OS names, link and
   placeholder flags, early rows and a worker-sorted snapshot. Large lists are
   released off the window thread. Handle `WouldBlock` on disposal or view queue
