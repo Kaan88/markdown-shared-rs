@@ -104,7 +104,10 @@ impl Plot {
     pub fn point(self, age: usize, value: f64) -> Option<(f32, f32)> {
         let r = self.area;
         let range = self.max - self.min;
-        if !value.is_finite()
+        if (self.intervals == 0 && age > 0)
+            || !r.right().is_finite()
+            || !r.bottom().is_finite()
+            || !value.is_finite()
             || !range.is_finite()
             || range <= 0.
             || !self.offset.is_finite()
@@ -164,7 +167,19 @@ pub fn draw_line(
         values
     };
     let clip = p.clip(bounds);
-    let mut path = Path::new();
+    let (l, t, r, b) = p.clip_dev();
+    if l >= r || t >= b {
+        p.restore(clip);
+        return;
+    }
+    // Retain the point just outside the left edge for the crossing segment,
+    // and a neighbour to distinguish a lone reading from a clipped run.
+    let pad = width.max(5.) + 1. / s;
+    let oldest = ((plot.area.right() - bounds.x + pad) as f64 / plot.area.w as f64
+        * plot.intervals as f64
+        + plot.offset)
+        .ceil() as usize;
+    let values = &values[values.len().saturating_sub(oldest.saturating_add(3))..];
     let mut lines = Vec::new();
     let mut previous = None;
     let points = |i: usize| {
@@ -172,12 +187,14 @@ pub fn draw_line(
         plot.point(values.len() - 1 - i, v)
             .filter(|&(x, y)| safe(x) && safe(y))
     };
+    let mut next = points(0);
     for (i, &v) in values.iter().enumerate() {
-        let Some((x, y)) = points(i) else {
+        let current = next;
+        next = points(i + 1);
+        let Some((x, y)) = current else {
             previous = None;
             continue;
         };
-        let next = points(i + 1);
         if previous.is_none() && next.is_none() {
             p.rbox(Rect::new(x - 2.5, y - 2.5, 5., 5.), 2.5, ink);
         }
@@ -187,15 +204,21 @@ pub fn draw_line(
                 continue;
             }
         }
-        path = if let Some((px, py)) = previous {
+        if let Some((px, py)) = previous {
             lines.push((px, py, x, y));
-            path.line_to(x, y)
-        } else {
-            path.move_to(x, y)
-        };
+        }
         previous = Some((x, y));
     }
     if !lines.is_empty() && !stroke(p, bounds, &lines, width, ink) {
+        let mut path = Path::new();
+        let mut last = None;
+        for (x, y, x2, y2) in lines {
+            if last != Some((x, y)) {
+                path = path.move_to(x, y);
+            }
+            path = path.line_to(x2, y2);
+            last = Some((x2, y2));
+        }
         p.stroke_path(&path, width, ink, 1.);
     }
     p.restore(clip);
@@ -207,62 +230,91 @@ fn stroke(
     width: f32,
     ink: Rgb,
 ) -> bool {
-    if lines.len() < 64 {
+    if lines.len() < 64 || width * p.scale < 1. {
         return false;
     }
     let (left, top, right, bottom) = p.dev_rect(bounds);
-    let w = right.saturating_sub(left) as usize;
-    let h = bottom.saturating_sub(top) as usize;
-    let size = w.saturating_mul(h);
-    if size == 0 || size > 4_194_304 {
-        return false;
+    let (l, t, r, b) = p.clip_dev();
+    let (l, t, r, b) = (left.max(l), top.max(t), right.min(r), bottom.min(b));
+    if l >= r || t >= b {
+        return true;
     }
+    let w = (r - l) as usize;
+    let size = w.saturating_mul((b - t) as usize);
+    // Choose one backend for the entire plot, even across separate damage draws.
+    // Budget before allocating or computing distances. Only the dirty pixels
+    // need a mask; a small clip must not change the stroke at its boundary.
     let s = p.scale;
     let (ox, oy) = p.origin();
     let radius = width * s * 0.5 + 0.5;
-    // Accumulate maximum coverage before painting: no dark seams at joins,
-    // and the painter can still take over if the work budget is exceeded.
-    let mut mask = vec![0u8; size];
-    let mut touched = Vec::with_capacity((w * 6).min(size));
-    let mut budget = 2_000_000;
+    let mut budget = 2_000_000usize;
     for &(x, y, x2, y2) in lines {
-        let ax = x * s + (ox - left) as f32;
-        let ay = y * s + (oy - top) as f32;
-        let bx = x2 * s + (ox - left) as f32;
-        let by = y2 * s + (oy - top) as f32;
-        let dx = bx - ax;
-        let dy = by - ay;
-        let inv = 1. / (dx * dx + dy * dy).max(f32::EPSILON);
-        let x0 = ((ax.min(bx) - radius) as usize).min(w);
-        let x1 = (((ax.max(bx) + radius).ceil()) as usize).min(w);
-        let y0 = ((ay.min(by) - radius) as usize).min(h);
-        let y1 = (((ay.max(by) + radius).ceil()) as usize).min(h);
-        let cost = (x1 - x0) * (y1 - y0);
+        let dx = (x2 - x).abs() * s;
+        let dy = (y2 - y).abs() * s;
+        let rows = (dy + 2. * radius + 2.).ceil() as usize;
+        let span = if dy > 0. {
+            dx.min(2. * radius * dx / dy)
+        } else {
+            dx
+        };
+        let cols = (span + 2. * radius + 2.).ceil() as usize;
+        let cost = rows.saturating_mul(cols);
         if cost > budget {
             return false;
         }
         budget -= cost;
-        for row in y0..y1 {
-            let ry = row as f32 + 0.5 - ay;
-            for col in x0..x1 {
-                let rx = col as f32 + 0.5 - ax;
-                let t = ((rx * dx + ry * dy) * inv).clamp(0., 1.);
-                let (u, v) = (rx - t * dx, ry - t * dy);
-                let coverage = ((radius - (u * u + v * v).sqrt()) * 255. + 0.5) as u8;
-                let i = row * w + col;
-                if coverage > mask[i] {
-                    if mask[i] == 0 {
-                        touched.push(i);
-                    }
-                    mask[i] = coverage;
+    }
+    // Process the same mask in strips for very large charts.
+    if w > 4_194_304 {
+        return false;
+    }
+    let strip = (4_194_304 / w).min((b - t) as usize);
+    let mut mask = vec![0u8; size.min(w * strip)];
+    for first in (t..b).step_by(strip) {
+        let end = b.min(first.saturating_add(strip as i32));
+        let mask = &mut mask[..w * (end - first) as usize];
+        if first != t {
+            mask.fill(0);
+        }
+        for &(x, y, x2, y2) in lines {
+            let ax = x * s + ox as f32;
+            let ay = y * s + oy as f32;
+            let bx = x2 * s + ox as f32;
+            let by = y2 * s + oy as f32;
+            if ax.min(bx) - radius >= r as f32 || ax.max(bx) + radius <= l as f32 {
+                continue;
+            }
+            let dx = bx - ax;
+            let dy = by - ay;
+            let inv = 1. / (dx * dx + dy * dy).max(f32::EPSILON);
+            let y0 = first.max((ay.min(by) - radius).floor() as i32);
+            let y1 = end.min((ay.max(by) + radius).ceil() as i32);
+            for row in y0..y1 {
+                let ry = row as f32 + 0.5 - ay;
+                // Only this part of the segment lies within a radius of the row.
+                let (a, b) = if dy.abs() > radius {
+                    let mid = ry / dy;
+                    let pad = radius / dy.abs();
+                    (
+                        ax + dx * (mid - pad).clamp(0., 1.),
+                        ax + dx * (mid + pad).clamp(0., 1.),
+                    )
+                } else {
+                    (ax, bx)
+                };
+                let x0 = l.max((a.min(b) - radius).floor() as i32);
+                let x1 = r.min((a.max(b) + radius).ceil() as i32);
+                for col in x0..x1 {
+                    let rx = col as f32 + 0.5 - ax;
+                    let u = ((rx * dx + ry * dy) * inv).clamp(0., 1.);
+                    let (vx, vy) = (rx - u * dx, ry - u * dy);
+                    let coverage = ((radius - (vx * vx + vy * vy).sqrt()) * 255. + 0.5) as u8;
+                    let i = (row - first) as usize * w + (col - l) as usize;
+                    mask[i] = mask[i].max(coverage);
                 }
             }
         }
-    }
-    for i in touched {
-        let x = left + (i % w) as i32;
-        let y = top + (i / w) as i32;
-        p.fill_dev(x, y, x + 1, y + 1, ink, mask[i] as f32 / 255.);
+        p.blend_mask(l, first, w, mask, ink, 1.);
     }
     true
 }
@@ -348,13 +400,64 @@ mod tests {
     }
 
     #[test]
+    fn zero_span_and_overflow_reject_nonexistent_points() {
+        let plot = Plot {
+            area: Rect::new(0., 0., 32., 32.),
+            min: 0.,
+            max: 1.,
+            offset: 0.,
+            intervals: 0,
+        };
+        assert!(plot.point(1, 0.).is_none());
+        assert!(
+            Plot {
+                area: Rect::new(f32::MAX, 0., f32::MAX, 32.),
+                intervals: 1,
+                ..plot
+            }
+            .point(1, 1.)
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn dense_lines_keep_frost_and_hairlines_use_the_painter() {
+        let mut image = Bitmap::new(100, 50);
+        for pixel in image.pixels.as_chunks_mut::<4>().0 {
+            pixel[3] = crate::frost::MARK;
+        }
+        let area = Rect::new(0., 0., 100., 50.);
+        let lines: Vec<_> = (0..90)
+            .map(|i| (i as f32, 20.5, i as f32 + 1., 20.5))
+            .collect();
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut image, &mut gfx, 1.);
+        assert!(stroke(&mut p, area, &lines, 2., LIGHT.accent));
+        assert!(
+            image
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[3] == crate::frost::MARK)
+        );
+        assert!(!stroke(
+            &mut Painter::new(&mut image, &mut gfx, 1.),
+            area,
+            &lines,
+            0.1,
+            LIGHT.accent
+        ));
+    }
+
+    #[test]
     fn the_dense_fallback_never_leaves_a_partial_stroke() {
         let mut img = Bitmap::new(240, 120);
         let mut gfx = Gfx::new();
         let area = Rect::new(0., 0., 240., 120.);
         let before = img.pixels.clone();
         let mut segments = vec![(1., 1., 2., 2.)];
-        segments.extend([(0., 0., 239., 119.); 100]);
+        segments.extend([(0., 0., 239., 119.); 3000]);
         assert!(!stroke(
             &mut Painter::new(&mut img, &mut gfx, 1.),
             area,
