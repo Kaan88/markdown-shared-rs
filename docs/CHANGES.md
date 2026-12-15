@@ -123,17 +123,21 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-15
+
+- `<merge>` **mdshared-ui** Lists can select rows by dragging from empty space, scroll at the
+  edges and preview the result. Table headers can restore a column by double click or resize
+  it with Shift+Left/Right. **[opt-in: `select::Marquee` and `draw_marquee`,
+  `Table::with_deferred_resize(true)` for flex on the last shown column after the first
+  resize (`false` keeps the ordinary flex policy), `reset_edge` and `resize_key`]**
+  [Feature note](features/l22-marquee.md).
+
 ### 2026-12-14
 
-- `<merge>` **mdshared-app** adds the `volumes` module (roadmap F4) for mounted drives and volumes: fast local
-  enumeration (`enumerate_fast`), bounded first-frame cache format (`encode_cache`/`decode_cache`,
-  `write_cache`/`read_cache`, `seed_from_cache`, capped at 256 entries / 256 KiB), process-wide
-  bounded & deduplicated deadline worker probes (`VolumeProbe`, `PathVolumeQuery`, with a local
-  reserve so dead network or optical drives report `ProbeStatus::NotResponding` without blocking
-  or starving local drives; Windows volume GUID paths and `WNetGetConnectionW` UNC targets), and
-  opt-in non-blocking arrival/removal notifications (`VolumeWatcher`, never started implicitly;
-  reports background init failure via `VolumeEvent::WatcherFailed`). **[opt-in:
-  `mdshared_app::volumes` (requires default `full` feature)]** [Feature note](features/f4-volumes.md).
+- `<merge>` **mdshared-ui** Leave the host window free for an application's own OLE drop target
+  and skip winit's `OleInitialize` call at window creation. The default is unchanged.
+  **[opt-in: `host::Config::new(title).winit_drop_target(false)`]** **[platform: Windows]**
+  [Feature note](features/host-winit-drop-target.md).
 - `<merge>` **mdshared-ui** New breadcrumb path bar module (`breadcrumb::PathBar`) with generic
   `(label, key)` segments, per-segment hit rects for drop targets, generation-tracked (`RequestId`)
   asynchronous chevron menus, middle collapse (`"…"`) or horizontal scroll with whole-segment
@@ -146,6 +150,15 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
   `glyph::{STAR, ARROW_UP}`.
   **[opt-in: `mdshared_ui::breadcrumb::PathBar`]**
   [Feature note](features/l6-breadcrumb-pathbar.md).
+- `<merge>` **mdshared-app** adds the `volumes` module (roadmap F4) for mounted drives and volumes: fast local
+  enumeration (`enumerate_fast`), bounded first-frame cache format (`encode_cache`/`decode_cache`,
+  `write_cache`/`read_cache`, `seed_from_cache`, capped at 256 entries / 256 KiB), process-wide
+  bounded & deduplicated deadline worker probes (`VolumeProbe`, `PathVolumeQuery`, with a local
+  reserve so dead network or optical drives report `ProbeStatus::NotResponding` without blocking
+  or starving local drives; Windows volume GUID paths and `WNetGetConnectionW` UNC targets), and
+  opt-in non-blocking arrival/removal notifications (`VolumeWatcher`, never started implicitly;
+  reports background init failure via `VolumeEvent::WatcherFailed`). **[opt-in:
+  `mdshared_app::volumes` (requires default `full` feature)]** [Feature note](features/f4-volumes.md).
 
 - **mdshared-ui**. Frosted menus can show pointer hover with just the usual fading fill. Keyboard
   highlights retain the low-contrast cue. **[opt-in: `Glass::with_pointer_hover_fill_only()`]**

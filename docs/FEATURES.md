@@ -82,6 +82,7 @@ requests adding different features do not touch the same lines.
 - [host-background.md](features/host-background.md): A host window kept in the background (`host::Config::background`)
 - [host-present-result.md](features/host-present-result.md): Each frame's present result: its number, success or failure, the Windows reveal's result (`host::Presented`, `App::presented`, `Cx::next_frame`, `Cx::last_present`)
 - [host-release-when-hidden.md](features/host-release-when-hidden.md): Giving back buffers and caches while a window is minimized or hidden (`host`)
+- [host-winit-drop-target.md](features/host-winit-drop-target.md) covers disabling winit's OLE drop target on Windows (`host::Config::winit_drop_target`).
 - [html-md-rich-text-paste.md](features/html-md-rich-text-paste.md): Rich text pasted as Markdown (`html_md`, `clipboard_html`)
 - [i14-signed-run-records.md](features/i14-signed-run-records.md): Signed run records: undo acts only on a record this account wrote (`runs`, `moves`)
 - [i14-undo-folder-link-refused.md](features/i14-undo-folder-link-refused.md): Undo of an unsigned run holds the library folder from before its plan, and on Unix refuses a link under a folder's name (review A1, A2)
@@ -139,6 +140,7 @@ requests adding different features do not touch the same lines.
 - [l18-cx-gfx-framed-field.md](features/l18-cx-gfx-framed-field.md): The window's Gfx in events, and a framed field that redraws only itself
 - [l2-sections-append.md](features/l2-sections-append.md): Rows added to and removed from a sectioned list without a rebuild (`sections`)
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
+- [l22-marquee.md](features/l22-marquee.md): Rubber-band selection over rows and column sizing by double click or keyboard
 - [l4-table-column-chooser.md](features/l4-table-column-chooser.md): A table's columns hidden, shown and moved by the user, with a header menu, a title drag and the settings line (`table`)
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
 - [l6-breadcrumb-pathbar.md](features/l6-breadcrumb-pathbar.md): Breadcrumb path bar with async chevron menus, middle collapse or horizontal scroll, optional Up/Star, inline edit and completions (`breadcrumb`)
