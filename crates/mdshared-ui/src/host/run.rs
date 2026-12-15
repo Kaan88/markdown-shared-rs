@@ -1720,6 +1720,17 @@ pub(super) fn file_event(event: WindowEvent) -> Option<Event> {
     }
 }
 
+#[cfg(windows)]
+pub(super) fn windows_attributes(
+    attrs: winit::window::WindowAttributes,
+    config: &Config,
+) -> winit::window::WindowAttributes {
+    use winit::platform::windows::WindowAttributesExtWindows;
+    attrs
+        .with_undecorated_shadow(true)
+        .with_drag_and_drop(config.winit_drop_target)
+}
+
 impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.win.is_some() {
@@ -1730,8 +1741,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             self.gtk_pump_work = true;
         }
         let c = &self.config;
-        #[allow(unused_mut)]
-        let mut attrs = Window::default_attributes()
+        let attrs = Window::default_attributes()
             .with_title(c.title.clone())
             .with_decorations(false)
             .with_visible(false)
@@ -1743,10 +1753,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
                 f64::from(c.min_size.1),
             ));
         #[cfg(windows)]
-        {
-            use winit::platform::windows::WindowAttributesExtWindows;
-            attrs = attrs.with_undecorated_shadow(true);
-        }
+        let attrs = windows_attributes(attrs, c);
         let attrs = window::identify(attrs, &c.app_id, c.icon_png);
         // Linux with `host-shadow`: transparent and grown by the margin on the client route.
         let asked = attrs.inner_size;

@@ -123,8 +123,21 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-15
+
+- `<merge>` **mdshared-ui** Lists can select rows by dragging from empty space, scroll at the
+  edges and preview the result. Table headers can restore a column by double click or resize
+  it with Shift+Left/Right. **[opt-in: `select::Marquee` and `draw_marquee`,
+  `Table::with_deferred_resize(true)` for flex on the last shown column after the first
+  resize (`false` keeps the ordinary flex policy), `reset_edge` and `resize_key`]**
+  [Feature note](features/l22-marquee.md).
+
 ### 2026-12-14
 
+- `<merge>` **mdshared-ui** Leave the host window free for an application's own OLE drop target
+  and skip winit's `OleInitialize` call at window creation. The default is unchanged.
+  **[opt-in: `host::Config::new(title).winit_drop_target(false)`]** **[platform: Windows]**
+  [Feature note](features/host-winit-drop-target.md).
 - `<merge>` **mdshared-ui** Chrome (title row, tabs, command bar, caption buttons) and side panes accept
   caller-supplied sizes and corner radii through `chrome::Metrics` and `pane::Metrics` (both
   constructible from `tokens::Sizes` via `from_sizes` / `with_sizes`), and tabs accept per-tab

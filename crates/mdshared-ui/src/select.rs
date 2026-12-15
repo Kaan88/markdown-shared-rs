@@ -1,6 +1,6 @@
 //! Which rows of a list are selected, and how clicks and keys change that: one row, several
-//! with Ctrl, a run with Shift; and finding a row by typing the start of its name. State and
-//! arithmetic only. It draws nothing, holds no rows and no labels (rows are indices, as in
+//! with Ctrl, a run with Shift; and finding a row by typing the start of its name. Apart from
+//! [`draw_marquee`] this is state and arithmetic only. It holds no rows and no labels (rows are indices, as in
 //! [`rows`](crate::rows) and [`grid`](crate::grid)), and reads no clock: the caller passes the
 //! time of a key.
 //!
@@ -14,9 +14,12 @@
 //!   anchor to the new row;
 //! - the anchor is where the last plain or Ctrl click, or the last unshifted key, landed.
 //!
-//! Deliberately not here: drag and drop, the rubber band's rectangle (that is geometry:
-//! [`Rows::band`](crate::rows::Rows::band) and [`Grid::band`](crate::grid::Grid::band) give the
-//! rows under one, and [`Selection::set_band`] takes them), and any notion of what a row is.
+//! [`Marquee`] handles a rubber band over equal-height rows. For a grid use
+//! [`Grid::band`](crate::grid::Grid::band) and [`Selection::set_band`].
+//! Deliberately not here: drag and drop, and any notion of what a row contains.
+
+mod marquee;
+pub use marquee::{Marquee, draw_marquee};
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
