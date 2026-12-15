@@ -123,6 +123,10 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-15
+
+- `<merge>` **mdshared-ui** Six file manager icons, appended to `glyph::ALL`. **[opt-in: pass `glyph::{HOME, NEW_FOLDER, USB, GRID_VIEW, TREE_VIEW, TERMINAL}` to `Painter::icon`]** [File manager glyphs](features/mdfile-glyphs.md).
+
 ### 2026-12-14
 
 - `<merge>` **mdshared-ui** New breadcrumb path bar module (`breadcrumb::PathBar`) with generic

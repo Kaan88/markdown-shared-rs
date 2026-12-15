@@ -198,6 +198,19 @@ pub const CHAIN: &str = "M1.5 6h3.5v4H1.5zM6.25 6h3.5v4h-3.5zM11 6h3.5v4H11zM5 8
 pub const STAR: &str = "M8 2l1.5 4.1 4.4.2-3.4 2.7 1.1 4.2L8 10.8l-3.6 2.4 1.1-4.2-3.4-2.7 4.4-.2z";
 /// An arrow pointing up: go to the parent folder (the vertical twin of [`BACK`]).
 pub const ARROW_UP: &str = "M8 13V3M4 7l4-4 4 4";
+/// A house for the Home location.
+pub const HOME: &str = "M2.5 7.5L8 2.5l5.5 5v6H10v-4H6v4H2.5z";
+/// A folder with a plus sign in its lower right corner.
+pub const NEW_FOLDER: &str = "M1.5 4a1 1 0 0 1 1-1h3.2l1.5 1.5h6.3a1 1 0 0 1 1 1V8M8 13H2.500a1 1 0 0 1-1-1V4M12 10.500v4M10 12.500h4";
+/// A USB stick with its plug at the top.
+pub const USB: &str = "M5.5 6h5v8h-5zM6.5 6V2.5h3V6";
+/// Four tiles for the grid view, beside [`OUTLINE`] for a list and [`TREE_VIEW`] for a tree.
+pub const GRID_VIEW: &str =
+    "M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z";
+/// A parent and two indented rows for the tree view.
+pub const TREE_VIEW: &str = "M2.5 3.5h6M5.5 8h8M5.5 12.5h8M3.5 3.5v9h2M3.5 8h2";
+/// A terminal window with a prompt and cursor.
+pub const TERMINAL: &str = "M2 3h12a.5 .5 0 0 1 .5 .5v9a.5 .5 0 0 1-.5 .5H2a.5 .5 0 0 1-.5-.5v-9A.5 .5 0 0 1 2 3zM4.500 6.500L6.500 8.500 4.500 10.500M8 10.500h3.500";
 
 /// Every icon with its name, for the tests and the specimen sheet.
 pub const ALL: &[(&str, &str)] = &[
@@ -331,6 +344,12 @@ pub const ALL: &[(&str, &str)] = &[
     ("CHAIN", CHAIN),
     ("STAR", STAR),
     ("ARROW_UP", ARROW_UP),
+    ("HOME", HOME),
+    ("NEW_FOLDER", NEW_FOLDER),
+    ("USB", USB),
+    ("GRID_VIEW", GRID_VIEW),
+    ("TREE_VIEW", TREE_VIEW),
+    ("TERMINAL", TERMINAL),
 ];
 
 // ---- the tree's disclosure ---------------------------------------------------------------------
