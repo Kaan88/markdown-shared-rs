@@ -140,6 +140,7 @@ requests adding different features do not touch the same lines.
 - [l18-cx-gfx-framed-field.md](features/l18-cx-gfx-framed-field.md): The window's Gfx in events, and a framed field that redraws only itself
 - [l2-sections-append.md](features/l2-sections-append.md): Rows added to and removed from a sectioned list without a rebuild (`sections`)
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
+- [l22-marquee.md](features/l22-marquee.md): Rubber-band selection over rows and column sizing by double click or keyboard
 - [l4-table-column-chooser.md](features/l4-table-column-chooser.md): A table's columns hidden, shown and moved by the user, with a header menu, a title drag and the settings line (`table`)
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
 - [l6-breadcrumb-pathbar.md](features/l6-breadcrumb-pathbar.md): Breadcrumb path bar with async chevron menus, middle collapse or horizontal scroll, optional Up/Star, inline edit and completions (`breadcrumb`)
