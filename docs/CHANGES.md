@@ -123,6 +123,13 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-15
+
+- `<merge>` **mdshared-app** Browse large folders with lossless OS names, link and
+  placeholder flags, early rows and a worker-sorted snapshot. Large lists are
+  released off the window thread. **[opt-in: `dirlist::CompactRead::start` with
+  `CompactView`, `BatchOptions` and `StreamHooks`]** [Feature note](features/f1b-dirlist-compact.md).
+
 ### 2026-12-14
 
 - `<merge>` **mdshared-app** `dirlist::FolderRead` can stream usable entry batches (bounded by entry

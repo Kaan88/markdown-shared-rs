@@ -13,7 +13,9 @@
 //!   full listing is ready;
 //! - [`Listing`] holds what was read and answers the questions a list asks (how many rows, the
 //!   entry of a row, the row of an entry) without touching the disk;
-//! - [`Entry::at`] reads one path's details, for a change the watcher reports by path.
+//! - [`Entry::at`] reads one path's details, for a change the watcher reports by path;
+//! - [`CompactRead`] streams immutable [`CompactListing`] snapshots and prepares the
+//!   final view on its worker for applications browsing large folders.
 //!
 //! The application owns the events and the selection. Every method of [`Listing`] that changes
 //! the rows returns a [`Remap`], which says where each old row went; the application hands it to
@@ -259,6 +261,11 @@ fn read_with(
 
 mod folder_read;
 pub use folder_read::{BatchOptions, FolderRead, ReadEvent, ReadId, StreamHooks};
+mod compact;
+pub use compact::{
+    Attributes, CompactBatches, CompactEntry, CompactEvent, CompactListing, CompactRead,
+    CompactView, ReparseKind,
+};
 
 /// The column a list is sorted by.
 ///
