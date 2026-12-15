@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 static NEXT_READ_ID: AtomicU64 = AtomicU64::new(1);
 
-fn next_read_id() -> ReadId {
+pub(super) fn next_read_id() -> ReadId {
     ReadId(NEXT_READ_ID.fetch_add(1, AtomicOrdering::Relaxed))
 }
 
@@ -141,7 +141,7 @@ impl Default for BatchOptions {
 /// [`FolderRead::start_streaming_with`]. Keeping hooks in a builder struct with private fields
 /// lets future lifecycle hooks be added without changing `start_streaming_with`'s signature.
 pub struct StreamHooks {
-    on_worker_start: Option<Box<dyn FnOnce() -> Box<dyn Any> + Send>>,
+    pub(super) on_worker_start: Option<Box<dyn FnOnce() -> Box<dyn Any> + Send>>,
 }
 
 impl StreamHooks {

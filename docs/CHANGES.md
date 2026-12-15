@@ -125,6 +125,11 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-15
 
+- `<merge>` **mdshared-app** Browse large folders with lossless OS names, link and
+  placeholder flags, early rows and a worker-sorted snapshot. Large lists are
+  released off the window thread. Handle `WouldBlock` on disposal or view queue
+  saturation and cancel superseded `ViewJob`s. **[opt-in: `dirlist::CompactRead::start` with
+  `CompactView`, `BatchOptions` and `StreamHooks`]** [Feature note](features/f1b-dirlist-compact.md).
 - `<merge>` **mdshared-ui** Lists can select rows by dragging from empty space, scroll at the
   edges and preview the result. Table headers can restore a column by double click or resize
   it with Shift+Left/Right. **[opt-in: `select::Marquee` and `draw_marquee`,

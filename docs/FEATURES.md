@@ -68,6 +68,7 @@ requests adding different features do not touch the same lines.
 - [dropdown-menubutton-input-event.md](features/dropdown-menubutton-input-event.md): One call routes a window event through a `Dropdown` or a `MenuButton` (`Dropdown::input_event`, `MenuButton::input_event`)
 - [e1-thin-meter-outline.md](features/e1-thin-meter-outline.md): An opt-in outside ring for a thin progress meter in high contrast
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
+- [f1b-dirlist-compact.md](features/f1b-dirlist-compact.md): Compact folder snapshots, worker-prepared views and background disposal (`dirlist::CompactRead`)
 - [f1b-dirlist-stream-batches.md](features/f1b-dirlist-stream-batches.md): Opt-in incremental batch streaming from `dirlist::FolderRead` with `ReadId`, coalesced wakes and bounded backpressure
 - [f2-dirwatch.md](features/f2-dirwatch.md): A watcher that says what changed (`dirwatch`)
 - [f4-volumes.md](features/f4-volumes.md): Mounted drives and volumes with non-blocking probes, caching and arrival/removal notifications (`volumes`)
