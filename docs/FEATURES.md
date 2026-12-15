@@ -141,6 +141,7 @@ requests adding different features do not touch the same lines.
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
 - [l4-table-column-chooser.md](features/l4-table-column-chooser.md): A table's columns hidden, shown and moved by the user, with a header menu, a title drag and the settings line (`table`)
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
+- [l6-breadcrumb-pathbar.md](features/l6-breadcrumb-pathbar.md): Breadcrumb path bar with async chevron menus, middle collapse or horizontal scroll, optional Up/Star, inline edit and completions (`breadcrumb`)
 - [library-sort-ages-manual.md](features/library-sort-ages-manual.md): The notes library sorted by name, change, open or creation time or by hand, kept with the library; a note's age for the pane (`library::order`, `library::times`, `fmt::age`)
 - [list-pictures.md](features/list-pictures.md): Pictures inside list items capped at min(item text width, 400 px), and a click that names a picture and gives it whole (`DocumentRenderer::set_list_picture_cap`, `Hit::image`, `image_pixels`; in an editor's preview `Request::Pictures` and `Update::picture`)
 - [macos-guarded-identity.md](features/macos-guarded-identity.md): A guarded macOS update keeps a bundle that replaced its own (`updater::Guarded`)
