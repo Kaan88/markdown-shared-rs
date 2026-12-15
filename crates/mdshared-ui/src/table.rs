@@ -36,6 +36,7 @@
 //! the header and the rows a rectangle whose left edge is moved by the scroll) or clips it.
 
 mod chooser;
+mod resize;
 mod rows;
 
 pub use chooser::{ColumnChoice, HeaderRelease, MOVE_THRESHOLD, TitleMove, draw_header_move};
@@ -195,6 +196,7 @@ pub struct Table {
     arranged: bool,
     /// A title held by the pointer ([`Table::press_movable`]).
     title: Option<chooser::TitleDrag>,
+    resize: resize::Policy,
 }
 
 impl Table {
@@ -214,6 +216,7 @@ impl Table {
             table_w: 0.0,
             arranged: false,
             title: None,
+            resize: resize::Policy::Immediate,
         };
         t.layout(0.0);
         t
@@ -246,6 +249,11 @@ impl Table {
     pub fn layout(&mut self, view_w: f32) -> f32 {
         self.view_w = view_w;
         let shown: Vec<usize> = self.shown().collect();
+        if matches!(self.resize, resize::Policy::Last { .. }) {
+            for (k, column) in self.columns.iter_mut().enumerate() {
+                column.flex = if Some(&k) == shown.last() { 1.0 } else { 0.0 };
+            }
+        }
         let cols: Vec<&Column> = shown.iter().map(|&k| &self.columns[k]).collect();
         let mut widths: Vec<f32> = cols
             .iter()
@@ -259,7 +267,9 @@ impl Table {
                     *w += spare * clean(c.flex) / shares;
                 }
             }
-        } else if spare < 0.0 {
+        } else if spare < 0.0
+            && !matches!(self.resize, resize::Policy::Last { floor: Some(k) } if shown.last() == Some(&k))
+        {
             // Taken in rounds: a column that reaches its minimum drops out and the others
             // give more.
             let mut missing = -spare;
@@ -333,7 +343,8 @@ impl Table {
 
     /// What the point is on in the header drawn at `header` (`header.x` is the table's left
     /// edge, as for [`cell`](Self::cell)): an edge that can be dragged, within
-    /// [`EDGE_GRIP`] of it on either side, before a title; `None` outside the header's height
+    /// [`EDGE_GRIP`] of it on either side (3.5 px with the opt-in last-column policy),
+    /// before a title; `None` outside the header's height
     /// or past the last column. While an edge is in hand the answer is that edge wherever the
     /// pointer is, so the cursor does not flicker during a drag.
     pub fn hit(&self, header: Rect, x: f32, y: f32) -> Option<HeaderHit> {
@@ -352,7 +363,7 @@ impl Table {
         let edge = (self.spans.iter().enumerate())
             .filter(|(k, _)| self.columns[*k].resizable && !self.hidden[*k])
             .map(|(k, s)| (k, (at - (s.x + s.w)).abs()))
-            .filter(|(_, d)| *d <= EDGE_GRIP)
+            .filter(|(_, d)| *d <= self.resize.grip())
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((k, _)) = edge {
             return Some(HeaderHit::Edge(k));
@@ -364,12 +375,21 @@ impl Table {
     /// returns that edge); on a title it changes nothing and returns the title, for the caller
     /// to remember until the release.
     ///
-    /// Taking hold of an edge makes every column's own width what it is laid out at just now,
+    /// Unless [`with_deferred_resize`](Self::with_deferred_resize) is set, taking hold
+    /// of an edge makes every column's own width what it is laid out at just now,
     /// and takes the flex from the column whose edge it is: from here on that column is as
     /// wide as the user made it, and the spare width goes to the others.
     pub fn press(&mut self, header: Rect, x: f32, y: f32) -> Option<HeaderHit> {
         let hit = self.hit(header, x, y)?;
         if let HeaderHit::Edge(k) = hit {
+            if self.resize != resize::Policy::Immediate {
+                self.drag = Some(Drag {
+                    column: k,
+                    from_x: x,
+                    from_w: self.spans[k].w,
+                });
+                return Some(hit);
+            }
             // A hidden column keeps the width it had, for when it comes back.
             for ((c, s), hidden) in self.columns.iter_mut().zip(&self.spans).zip(&self.hidden) {
                 if !hidden {
@@ -397,6 +417,9 @@ impl Table {
         // No pointer position is no move (NaN would otherwise give the minimum).
         if !x.is_finite() {
             return false;
+        }
+        if self.resize != resize::Policy::Immediate {
+            return self.resize_to(d.column, d.from_w + (x - d.from_x));
         }
         let c = &mut self.columns[d.column];
         let w = (d.from_w + (x - d.from_x)).round().max(clean(c.min));
