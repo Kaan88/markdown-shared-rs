@@ -135,6 +135,16 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
+- `<merge>` **mdshared-app** `dirlist::FolderRead` can stream usable entry batches (bounded by entry
+  count, a best-effort time slice checked between filesystem reads, and bounded pending-batch
+  backpressure with coalesced wakes) and mid-read errors while reading a folder, tagged with a
+  unique `ReadId` so callers can drop events from superseded reads, followed by
+  `ReadEvent::Complete` once the full listing is ready for `take` / `take_checked`. Callers
+  that wrap worker-thread blocking OS calls (such as per-server concurrency permits or
+  `CancelSynchronousIo` thread registration) can supply a worker-scoped RAII guard via
+  `StreamHooks::on_worker_start`. **[opt-in: `FolderRead::start_streaming(dir, BatchOptions,
+  wake)`, `FolderRead::start_streaming_with(dir, BatchOptions, wake, StreamHooks)` and
+  `FolderRead::take_events`]** [Feature note](features/f1b-dirlist-stream-batches.md).
 - `<merge>` **mdshared-ui** Leave the host window free for an application's own OLE drop target
   and skip winit's `OleInitialize` call at window creation. The default is unchanged.
   **[opt-in: `host::Config::new(title).winit_drop_target(false)`]** **[platform: Windows]**
