@@ -125,6 +125,19 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
+- `<merge>` **mdshared-ui** New breadcrumb path bar module (`breadcrumb::PathBar`) with generic
+  `(label, key)` segments, per-segment hit rects for drop targets, generation-tracked (`RequestId`)
+  asynchronous chevron menus, middle collapse (`"…"`) or horizontal scroll with whole-segment
+  resting alignment and keyboard-reachable leading/trailing overflow indicators,
+  `with_fit_content` space reporting for adjacent controls, optional Up and Star buttons (off by
+  default), `menu_key`/`edit_menu_key`, `layout_mut`/`layout_with_mut` and `reconcile`, unified
+  `Sizes` via `with_sizes`, inline `TextField`/`FieldInput` editing (`set_field_text`, IME preedit
+  handling, query-and-generation-tracked async completions), an explicit extra row and message
+  line, `a11y` nodes + `activate_a11y` (including `FieldInput` edit-menu cascade), and
+  `glyph::{STAR, ARROW_UP}`.
+  **[opt-in: `mdshared_ui::breadcrumb::PathBar`]**
+  [Feature note](features/l6-breadcrumb-pathbar.md).
+
 - **mdshared-ui**. Frosted menus can show pointer hover with just the usual fading fill. Keyboard
   highlights retain the low-contrast cue. **[opt-in: `Glass::with_pointer_hover_fill_only()`]**
   [Feature note](features/menu-glass-pointer-hover.md).
