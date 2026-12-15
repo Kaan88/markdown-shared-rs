@@ -69,6 +69,7 @@ requests adding different features do not touch the same lines.
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
 - [f1b-dirlist-stream-batches.md](features/f1b-dirlist-stream-batches.md): Opt-in incremental batch streaming from `dirlist::FolderRead` with `ReadId`, coalesced wakes and bounded backpressure
 - [f2-dirwatch.md](features/f2-dirwatch.md): A watcher that says what changed (`dirwatch`)
+- [f4-volumes.md](features/f4-volumes.md): Mounted drives and volumes with non-blocking probes, caching and arrival/removal notifications (`volumes`)
 - [fable-d-review-fixes.md](features/fable-d-review-fixes.md): Property-grid, submenu, updater and library-pinning review fixes
 - [fable-f-end-tolerance.md](features/fable-f-end-tolerance.md): Feed keeps following within the half-pixel end tolerance
 - [fable-f-follow-up.md](features/fable-f-follow-up.md): Feed reattachment and RichView input review fixes
