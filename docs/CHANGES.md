@@ -123,6 +123,15 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-15
+
+- `<merge>` **mdshared-ui** Lists can select rows by dragging from empty space, scroll at the
+  edges and preview the result. Table headers can restore a column by double click or resize
+  it with Shift+Left/Right. **[opt-in: `select::Marquee` and `draw_marquee`,
+  `Table::with_deferred_resize(true)` for flex on the last shown column after the first
+  resize (`false` keeps the ordinary flex policy), `reset_edge` and `resize_key`]**
+  [Feature note](features/l22-marquee.md).
+
 ### 2026-12-14
 
 - `<merge>` **mdshared-ui** New breadcrumb path bar module (`breadcrumb::PathBar`) with generic
