@@ -149,6 +149,13 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
   and skip winit's `OleInitialize` call at window creation. The default is unchanged.
   **[opt-in: `host::Config::new(title).winit_drop_target(false)`]** **[platform: Windows]**
   [Feature note](features/host-winit-drop-target.md).
+- `<merge>` **mdshared-ui** Chrome (title row, tabs, command bar, caption buttons) and side panes accept
+  caller-supplied sizes and corner radii through `chrome::Metrics` and `pane::Metrics` (both
+  constructible from `tokens::Sizes` via `from_sizes` / `with_sizes`), and tabs accept per-tab
+  placement (`y`), icon, close-button visibility and fills through `chrome::TabStyle` (roadmap CS5).
+  Existing constants and functions are unchanged and delegate with defaults.
+  **[opt-in: `chrome::Metrics`, `chrome::TabStyle`, `pane::Metrics`, and `*_with` functions]**
+  [Feature note](features/cs5-chrome-pane-metrics.md).
 - `<merge>` **mdshared-ui** New breadcrumb path bar module (`breadcrumb::PathBar`) with generic
   `(label, key)` segments, per-segment hit rects for drop targets, generation-tracked (`RequestId`)
   asynchronous chevron menus, middle collapse (`"…"`) or horizontal scroll with whole-segment
