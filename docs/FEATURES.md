@@ -149,6 +149,7 @@ requests adding different features do not touch the same lines.
 - [l6-breadcrumb-pathbar.md](features/l6-breadcrumb-pathbar.md): Breadcrumb path bar with async chevron menus, middle collapse or horizontal scroll, optional Up/Star, inline edit and completions (`breadcrumb`)
 - [library-sort-ages-manual.md](features/library-sort-ages-manual.md): The notes library sorted by name, change, open or creation time or by hand, kept with the library; a note's age for the pane (`library::order`, `library::times`, `fmt::age`)
 - [list-pictures.md](features/list-pictures.md): Pictures inside list items capped at min(item text width, 400 px), and a click that names a picture and gives it whole (`DocumentRenderer::set_list_picture_cap`, `Hit::image`, `image_pixels`; in an editor's preview `Request::Pictures` and `Update::picture`)
+- [live-chart.md](features/live-chart.md): A scrolling line for regularly sampled values (`live_chart`)
 - [macos-guarded-identity.md](features/macos-guarded-identity.md): A guarded macOS update keeps a bundle that replaced its own (`updater::Guarded`)
 - [mdfile-glyphs.md](features/mdfile-glyphs.md): Home, New folder, USB, grid view, tree view and terminal icons (`glyph`)
 - [mdmix-bipolar-slider.md](features/mdmix-bipolar-slider.md): A slider filled from the middle of its track, and its bare track for a value not known (`slider::draw_bipolar`, `draw_bipolar_animated`, `draw_track`), from mdmix
