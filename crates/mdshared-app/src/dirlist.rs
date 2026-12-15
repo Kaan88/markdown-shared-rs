@@ -263,8 +263,8 @@ mod folder_read;
 pub use folder_read::{BatchOptions, FolderRead, ReadEvent, ReadId, StreamHooks};
 mod compact;
 pub use compact::{
-    Attributes, CompactBatches, CompactEntry, CompactEvent, CompactListing, CompactRead,
-    CompactView, ReparseKind,
+    Attributes, CompactBatches, CompactEntry, CompactEvent, CompactListing, CompactPart,
+    CompactRead, CompactView, ReparseKind, ViewJob,
 };
 
 /// The column a list is sorted by.

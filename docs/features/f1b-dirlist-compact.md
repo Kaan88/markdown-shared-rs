@@ -12,10 +12,13 @@ window thread. The original mutable listing and read APIs still work as before.
    and `StreamHooks`. For a remote share move the permit and thread cancellation
    registration into `on_worker_start` as for `FolderRead::start_streaming_with`.
    The guard covers the scan, waits for queue space and final preparation;
-   it drops on that worker before completion becomes visible.
+   it drops on that worker before completion becomes visible. Both scan and
+   view wakes must be nonblocking signals to the event loop. A blocked view
+   wake stalls all other view requests.
 2. Drain `take_events()` on every wake, even while `running()` is true. Reject
    stale `event.id()` values. `CompactEvent::Batch(_, part)` carries a folder-order
-   view; push it into one `CompactBatches::default()` per generation. Draw with
+   `CompactPart` which dereferences to `CompactListing`. Move it into one
+   `CompactBatches::default()` per generation with `push`. Draw with
    `len()` and `entry(row)`. `total()` includes filtered entries; an all-hidden
    batch can have no visible rows. `Error(_, error)` skips one item.
 3. `Complete(_, Ok(list))` carries the final sorted `CompactListing` directly.
@@ -23,11 +26,21 @@ window thread. The original mutable listing and read APIs still work as before.
    `Complete(_, Err(error))` is a failed read, including failure to open the folder.
    Cancel before interrupting synchronous I/O. Cancel and drop wake a blocked
    producer and discard results without joining. One OS call or sort may still
-   finish. Pending errors and batches share the queue limit; wakes are coalesced
-   except for the final wake. Time limits are checked between filesystem calls.
+   finish. Pending errors and batches share the requested queue limit capped
+   at 32 events, plus one completion slot. Publication and cancellation drain
+   use the same lock. Wakes are coalesced except for the final wake. Time limits
+   are checked between filesystem calls.
 4. Call `list.prepare_view(new_view, wake)` for a new sort, filter or hidden
-   switch. Keep the current `Job` only; take `job.finished()` on wake. Use
-   `next.mapping_from(&list)` for selection. A superseded sort can still run.
+   switch. Drop or cancel the previous `ViewJob` **before** submitting its
+   replacement. One process-wide view worker serves up to 32 pending requests;
+   keeping separate handles requests independent work. `prepare_view` returns
+   `WouldBlock` if full or another pane is starting the worker. Thread creation
+   errors are returned directly; a later request can retry. `ViewJob::finished()`
+   returns `Option<io::Result<CompactListing>>`: take the result once on wake;
+   `None` while pending, after cancellation or once taken. Use
+   `next.mapping_from(&list)` for selection. Cancellation removes queued work
+   and checks active work during filtering, between sorts and before publication.
+   A sort already in progress can finish and a stale wake can arrive.
    During a scan, restart with the new view or prepare it after completion.
    These snapshots are immutable: refresh on watcher changes. Use the original
    `Listing` if applying individual `Change`s or following renames is required.
@@ -53,16 +66,28 @@ unknown target type, hidden means a leading dot and read-only comes from permiss
 
 The worker keeps the final store and a partial batch. Keeping all streamed
 parts until completion temporarily costs a second compact copy plus spare
-capacity. A sleeping process-wide disposal thread takes large stores (1,024
-entries or 64 KiB of names), large row arrays and large `CompactBatches` on
-last release. Its queue is asynchronous; pending disposal can overlap new scans.
+capacity. A worker reserves disposal credit before publishing stores, indexes,
+streamed collection parts and the pending event queue. A 256 MiB process-wide
+budget covers published and retiring buffers (backing capacities plus fixed
+allowances). The disposal thread releases credit after freeing them. Even tiny
+filtered stores go there; dropping a batch collection or cancelling a read hands
+over its entire vector. The consumer never waits for queue space or frees a
+large buffer on budget exhaustion.
+
+Exhaustion gives `WouldBlock` through `Complete(_, Err(_))` or
+`ViewJob::finished()` instead of waiting for a retained listing. Release stale
+views and streamed parts before retrying; a single oversized result cannot fit.
+This is **not** a process memory limit. Unpublished scan builders, sort scratch
+space, caller allocations, allocator overhead and concurrent scan threads are
+outside it. Applications must still limit simultaneous reads.
 
 ## Verification
 
 The ignored `measure_compact_scan` test takes `DIRLIST_FIXTURE` pointing at
 an existing folder. It checks every path lookup and reports final backing
 capacities, excluding the folder, fixed headers, allocator overhead, temporary
-buffers and streamed parts. This is not process memory or a window benchmark.
+buffers and streamed parts. It now also reports the separately retained streamed
+buffers and collection vector. This is not process memory or a window benchmark.
 
 Windows x64, 2026-12-15, three consecutive release test processes per size on
 mdfile's persistent S8 folders, during other builds. Times from before starting
@@ -78,7 +103,14 @@ For scale, the earlier S8 Windows headless allocation measurements were
 44.55 MB in entries and 13.95 MB in the listing. Those included full paths
 under a different root and counted heap allocations rather than buffer capacities.
 
-Windows release: 42 dirlist tests passed plus the fixture runs above. Tests
+After adding disposal reservations, one Windows release run retaining all
+parts through completion measured 79,712 B streamed plus 69,291 B final for
+1,000 entries; 7,946,281 B streamed (197 parts) plus 7,085,811 B final for
+100,000 entries. The latter is 15,032,092 B together, before releasing parts.
+
+Windows release tests and the fixture runs above check bounded disposal,
+view queue saturation and cancellation, retry after injected worker startup
+failure, cancellation at final publication and filtered-batch disposal. Tests
 compare all sort directions and filtering against the original `Listing`, check
 a real junction, synthetic cloud bits and unpaired surrogate names, exercise
 guard lifetime and cancellation, and observe a 100,000-entry store's disposal

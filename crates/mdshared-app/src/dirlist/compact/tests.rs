@@ -54,7 +54,7 @@ fn run(
 fn finish(
     read: &mut CompactRead,
     rx: &Receiver<()>,
-    mut batch: impl FnMut(CompactListing),
+    mut batch: impl FnMut(CompactPart),
 ) -> io::Result<CompactListing> {
     loop {
         rx.recv_timeout(WAIT).unwrap();
@@ -74,7 +74,7 @@ fn finish(
     }
 }
 
-fn read(path: &Path) -> CompactListing {
+pub(super) fn read(path: &Path) -> CompactListing {
     let (mut handle, rx) = run(
         path,
         CompactView::default(),
@@ -212,10 +212,12 @@ fn different_os_names_with_the_same_lossy_display_keep_distinct_paths_and_rows()
     }
     let rows = CompactListing::prepare(
         Arc::new(dir.0.clone()),
-        Arc::new(data),
+        data.publish().unwrap(),
         &CompactView::default(),
         true,
-    );
+        || false,
+    )
+    .unwrap();
     assert_eq!(rows.len(), 2);
     for name in names {
         let path = dir.0.join(&name);
@@ -363,8 +365,91 @@ fn remote_guard_enters_before_open_and_cancel_during_setup_suppresses_all_events
 }
 
 #[test]
+fn cancel_between_final_preparation_and_publication_leaves_no_result_in_the_live_handle() {
+    struct Gate(Sender<()>, Receiver<()>);
+    impl Drop for Gate {
+        fn drop(&mut self) {
+            self.0.send(()).unwrap();
+            self.1.recv_timeout(WAIT).unwrap();
+        }
+    }
+    let dir = Fixture::new("publish");
+    fs::write(dir.0.join("row"), []).unwrap();
+    let (tx, ready) = channel();
+    let (release, rx) = channel();
+    let hooks = StreamHooks::new().on_worker_start(move || Gate(tx, rx));
+    let (mut handle, wake) = run(&dir.0, CompactView::default(), BatchOptions::new(), hooks);
+    ready.recv_timeout(WAIT).unwrap();
+    wake.recv_timeout(WAIT).unwrap();
+    assert_eq!(handle.pending_count(false), 1);
+    handle.cancel();
+    release.send(()).unwrap();
+    wake.recv_timeout(WAIT).unwrap();
+    assert_eq!(handle.pending_count(false), 0);
+    assert!(handle.take_events().is_empty());
+}
+
+#[test]
+fn even_an_unlimited_request_stops_after_32_tiny_filtered_batches() {
+    let dir = Fixture::new("pending");
+    for i in 0..64 {
+        fs::write(dir.0.join(i.to_string()), []).unwrap();
+    }
+    let (tx, guard) = channel();
+    let hooks = StreamHooks::new().on_worker_start(move || Probe(tx));
+    let options = BatchOptions::new()
+        .with_max_entries(1)
+        .with_max_pending_batches(usize::MAX);
+    let view = CompactView {
+        filter: "missing".into(),
+        ..Default::default()
+    };
+    let (handle, _) = run(&dir.0, view, options, hooks);
+    assert_eq!(handle.pending_count(true), 32);
+    assert!(guard.try_recv().is_err());
+    handle.cancel();
+    guard.recv_timeout(WAIT).unwrap();
+    assert_eq!(handle.pending_count(false), 0);
+}
+
+#[test]
+fn tiny_filtered_stores_are_freed_off_the_consumer_thread() {
+    let (tx, rx) = channel();
+    let mut parts = CompactBatches::default();
+    let name = OsStr::new("a");
+    let record = Record::scan(name, &fs::metadata(env!("CARGO_MANIFEST_DIR")).unwrap());
+    let view = CompactView {
+        filter: "missing".into(),
+        ..Default::default()
+    };
+    for _ in 0..2000 {
+        let mut store = Store {
+            disposal: Some(Probe(tx.clone())),
+            ..Default::default()
+        };
+        store.push(name, record).unwrap();
+        let listing = CompactListing::prepare(
+            Arc::default(),
+            store.publish().unwrap(),
+            &view,
+            false,
+            || false,
+        )
+        .unwrap();
+        parts.push(CompactPart {
+            listing,
+            slot: Permit::reserve(256).unwrap(),
+        });
+    }
+    assert!(parts.is_empty());
+    assert_eq!(parts.total(), 2000);
+    for _ in 0..2000 {
+        assert_ne!(rx.recv_timeout(WAIT).unwrap(), current().id());
+    }
+}
+
+#[test]
 fn the_last_large_snapshot_releases_its_storage_on_another_thread() {
-    recycler().unwrap();
     let (tx, rx) = channel();
     let folder = Fixture::new("large");
     let meta = fs::metadata(&folder.0).unwrap();
@@ -376,10 +461,12 @@ fn the_last_large_snapshot_releases_its_storage_on_another_thread() {
     store.disposal = Some(Probe(tx));
     let a = CompactListing::prepare(
         Arc::new(folder.0.clone()),
-        Arc::new(store),
+        store.publish().unwrap(),
         &CompactView::default(),
         true,
-    );
+        || false,
+    )
+    .unwrap();
     assert!(a.data.raw.is_empty());
     assert!(a.data.lower.is_empty());
     assert_eq!(a.row_of(&folder.0.join("file099999.txt")), Some(99_999));
@@ -447,12 +534,32 @@ fn measure_compact_scan() {
     );
     let mut first = None;
     let mut count = 0;
+    let mut streamed = CompactBatches::default();
     let rows = finish(&mut handle, &rx, |b| {
         first.get_or_insert_with(|| start.elapsed());
         count += b.len();
+        streamed.push(b);
     })
     .unwrap();
     let elapsed = start.elapsed();
+    let retained = streamed
+        .parts
+        .iter()
+        .map(|(_, part)| {
+            let d = &part.data;
+            d.records.capacity() * size_of::<Record>()
+                + d.names.capacity()
+                + d.lower.capacity()
+                + (d.ends.capacity() + part.rows.visible.capacity() + part.rows.by_name.capacity())
+                    * size_of::<u32>()
+        })
+        .sum::<usize>()
+        + streamed.parts.capacity() * size_of::<(usize, CompactListing)>();
+    assert_eq!(streamed.len(), count);
+    eprintln!(
+        "{} streamed parts retained: {retained} bytes",
+        streamed.parts.len()
+    );
     assert_eq!(count, rows.len());
     let data = &rows.data;
     assert!(data.raw.is_empty());

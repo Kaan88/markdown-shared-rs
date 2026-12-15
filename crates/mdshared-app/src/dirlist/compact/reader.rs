@@ -1,7 +1,7 @@
 //! A bounded queue of compact batches. Only the worker owns the scan and its
 //! guard. No filesystem call, sort or large deallocation under the queue lock.
 
-use super::{CompactListing, CompactView, Record, Store, recycler};
+use super::{CompactListing, CompactPart, CompactView, Permit, Record, Store};
 use crate::dirlist::{BatchOptions, ReadId, StreamHooks, folder_read::next_read_id};
 use crate::job::{Cancel, Job};
 use std::fs;
@@ -15,7 +15,7 @@ use std::time::Instant;
 pub enum CompactEvent {
     /// A non-empty slice of the scan in folder order, already filtered. Its
     /// `total()` counts even hidden entries; `len()` may therefore be zero.
-    Batch(ReadId, CompactListing),
+    Batch(ReadId, CompactPart),
     /// One item could not be listed. The scan continues.
     Error(ReadId, io::Error),
     /// Always last. The sorted view, or a fatal error (including opening the
@@ -34,17 +34,29 @@ impl CompactEvent {
 
 #[derive(Default)]
 struct Queue {
-    events: Mutex<Vec<CompactEvent>>,
+    events: Mutex<Pending>,
     space: Condvar,
+    #[cfg(test)]
+    full: Condvar,
+}
+
+const MAX_PENDING: usize = 32;
+
+#[derive(Default)]
+struct Pending {
+    items: Vec<CompactEvent>,
+    retirement: Option<Permit>,
 }
 
 /// A streaming scan and preparation job. Drain on every wake: the worker waits
-/// for space once `max_pending_batches` batches or errors are waiting. Drop or
+/// for space once `max_pending_batches` (at most 32) batches or errors are waiting.
+/// Completion has a separate slot. Exhausted disposal credit gives a final
+/// `WouldBlock` error instead of waiting for retained views. Drop or
 /// cancel releases that wait without joining a potentially blocked OS thread.
 pub struct CompactRead {
     id: ReadId,
     queue: Arc<Queue>,
-    job: Job<io::Result<CompactListing>>,
+    job: Job<()>,
 }
 
 impl CompactRead {
@@ -70,11 +82,13 @@ impl CompactRead {
         let job = Job::start(
             move || finished(),
             move |cancel, _| {
-                let _guard = hooks.on_worker_start.map(|enter| enter());
-                recycler()?;
+                let guard = hooks.on_worker_start.map(|enter| enter());
+                let limit = options.max_pending_batches().min(MAX_PENDING);
                 let send = |event| {
                     let mut events = pending.events.lock().unwrap_or_else(|e| e.into_inner());
-                    while events.len() >= options.max_pending_batches() && !cancel.cancelled() {
+                    while events.items.len() >= limit && !cancel.cancelled() {
+                        #[cfg(test)]
+                        pending.full.notify_all();
                         events = pending
                             .space
                             .wait(events)
@@ -83,14 +97,31 @@ impl CompactRead {
                     if cancel.cancelled() {
                         return;
                     }
-                    let notify = events.is_empty();
-                    events.push(event);
+                    let notify = events.items.is_empty();
+                    events.items.push(event);
                     drop(events);
                     if notify {
                         wake();
                     }
                 };
-                scan(folder, view, options, id, cancel, send)
+                let result = Permit::reserve(2 * (limit + 1) * size_of::<CompactEvent>()).and_then(
+                    |permit| {
+                        let mut events = pending.events.lock().unwrap();
+                        if cancel.cancelled() {
+                            return Err(io::ErrorKind::Interrupted.into());
+                        }
+                        events.retirement = Some(permit);
+                        drop(events);
+                        scan(folder, view, options, id, cancel, send)
+                    },
+                );
+                drop(guard);
+                // Publish under the same lock as cancel's drain. Job stores
+                // only (), never a result that can race past the last drain.
+                let mut events = pending.events.lock().unwrap();
+                if !cancel.cancelled() {
+                    events.items.push(CompactEvent::Complete(id, result));
+                }
             },
         )?;
         Ok(Self { id, queue, job })
@@ -111,29 +142,20 @@ impl CompactRead {
     /// call or a sort already under way may finish later on the worker.
     pub fn cancel(&self) {
         self.job.cancel();
-        drop(self.drain());
-        drop(self.job.take());
-    }
-
-    fn drain(&self) -> Vec<CompactEvent> {
         let mut events = self.queue.events.lock().unwrap_or_else(|e| e.into_inner());
         let out = std::mem::take(&mut *events);
         self.queue.space.notify_one();
-        out
+        drop(events);
+        if let Some(permit) = out.retirement {
+            permit.retire(out.items);
+        }
     }
 
     /// Take all pending events once. Returns nothing after cancellation.
     pub fn take_events(&mut self) -> Vec<CompactEvent> {
-        // Check completion FIRST: after seeing a result the queue is sealed.
-        // Otherwise the final wake covers any publication racing the drain.
-        let result = self.job.take();
-        let mut out = self.drain();
-        if self.job.cancelled() {
-            return Vec::new();
-        }
-        if let Some(result) = result {
-            out.push(CompactEvent::Complete(self.id, result));
-        }
+        let mut events = self.queue.events.lock().unwrap();
+        let out = std::mem::take(&mut events.items);
+        self.queue.space.notify_one();
         out
     }
 }
@@ -141,6 +163,24 @@ impl CompactRead {
 impl Drop for CompactRead {
     fn drop(&mut self) {
         self.cancel();
+    }
+}
+
+#[cfg(test)]
+impl CompactRead {
+    pub(super) fn pending_count(&self, wait_for_full: bool) -> usize {
+        let events = self.queue.events.lock().unwrap();
+        if !wait_for_full {
+            return events.items.len();
+        }
+        let (events, _) = self
+            .queue
+            .full
+            .wait_timeout_while(events, std::time::Duration::from_secs(10), |q| {
+                q.items.len() < MAX_PENDING
+            })
+            .unwrap();
+        events.items.len()
     }
 }
 
@@ -164,11 +204,14 @@ fn scan(
     let mut all = Store::default();
     let mut batch = Store::default();
     let mut started = None;
-    let flush = |batch| {
-        send(CompactEvent::Batch(
-            id,
-            CompactListing::prepare(folder.clone(), Arc::new(batch), &view, false),
-        ))
+    let flush = |batch: Store| -> io::Result<()> {
+        let slot = Permit::reserve(4 * size_of::<(usize, CompactPart)>())?;
+        let listing =
+            CompactListing::prepare(folder.clone(), batch.publish()?, &view, false, || {
+                cancel.cancelled()
+            })?;
+        send(CompactEvent::Batch(id, CompactPart { listing, slot }));
+        Ok(())
     };
     loop {
         check()?;
@@ -190,14 +233,14 @@ fn scan(
                 .zip(options.max_wait())
                 .is_some_and(|(start, limit)| start.elapsed() >= limit)
         {
-            flush(std::mem::take(&mut batch));
+            flush(std::mem::take(&mut batch))?;
             started = None;
         }
     }
     drop(items);
     check()?;
     if !batch.records.is_empty() {
-        flush(batch);
+        flush(batch)?;
     }
     check()?;
     all.records.shrink_to_fit();
@@ -205,5 +248,8 @@ fn scan(
     all.ends.shrink_to_fit();
     all.lower.shrink_to_fit();
     all.raw.shrink_to_fit();
-    Ok(CompactListing::prepare(folder, Arc::new(all), &view, true))
+    let result =
+        CompactListing::prepare(folder, all.publish()?, &view, true, || cancel.cancelled())?;
+    check()?;
+    Ok(result)
 }

@@ -3,17 +3,20 @@
 //! needs a fresh scan; keep paths for selection, never indices into an older view.
 
 use super::{Column, Kind, Sort, natural_cmp};
-use crate::job::Job;
 use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 mod reader;
 pub use reader::{CompactEvent, CompactRead};
+mod disposal;
+use disposal::{Deferred, Permit};
+mod views;
+pub use views::ViewJob;
 
 /// What the scan knows without opening a link or asking for its target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,45 +309,15 @@ impl Store {
     }
 }
 
-// Start the recycler on a worker, never on the thread releasing a view. Send the
-// allocations, not a reference: a racing last Arc release must also take this route.
-type Trash = Box<dyn Send>;
-static RECYCLER: OnceLock<mpsc::Sender<Trash>> = OnceLock::new();
-
-fn recycler() -> io::Result<()> {
-    if RECYCLER.get().is_none() {
-        let (tx, rx) = mpsc::channel::<Trash>();
-        std::thread::Builder::new()
-            .name("dirlist-dispose".into())
-            .spawn(move || {
-                for value in rx {
-                    drop(value);
-                }
-            })?;
-        let _ = RECYCLER.set(tx);
-    }
-    Ok(())
-}
-
-fn retire<T: Send + 'static>(value: T) {
-    if let Some(tx) = RECYCLER.get() {
-        let _ = tx.send(Box::new(value));
-    }
-}
-
-impl Drop for Store {
-    fn drop(&mut self) {
-        if self.records.len() >= 1024 || self.names.len() >= 65536 {
-            retire((
-                std::mem::take(&mut self.records),
-                std::mem::take(&mut self.names),
-                std::mem::take(&mut self.raw),
-                std::mem::take(&mut self.lower),
-                std::mem::take(&mut self.ends),
-                #[cfg(test)]
-                self.disposal.take(),
-            ));
-        }
+impl Store {
+    fn publish(self) -> io::Result<Arc<Deferred<Self>>> {
+        let bytes = self.records.capacity() * size_of::<Record>()
+            + self.names.capacity()
+            + self.lower.capacity()
+            + self.ends.capacity() * size_of::<u32>()
+            + self.raw.capacity() * size_of::<(u32, OsString)>()
+            + self.raw.iter().map(|(_, s)| s.capacity()).sum::<usize>();
+        Deferred::new(self, bytes)
     }
 }
 
@@ -354,67 +327,78 @@ struct Rows {
     by_name: Vec<u32>,
 }
 
-impl Drop for Rows {
-    fn drop(&mut self) {
-        if self.visible.capacity() >= 1024 {
-            retire((
-                std::mem::take(&mut self.visible),
-                std::mem::take(&mut self.by_name),
-            ));
-        }
-    }
-}
-
 /// Immutable, cheap to clone. A batch has folder order; a completed read or
 /// prepared view has the requested sort. Releasing the last large view queues its data
 /// for disposal on a background thread, including abandoned job results.
 #[derive(Clone)]
 pub struct CompactListing {
     folder: Arc<PathBuf>,
-    data: Arc<Store>,
-    rows: Arc<Rows>,
+    data: Arc<Deferred<Store>>,
+    rows: Arc<Deferred<Rows>>,
     #[cfg(test)]
     prepared_by: std::thread::ThreadId,
 }
 
 impl CompactListing {
-    fn prepare(folder: Arc<PathBuf>, data: Arc<Store>, view: &CompactView, sorted: bool) -> Self {
+    fn prepare(
+        folder: Arc<PathBuf>,
+        data: Arc<Deferred<Store>>,
+        view: &CompactView,
+        sorted: bool,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<Self> {
+        let check = || -> io::Result<()> {
+            if cancelled() {
+                Err(io::ErrorKind::Interrupted.into())
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
         let needle = view.filter.to_lowercase();
-        let mut visible: Vec<u32> = data
-            .records
-            .iter()
-            .enumerate()
-            .filter(|(i, r)| {
-                (view.show_hidden || r.flags & Record::HIDDEN == 0)
-                    && (needle.is_empty() || data.key(*i).contains(&needle))
-            })
-            .map(|(i, _)| i as u32)
-            .collect();
+        let mut visible = Vec::new();
+        for (i, r) in data.records.iter().enumerate() {
+            if i % 1024 == 0 {
+                check()?;
+            }
+            if (view.show_hidden || r.flags & Record::HIDDEN == 0)
+                && (needle.is_empty() || data.key(i).contains(&needle))
+            {
+                visible.push(i as u32);
+            }
+        }
+        check()?;
         if sorted {
             visible.sort_by(|&i, &j| data.compare(i as usize, j as usize, view.sort));
         }
+        check()?;
         visible.shrink_to_fit();
         let mut by_name: Vec<u32> = (0..visible.len() as u32).collect();
+        check()?;
         by_name.sort_unstable_by_key(|&row| data.name(visible[row as usize] as usize));
-        Self {
+        check()?;
+        let bytes = (visible.capacity() + by_name.capacity()) * size_of::<u32>();
+        Ok(Self {
             folder,
             data,
-            rows: Arc::new(Rows { visible, by_name }),
+            rows: Deferred::new(Rows { visible, by_name }, bytes)?,
             #[cfg(test)]
             prepared_by: std::thread::current().id(),
-        }
+        })
     }
 
     /// Re-sort or re-filter on a worker without re-reading or copying entries.
-    /// Call `Job::finished` on wake; discard superseded jobs. Spawn errors are
-    /// returned directly. Cancellation does not interrupt a sort already in progress.
+    /// Drop or cancel the previous job before submitting its replacement.
+    /// One worker serves up to 32 waiting requests. A full queue returns
+    /// `WouldBlock`, as does racing the first worker startup. Retry later.
+    /// Cancellation skips subsequent phases, not an ongoing sort. Wake must
+    /// only signal the event loop and return without blocking the shared worker.
     pub fn prepare_view(
         &self,
         view: CompactView,
         wake: impl Fn() + Send + Sync + 'static,
-    ) -> io::Result<Job<Self>> {
-        let (folder, data) = (self.folder.clone(), self.data.clone());
-        Job::start(wake, move |_, _| Self::prepare(folder, data, &view, true))
+    ) -> io::Result<ViewJob> {
+        views::submit(self, view, wake)
     }
 
     /// The folder as supplied by the caller.
@@ -486,23 +470,44 @@ impl CompactListing {
     }
 }
 
+/// A streamed view and its reserved place in a [`CompactBatches`] collection.
+/// Dereferences to the immutable listing. Move the part into the collection;
+/// cloning its listing cannot duplicate the reservation.
+pub struct CompactPart {
+    listing: CompactListing,
+    slot: Permit,
+}
+
+impl std::ops::Deref for CompactPart {
+    type Target = CompactListing;
+    fn deref(&self) -> &Self::Target {
+        &self.listing
+    }
+}
+
 /// An optional append-only view while one scan is in flight. Feed it the batches
 /// of the active read in order, after checking the read id. Keeps one end offset
 /// per batch, so the caller never walks all entries to grow the view or drop it.
 #[derive(Default)]
 pub struct CompactBatches {
     parts: Vec<(usize, CompactListing)>,
+    retirement: Option<Permit>,
     total: usize,
 }
 
 impl CompactBatches {
     /// Append one batch without copying its entries. Start a new collection for
     /// a new read. Fully filtered batches count towards `total` only.
-    pub fn push(&mut self, batch: CompactListing) {
+    pub fn push(&mut self, batch: CompactPart) {
         self.total = self.total.saturating_add(batch.total());
         if !batch.is_empty() {
-            self.parts
-                .push((self.len().saturating_add(batch.len()), batch));
+            let end = self.len().saturating_add(batch.len());
+            if let Some(reservation) = &mut self.retirement {
+                reservation.combine(batch.slot);
+            } else {
+                self.retirement = Some(batch.slot);
+            }
+            self.parts.push((end, batch.listing));
         }
     }
 
@@ -554,8 +559,8 @@ impl CompactBatches {
 
 impl Drop for CompactBatches {
     fn drop(&mut self) {
-        if self.total >= 1024 {
-            retire(std::mem::take(&mut self.parts));
+        if let Some(permit) = self.retirement.take() {
+            permit.retire(std::mem::take(&mut self.parts));
         }
     }
 }
