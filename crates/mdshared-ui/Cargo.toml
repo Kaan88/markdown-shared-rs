@@ -76,7 +76,7 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 # The window host's present (feature `host`), with the window systems winit uses here.
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "wayland", "wayland-dlopen"], optional = true }
 # GTK3 initialization and the GLib main context for the X11 host (the same GTK as wry 0.57).
-gtk = { version = "=0.18.2", optional = true }
+gtk = { version = "=0.19.0", optional = true }
 
 # The compositor-drawn shadow of undecorated windows (src/shadow.rs). KDE's own protocol: the same
 # crates winit and softbuffer already bring in, here named so the shadow can talk to the
