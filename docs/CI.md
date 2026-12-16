@@ -2,14 +2,18 @@
 
 Three workflows live in `.github/workflows/`: `ci`, `changes-entry` and `audit` (the last section).
 
-`.github/workflows/ci.yml` runs on a push to `main`, `feat/linux` or `f/macos`, on every pull
+`.github/workflows/ci.yml` runs on a push to `main`, on every pull
 request and by hand (`workflow_dispatch`). Runs of the same workflow and pull request share a
 concurrency group: a newer run cancels the older one. Other runs have a group of their own, so
 pushes to `main` neither cancel an active run nor replace a pending one. Permissions:
 `contents: read`; no secrets.
 
+CI uses the release output paths with LTO off and 16 codegen units. These settings match
+`cargo test --profile ci` locally. Ordinary release builds keep their original settings.
+Linux also runs the vendored resvg pixel comparison against the original blur implementation.
+
 The workspace jobs are `linux` (ubuntu-latest), `windows` (windows-latest, MSVC) and `macos`.
-The Mac matrix always runs `macos-15` (Apple Silicon) and adds `macos-15-intel` (x86_64) only on
+The Mac matrix skips pull requests, runs `macos-15` (Apple Silicon) and adds `macos-15-intel` (x86_64) only on
 pushes to `main`. Each runner starts with:
 
 1. `cargo fmt --all --check`
