@@ -9,7 +9,7 @@ mdshared-md-core = { path = "../mdshared-md-core" }
 mdshared-md-engine-proto = { path = "../mdshared-md-engine-proto" }
 mdshared-text = { path = "../mdshared-text" }
 mdshared-highlight = { path = "../mdshared-highlight" }
-parley = "=0.12.0"
+parley = "=0.14.0"
 png = "=0.18.1"
 zune-jpeg = "=0.5.15"
 gif = { version = "=0.14.2", default-features = false, features = ["std"] }
