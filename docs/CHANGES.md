@@ -127,6 +127,8 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 - `<merge>` **mdshared-md-engine** Large SVG Gaussian blurs process adjacent pixels together. **[behaviour change: blurred images may now finish before the same deadline instead of showing a placeholder]**
 
+- `<merge>` **mdshared-ui** `glyph::GEAR` is a six-tooth cog around a round bore, drawn on the 16 px stroke grid, in place of the ring with eight ticks that looked like a sun. **[behaviour change: the settings icon looks different wherever `GEAR` is drawn]**
+
 - `<merge>` **mdshared-ui** Scrolling charts keep backdrop marks, render subpixel lines with the normal painter and reject older points in a zero-span plot. **[behaviour change: thin lines and backdrop alpha]**
 
 - `<merge>` **mdshared-ui** Draw a scrolling line from regularly sampled values, with gaps and motion paced by the distance on screen. **[opt-in: `live_chart::Plot`, `draw_line` and `Scroll`]**
