@@ -14,13 +14,17 @@ painting offset zero. With reduced motion, paint that frame immediately.
 
 Short lines use the painter. Dense lines combine the coverage of round-ended
 segments in a temporary mask before blending. This approximates the painter's
-antialiasing; it is not pixel identical. Above four megapixels or two million
-candidate pixel visits, the painter takes over before the mask is applied.
+antialiasing; it is not pixel identical. Subpixel lines and strokes estimated above two million
+candidate pixel visits use the normal painter. The dense path budgets the whole
+plot before rasterizing, visits a narrow band around each segment, and blends
+only the damage rectangle in strips of at most four megapixels.
 
 Run `cargo run --release -p mdshared-ui --example live_chart` for a sensor trace
 or `cargo test --release -p mdshared-ui live_chart_sheet -- --ignored` for both
 palettes at 100% and 150%.
 
 Windows: 15 Inbound graph tests passed with a local toolkit patch, including
-timing, reduced motion, gaps, scrolling and hover. Linux and macOS not
+timing, reduced motion, gaps, scrolling and hover. The follow-up passed six chart
+tests plus the specimen sheet, the standalone example and all-target UI Clippy
+on Windows. The frost and zero-span regressions failed before the fix. Linux and macOS not
 run locally. The new chart has not been reviewed by a person.

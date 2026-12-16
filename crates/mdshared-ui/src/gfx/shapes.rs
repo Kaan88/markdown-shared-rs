@@ -178,7 +178,15 @@ pub(crate) fn corner_cover(x: i32, y: i32, r: (i32, i32, i32, i32), rad: f32) ->
 impl Painter<'_> {
     /// Blends a coverage mask, one byte a device pixel, in a colour at an alpha, inside the
     /// clip. `left, top` is where the mask's first pixel goes.
-    fn blend_mask(&mut self, left: i32, top: i32, width: usize, data: &[u8], c: Rgb, alpha: f32) {
+    pub(crate) fn blend_mask(
+        &mut self,
+        left: i32,
+        top: i32,
+        width: usize,
+        data: &[u8],
+        c: Rgb,
+        alpha: f32,
+    ) {
         if width == 0 || alpha.is_nan() || alpha <= 0.0 {
             return;
         }
