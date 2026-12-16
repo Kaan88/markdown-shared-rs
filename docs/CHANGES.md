@@ -123,6 +123,10 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-16
+
+- `<merge>` **mdshared-ui** Draw a scrolling line from regularly sampled values, with gaps and motion paced by the distance on screen. **[opt-in: `live_chart::Plot`, `draw_line` and `Scroll`]**
+
 ### 2026-12-15
 
 - `<merge>` **mdshared-app** Browse large folders with lossless OS names, link and

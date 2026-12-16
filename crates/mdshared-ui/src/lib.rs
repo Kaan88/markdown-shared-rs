@@ -9,7 +9,7 @@
 //! path bar ([`breadcrumb`]), a date picker
 //! ([`datepicker`]), a label and value grid
 //! ([`propgrid`]), a navigation rail that collapses to icons ([`rail`]), table
-//! columns and splitters, link buttons, the cursors the widgets ask for, the models
+//! columns and splitters, scrolling lines ([`live_chart`]), link buttons, the cursors the widgets ask for, the models
 //! of lists, grids and selections, a scroll area ([`scrollarea`]), the keyboard focus over the
 //! widgets a frame declares
 //! ([`focus`]), animation ([`anim`]), the look as a user setting ([`appearance`]), pictures kept
@@ -63,6 +63,7 @@ pub mod keys;
 pub mod knob;
 pub mod layout;
 pub mod link;
+pub mod live_chart;
 pub mod live_picture;
 pub mod media_session;
 pub mod menu;
