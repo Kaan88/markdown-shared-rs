@@ -125,6 +125,8 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-16
 
+- `<merge>` **mdshared-md-engine** Large SVG Gaussian blurs process adjacent pixels together. **[behaviour change: blurred images may now finish before the same deadline instead of showing a placeholder]**
+
 - `<merge>` **mdshared-ui** Scrolling charts keep backdrop marks, render subpixel lines with the normal painter and reject older points in a zero-span plot. **[behaviour change: thin lines and backdrop alpha]**
 
 - `<merge>` **mdshared-ui** Draw a scrolling line from regularly sampled values, with gaps and motion paced by the distance on screen. **[opt-in: `live_chart::Plot`, `draw_line` and `Scroll`]**
