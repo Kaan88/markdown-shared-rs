@@ -61,5 +61,5 @@ mdshared-ui --features recycle,media-session,notify,a11y,host,term glyph` (relea
 
 ## Not verified
 
-No person has seen the sheet; only the agents that wrote this looked at it. At 12 px the `SPARK` and `GEAR` are small and faint, which is how their drawings are (the gear is Purge's, as it is); nothing was redrawn for it. Linux and macOS run
+No person has seen the sheet; only the agents that wrote this looked at it. At 12 px the `SPARK` and `GEAR` are small and faint, which is how their drawings are (`GEAR` was redrawn on 2026-12-16 as mdmail's six-tooth cog); nothing was redrawn for it. Linux and macOS run
 only in CI. Purge's side (deleting its constants, `xtask check-deps`) was not done here.
