@@ -336,6 +336,7 @@ index has the call to start from.
 | The title row, caption buttons, tabs in the title | `chrome` | `win_button_rect`, `draw_win_button(_animated)`, `draw_tab`; leave `chrome::DRAG_MIN` of the row empty so it can still be dragged. On macOS (`chrome::NATIVE_FRAME`) the traffic lights are the system's; start tabs at `TABS_LEFT`. |
 | Resizing an undecorated window, title double click | `window` (and the host, which does the band itself) | `window::EDGE` is the band's width. |
 | Windows 11 snap layouts | `cx.set_maximize_button(rect)` (host), `snap` without it | |
+| Resize a Windows window via `SetWindowPos` with dimensions that already include the outer sizing frame | `snap::with_framed_resize` | Wrap the synchronous call on the window's event-loop thread. |
 | Rounded corners, the drop shadow | `corners`, `shadow`; with the host `Config::corners` and the `host-shadow` feature | Windows uses DWM; Linux routes in [LINUX.md](LINUX.md). |
 | A backdrop (Mica, Acrylic) behind the chrome | With the host: `cx.set_backdrop`, `cx.frost(painter, rect)`, Windows only, refused under high contrast and when the system shows none. With your own loop: `frost` (Windows), `blur` (KWin's blur on KDE Wayland) | The host has no backdrop off Windows yet (ROADMAP W1b). |
 | The window's place kept between runs | `window_state::Saver`, `Cx::restore_place` (rule 11) | |

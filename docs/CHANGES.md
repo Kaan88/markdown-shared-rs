@@ -146,6 +146,33 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
+- `<merge>` **mdshared-ui** keeps the invisible system sizing frame of undecorated Windows
+  `host` windows outside the left, right and bottom edges (`WM_NCCALCSIZE` at the window's DPI, top flush so
+  Windows 11 snap layouts still work; `WM_GETDPISCALEDSIZE`, `WM_DPICHANGED`,
+  `WM_WINDOWPOSCHANGING` and `WM_GETMINMAXINFO` adjusted so cross-DPI moves,
+  `Window::request_inner_size`, and `set_min/max_inner_size` preserve exact client sizes;
+  `Event::Moved`, `place` and `window_state` preserving the client rectangle
+  `ClientToScreen` + `GetClientRect` at the target monitor's DPI without drift), so scrollbars
+  along the right and bottom edges keep the pointer instead of losing 8 px to the in-client resize
+  band; restored Linux `client-margin` windows likewise resize on their outer shadow margin alone
+  (tiled X11 keeps the in-client band while its outer input band is zeroed). Added
+  `window::ResizeBand` (`ALL`, `TOP_ONLY`, `OUTSIDE_ONLY`), `window::enable_outer_resize`,
+  `window::has_outer_resize`, `Cx::add_no_resize`, `Cx::add_no_resize_bars`, and
+  `ScrollArea::bar_tracks` (`window::EDGE` and `window::edge_at` are unchanged).
+  On Windows, `place::set` checks the actual client rectangle after the move and reapplies the
+  requested rectangle if winit's DPI resize moved or resized it. Winit's inner-size requests
+  still receive the frame adjustment during a modal move or resize. The adjustment identifies
+  winit's size-only requests by their `SetWindowPos` flags, which native callers can also use.
+  Native integrations supplying dimensions that include the frame should wrap their synchronous
+  `SetWindowPos` call in `snap::with_framed_resize` on the window's event-loop thread.
+  **[behaviour change: restored `host` windows resize from outside the left, right and bottom
+  edges on Windows (top stays an 8 px in-client band) and outside all four edges on restored Linux
+  `client-margin`, freeing edge scrollbars]**
+  **[opt-in: `Cx::add_no_resize`, `Cx::add_no_resize_bars`, `ScrollArea::bar_tracks`,
+  `window::enable_outer_resize`, `snap::with_framed_resize`]**
+  **[platform: Windows, Linux `client-margin`]**
+  The Windows hidden-window regression passed with simulated DPI and modal-loop messages and a
+  native resize. Physical cross-monitor moves and the on-screen resize band were unverified.
 - `<merge>` **mdshared-app** `dirlist::FolderRead` can stream usable entry batches (bounded by entry
   count, a best-effort time slice checked between filesystem reads, and bounded pending-batch
   backpressure with coalesced wakes) and mid-read errors while reading a folder, tagged with a

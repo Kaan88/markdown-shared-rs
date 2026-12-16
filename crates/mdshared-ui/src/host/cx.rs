@@ -840,15 +840,48 @@ impl<M: 'static> Cx<'_, M> {
         self.st.snap = rect;
     }
 
-    /// The places (logical px) where a press is the application's even on the resize band of a
-    /// restored window: a scroll bar along the right edge, a row of buttons along the bottom.
-    /// The band is the outer [`window::EDGE`] px of each side, where a left press otherwise
-    /// resizes the window and is not sent as [`Event::Press`](super::Event::Press). Replaces the
-    /// places given before; an empty list gives the band back everywhere. The snap rectangle
-    /// ([`set_maximize_button`](Self::set_maximize_button)) is left out of the band anyway.
+    /// The places (logical px) where a press is the application's even on any in-client resize
+    /// band of a restored window: a scroll bar along a top edge, or along the right or bottom on
+    /// a route without an outer resize frame (Linux without `client-margin`), or a row of buttons
+    /// along an edge. On Windows the left, right and bottom resize bands sit outside the visible
+    /// window automatically, and on Linux with `client-margin` all four do, so only the remaining
+    /// in-client band is affected. Replaces the places given before; an empty list gives the band
+    /// back everywhere. The snap rectangle ([`set_maximize_button`](Self::set_maximize_button))
+    /// is left out of the band anyway. Use [`add_no_resize`](Self::add_no_resize) or
+    /// [`add_no_resize_bars`](Self::add_no_resize_bars) to append rectangles from several panes.
     pub fn set_no_resize(&mut self, places: &[Rect]) {
         self.st.no_resize.clear();
         self.st.no_resize.extend_from_slice(places);
+    }
+
+    /// Appends `rect` (logical px) to the places kept off the in-client resize band
+    /// ([`set_no_resize`](Self::set_no_resize)), without clearing earlier ones. Empty, non-finite
+    /// or already-listed rectangles are ignored. Call [`set_no_resize`](Self::set_no_resize) with
+    /// `&[]` (or the window's fixed chrome rectangles) when layout changes, then add each pane's
+    /// edge controls or scrollbars.
+    pub fn add_no_resize(&mut self, rect: Rect) {
+        if rect.x.is_finite()
+            && rect.y.is_finite()
+            && rect.w.is_finite()
+            && rect.h.is_finite()
+            && rect.w > 0.0
+            && rect.h > 0.0
+            && !self.st.no_resize.contains(&rect)
+        {
+            self.st.no_resize.push(rect);
+        }
+    }
+
+    /// Appends the visible track rectangles of `bars` (`ScrollArea::bars`, `Rows::thumb`,
+    /// `Sections::thumb`, `scroll::scrollbars`) to the places kept off the in-client resize band
+    /// ([`add_no_resize`](Self::add_no_resize)).
+    pub fn add_no_resize_bars(&mut self, bars: crate::scroll::Bars) {
+        if let Some((track, _)) = bars.0 {
+            self.add_no_resize(track);
+        }
+        if let Some((track, _)) = bars.1 {
+            self.add_no_resize(track);
+        }
     }
 
     /// The backdrop wanted behind the chrome: Mica, Acrylic or `Off` (the default). `pal` is the
