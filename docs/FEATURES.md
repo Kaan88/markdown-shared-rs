@@ -58,6 +58,7 @@ requests adding different features do not touch the same lines.
 - [cs19-windows-update-lock.md](features/cs19-windows-update-lock.md): One Windows install lock for staging, swapping, cleanup and companion recovery (`updater::Guarded`)
 - [cs20-windows-executable-replacement.md](features/cs20-windows-executable-replacement.md): Replace the running executable without leaving the installed name empty (`selfupdate`)
 - [cs2-terminal-cursor-style.md](features/cs2-terminal-cursor-style.md): A cursor style the application chooses (`termview`)
+- [cs5-chrome-pane-metrics.md](features/cs5-chrome-pane-metrics.md): Metric-driven chrome and side panes, and placed/styled tabs (`chrome::Metrics`, `chrome::TabStyle`, `pane::Metrics`)
 - [cs9-propgrid.md](features/cs9-propgrid.md): A label and value grid (`propgrid`)
 - [d4-title-row-hover-flash.md](features/d4-title-row-hover-flash.md): No one-frame hover flash on the title row (`chrome`)
 - [datepicker-time-list.md](features/datepicker-time-list.md): A list of times for the date picker's time field, and adding and removing a time (`datepicker`)
@@ -67,7 +68,10 @@ requests adding different features do not touch the same lines.
 - [dropdown-menubutton-input-event.md](features/dropdown-menubutton-input-event.md): One call routes a window event through a `Dropdown` or a `MenuButton` (`Dropdown::input_event`, `MenuButton::input_event`)
 - [e1-thin-meter-outline.md](features/e1-thin-meter-outline.md): An opt-in outside ring for a thin progress meter in high contrast
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
+- [f1b-dirlist-compact.md](features/f1b-dirlist-compact.md): Compact folder snapshots, worker-prepared views and background disposal (`dirlist::CompactRead`)
+- [f1b-dirlist-stream-batches.md](features/f1b-dirlist-stream-batches.md): Opt-in incremental batch streaming from `dirlist::FolderRead` with `ReadId`, coalesced wakes and bounded backpressure
 - [f2-dirwatch.md](features/f2-dirwatch.md): A watcher that says what changed (`dirwatch`)
+- [f4-volumes.md](features/f4-volumes.md): Mounted drives and volumes with non-blocking probes, caching and arrival/removal notifications (`volumes`)
 - [fable-d-review-fixes.md](features/fable-d-review-fixes.md): Property-grid, submenu, updater and library-pinning review fixes
 - [fable-f-end-tolerance.md](features/fable-f-end-tolerance.md): Feed keeps following within the half-pixel end tolerance
 - [fable-f-follow-up.md](features/fable-f-follow-up.md): Feed reattachment and RichView input review fixes
@@ -81,6 +85,7 @@ requests adding different features do not touch the same lines.
 - [host-background.md](features/host-background.md): A host window kept in the background (`host::Config::background`)
 - [host-present-result.md](features/host-present-result.md): Each frame's present result: its number, success or failure, the Windows reveal's result (`host::Presented`, `App::presented`, `Cx::next_frame`, `Cx::last_present`)
 - [host-release-when-hidden.md](features/host-release-when-hidden.md): Giving back buffers and caches while a window is minimized or hidden (`host`)
+- [host-winit-drop-target.md](features/host-winit-drop-target.md) covers disabling winit's OLE drop target on Windows (`host::Config::winit_drop_target`).
 - [html-md-rich-text-paste.md](features/html-md-rich-text-paste.md): Rich text pasted as Markdown (`html_md`, `clipboard_html`)
 - [i14-signed-run-records.md](features/i14-signed-run-records.md): Signed run records: undo acts only on a record this account wrote (`runs`, `moves`)
 - [i14-undo-folder-link-refused.md](features/i14-undo-folder-link-refused.md): Undo of an unsigned run holds the library folder from before its plan, and on Unix refuses a link under a folder's name (review A1, A2)
@@ -138,11 +143,14 @@ requests adding different features do not touch the same lines.
 - [l18-cx-gfx-framed-field.md](features/l18-cx-gfx-framed-field.md): The window's Gfx in events, and a framed field that redraws only itself
 - [l2-sections-append.md](features/l2-sections-append.md): Rows added to and removed from a sectioned list without a rebuild (`sections`)
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
+- [l22-marquee.md](features/l22-marquee.md): Rubber-band selection over rows and column sizing by double click or keyboard
 - [l4-table-column-chooser.md](features/l4-table-column-chooser.md): A table's columns hidden, shown and moved by the user, with a header menu, a title drag and the settings line (`table`)
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
+- [l6-breadcrumb-pathbar.md](features/l6-breadcrumb-pathbar.md): Breadcrumb path bar with async chevron menus, middle collapse or horizontal scroll, optional Up/Star, inline edit and completions (`breadcrumb`)
 - [library-sort-ages-manual.md](features/library-sort-ages-manual.md): The notes library sorted by name, change, open or creation time or by hand, kept with the library; a note's age for the pane (`library::order`, `library::times`, `fmt::age`)
 - [list-pictures.md](features/list-pictures.md): Pictures inside list items capped at min(item text width, 400 px), and a click that names a picture and gives it whole (`DocumentRenderer::set_list_picture_cap`, `Hit::image`, `image_pixels`; in an editor's preview `Request::Pictures` and `Update::picture`)
 - [macos-guarded-identity.md](features/macos-guarded-identity.md): A guarded macOS update keeps a bundle that replaced its own (`updater::Guarded`)
+- [mdfile-glyphs.md](features/mdfile-glyphs.md): Home, New folder, USB, grid view, tree view and terminal icons (`glyph`)
 - [mdmix-bipolar-slider.md](features/mdmix-bipolar-slider.md): A slider filled from the middle of its track, and its bare track for a value not known (`slider::draw_bipolar`, `draw_bipolar_animated`, `draw_track`), from mdmix
 - [mdmix-glyphs.md](features/mdmix-glyphs.md): Seven glyphs from mdmix: `MUTED` (the speaker's twin), `MIC`, `MIXER`, `CHIP`, `WAVE`, `BULB`, `CHAIN`
 - [menu-access-keys.md](features/menu-access-keys.md): Access keys in menus

@@ -123,6 +123,21 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-15
+
+- `<merge>` **mdshared-app** Browse large folders with lossless OS names, link and
+  placeholder flags, early rows and a worker-sorted snapshot. Large lists are
+  released off the window thread. Handle `WouldBlock` on disposal or view queue
+  saturation and cancel superseded `ViewJob`s. **[opt-in: `dirlist::CompactRead::start` with
+  `CompactView`, `BatchOptions` and `StreamHooks`]** [Feature note](features/f1b-dirlist-compact.md).
+- `<merge>` **mdshared-ui** Lists can select rows by dragging from empty space, scroll at the
+  edges and preview the result. Table headers can restore a column by double click or resize
+  it with Shift+Left/Right. **[opt-in: `select::Marquee` and `draw_marquee`,
+  `Table::with_deferred_resize(true)` for flex on the last shown column after the first
+  resize (`false` keeps the ordinary flex policy), `reset_edge` and `resize_key`]**
+  [Feature note](features/l22-marquee.md).
+- `<merge>` **mdshared-ui** Six file manager icons, appended to `glyph::ALL`. **[opt-in: pass `glyph::{HOME, NEW_FOLDER, USB, GRID_VIEW, TREE_VIEW, TERMINAL}` to `Painter::icon`]** [File manager glyphs](features/mdfile-glyphs.md).
+
 ### 2026-12-14
 
 - `<merge>` **mdshared-ui** keeps the invisible system sizing frame of undecorated Windows
@@ -152,6 +167,48 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
   **[platform: Windows, Linux `client-margin`]**
   The Windows hidden-window regression passed with simulated DPI and modal-loop messages and a
   native resize. Physical cross-monitor moves and the on-screen resize band were unverified.
+- `<merge>` **mdshared-app** `dirlist::FolderRead` can stream usable entry batches (bounded by entry
+  count, a best-effort time slice checked between filesystem reads, and bounded pending-batch
+  backpressure with coalesced wakes) and mid-read errors while reading a folder, tagged with a
+  unique `ReadId` so callers can drop events from superseded reads, followed by
+  `ReadEvent::Complete` once the full listing is ready for `take` / `take_checked`. Callers
+  that wrap worker-thread blocking OS calls (such as per-server concurrency permits or
+  `CancelSynchronousIo` thread registration) can supply a worker-scoped RAII guard via
+  `StreamHooks::on_worker_start`. **[opt-in: `FolderRead::start_streaming(dir, BatchOptions,
+  wake)`, `FolderRead::start_streaming_with(dir, BatchOptions, wake, StreamHooks)` and
+  `FolderRead::take_events`]** [Feature note](features/f1b-dirlist-stream-batches.md).
+- `<merge>` **mdshared-ui** Leave the host window free for an application's own OLE drop target
+  and skip winit's `OleInitialize` call at window creation. The default is unchanged.
+  **[opt-in: `host::Config::new(title).winit_drop_target(false)`]** **[platform: Windows]**
+  [Feature note](features/host-winit-drop-target.md).
+- `<merge>` **mdshared-ui** Chrome (title row, tabs, command bar, caption buttons) and side panes accept
+  caller-supplied sizes and corner radii through `chrome::Metrics` and `pane::Metrics` (both
+  constructible from `tokens::Sizes` via `from_sizes` / `with_sizes`), and tabs accept per-tab
+  placement (`y`), icon, close-button visibility and fills through `chrome::TabStyle` (roadmap CS5).
+  Existing constants and functions are unchanged and delegate with defaults.
+  **[opt-in: `chrome::Metrics`, `chrome::TabStyle`, `pane::Metrics`, and `*_with` functions]**
+  [Feature note](features/cs5-chrome-pane-metrics.md).
+- `<merge>` **mdshared-ui** New breadcrumb path bar module (`breadcrumb::PathBar`) with generic
+  `(label, key)` segments, per-segment hit rects for drop targets, generation-tracked (`RequestId`)
+  asynchronous chevron menus, middle collapse (`"…"`) or horizontal scroll with whole-segment
+  resting alignment and keyboard-reachable leading/trailing overflow indicators,
+  `with_fit_content` space reporting for adjacent controls, optional Up and Star buttons (off by
+  default), `menu_key`/`edit_menu_key`, `layout_mut`/`layout_with_mut` and `reconcile`, unified
+  `Sizes` via `with_sizes`, inline `TextField`/`FieldInput` editing (`set_field_text`, IME preedit
+  handling, query-and-generation-tracked async completions), an explicit extra row and message
+  line, `a11y` nodes + `activate_a11y` (including `FieldInput` edit-menu cascade), and
+  `glyph::{STAR, ARROW_UP}`.
+  **[opt-in: `mdshared_ui::breadcrumb::PathBar`]**
+  [Feature note](features/l6-breadcrumb-pathbar.md).
+- `<merge>` **mdshared-app** adds the `volumes` module (roadmap F4) for mounted drives and volumes: fast local
+  enumeration (`enumerate_fast`), bounded first-frame cache format (`encode_cache`/`decode_cache`,
+  `write_cache`/`read_cache`, `seed_from_cache`, capped at 256 entries / 256 KiB), process-wide
+  bounded & deduplicated deadline worker probes (`VolumeProbe`, `PathVolumeQuery`, with a local
+  reserve so dead network or optical drives report `ProbeStatus::NotResponding` without blocking
+  or starving local drives; Windows volume GUID paths and `WNetGetConnectionW` UNC targets), and
+  opt-in non-blocking arrival/removal notifications (`VolumeWatcher`, never started implicitly;
+  reports background init failure via `VolumeEvent::WatcherFailed`). **[opt-in:
+  `mdshared_app::volumes` (requires default `full` feature)]** [Feature note](features/f4-volumes.md).
 
 - **mdshared-ui**. Frosted menus can show pointer hover with just the usual fading fill. Keyboard
   highlights retain the low-contrast cue. **[opt-in: `Glass::with_pointer_hover_fill_only()`]**

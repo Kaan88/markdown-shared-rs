@@ -8,10 +8,14 @@
 //! - [`read`] reads a folder on the calling thread and can be stopped between two entries;
 //!   [`read_checked`] is the same read with the folder's own error kept;
 //! - [`FolderRead`] runs the read on a worker thread ([`Job`](crate::job::Job)) and hands the
-//!   entries over once, on the thread that owns the list, with the error kept too;
+//!   entries over once, on the thread that owns the list, with the error kept too; opting in with
+//!   [`FolderRead::start_streaming`] also streams usable [`ReadEvent::Batch`] slices before the
+//!   full listing is ready;
 //! - [`Listing`] holds what was read and answers the questions a list asks (how many rows, the
 //!   entry of a row, the row of an entry) without touching the disk;
-//! - [`Entry::at`] reads one path's details, for a change the watcher reports by path.
+//! - [`Entry::at`] reads one path's details, for a change the watcher reports by path;
+//! - [`CompactRead`] streams immutable [`CompactListing`] snapshots and prepares the
+//!   final view on its worker for applications browsing large folders.
 //!
 //! The application owns the events and the selection. Every method of [`Listing`] that changes
 //! the rows returns a [`Remap`], which says where each old row went; the application hands it to
@@ -58,7 +62,6 @@
 //!   and it saves them the way it saves everything else.
 
 use crate::fmt::natural_cmp;
-use crate::job::Job;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fs::{self, FileType, Metadata};
@@ -256,84 +259,13 @@ fn read_with(
     Ok(entries)
 }
 
-/// A folder read on a worker thread, whose entries the window takes when they are ready.
-///
-/// [`FolderRead::start`] makes the thread; the wake it is given is called once when the work
-/// ends, so the window can ask [`FolderRead::take`] or [`FolderRead::take_checked`] then.
-/// Nothing blocks the caller, and the read is abandoned with [`FolderRead::cancel`] or by
-/// dropping this handle, without waiting for the thread: a cancelled read delivers nothing, even
-/// when its thread had already read something.
-pub struct FolderRead {
-    dir: PathBuf,
-    job: Job<io::Result<Vec<Entry>>>,
-}
-
-impl FolderRead {
-    /// Starts reading `dir` on a worker thread. `wake` is called from that thread once the work
-    /// has ended; it must be cheap, must not block on anything the caller holds, and must not
-    /// panic, as a [`Job`](crate::job::Job)'s wake.
-    ///
-    /// The error is the thread's, when one cannot be made: nothing was read then.
-    pub fn start(
-        dir: impl Into<PathBuf>,
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> io::Result<FolderRead> {
-        let dir = dir.into();
-        let for_work = dir.clone();
-        let job = Job::start(wake, move |cancel, _| {
-            read_checked(&for_work, &|| cancel.cancelled())
-        })?;
-        Ok(FolderRead { dir, job })
-    }
-
-    /// The folder being read.
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    /// Whether the read is still going. False once the work has ended (or was cancelled and
-    /// ended), so a caller that sees false has had its last wake.
-    pub fn running(&self) -> bool {
-        self.job.running()
-    }
-
-    /// Asks the read to stop. It returns at once and the read stops between two entries; the
-    /// entries it had read are thrown away, so neither take gives anything.
-    pub fn cancel(&self) {
-        self.job.cancel();
-    }
-
-    /// The folder and its entries, once the read has ended: `None` while it still runs, `None`
-    /// again after they were taken, and `None` for a cancelled read, whose entries are dropped
-    /// here rather than handed over half read. A folder that could not be opened gives an empty
-    /// list here, as [`read`] does; use [`take_checked`](Self::take_checked) to see the error.
-    ///
-    /// A read is handed over once: whichever of the two takes is called first takes it.
-    pub fn take(&mut self) -> Option<(PathBuf, Vec<Entry>)> {
-        if self.job.cancelled() {
-            self.job.take();
-            return None;
-        }
-        let entries = self.job.take()?.unwrap_or_default();
-        Some((self.dir.clone(), entries))
-    }
-
-    /// [`take`](Self::take), with the folder's own error kept: an `Err` says the folder could
-    /// not be opened, so the application can tell it from a folder that is empty.
-    pub fn take_checked(&mut self) -> Option<(PathBuf, io::Result<Vec<Entry>>)> {
-        if self.job.cancelled() {
-            self.job.take();
-            return None;
-        }
-        Some((self.dir.clone(), self.job.take()?))
-    }
-}
-
-impl Drop for FolderRead {
-    fn drop(&mut self) {
-        self.job.cancel();
-    }
-}
+mod folder_read;
+pub use folder_read::{BatchOptions, FolderRead, ReadEvent, ReadId, StreamHooks};
+mod compact;
+pub use compact::{
+    Attributes, CompactBatches, CompactEntry, CompactEvent, CompactListing, CompactPart,
+    CompactRead, CompactView, ReparseKind, ViewJob,
+};
 
 /// The column a list is sorted by.
 ///

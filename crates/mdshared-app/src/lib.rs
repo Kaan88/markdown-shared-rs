@@ -4,8 +4,9 @@
 //! on Windows through a named mutex and `WM_COPYDATA`, or on Unix through a lock file and a
 //! Unix domain socket, `single_local`), the hand-off between
 //! the two applications, file watching, a worker thread's handle and a pool of worker threads
-//! (`pool`), a folder's entries as a file manager's list (`dirlist`) and the watcher that says
-//! what changed in one (`dirwatch`), the small texts of sizes,
+//! (`pool`), a folder's entries as a file manager's list (`dirlist`), the watcher that says
+//! what changed in one (`dirwatch`), mounted drives and volumes with non-blocking probes and
+//! arrival/removal notifications (`volumes`), the small texts of sizes,
 //! counts, times and dates (`fmt`), updating the application
 //! in place (what is a macOS `.app` bundle's own is `bundle`), crash reports, the cut of a document into notes at its headings (`split`), and filing its lines into
 //! existing notes (`parts`); and
@@ -86,6 +87,8 @@ pub mod update;
 pub mod updater;
 #[cfg(all(feature = "full", unix))]
 mod user_id;
+#[cfg(feature = "full")]
+pub mod volumes;
 #[cfg(feature = "full")]
 pub mod watch;
 pub mod wikilink;

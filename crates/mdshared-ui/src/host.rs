@@ -81,6 +81,10 @@
 //! The tray icon that would bring it back is the application's to add ([`crate::tray`]); the
 //! host provides no icon of its own.
 //!
+//! **File drops on Windows.** By default winit registers an OLE drop target when it creates
+//! the window. An application that will register its own target later can turn off winit's
+//! target before calling [`run`] with [`Config::winit_drop_target`].
+//!
 //! **The Linux shadow** (feature `host-shadow`). The host gives its window the drop shadow and
 //! the rounded corners of [`shadow`](crate::shadow), following that module's steps, so the
 //! application turns features on and writes nothing. Without `client-margin` KDE on Wayland gets
@@ -623,6 +627,7 @@ pub struct Config {
     native_children: bool,
     release_when_hidden: bool,
     background: bool,
+    winit_drop_target: bool,
     file_drop_points: bool,
     #[cfg(feature = "layers")]
     layers: bool,
@@ -651,6 +656,7 @@ impl Config {
             native_children: false,
             release_when_hidden: false,
             background: false,
+            winit_drop_target: true,
             file_drop_points: false,
             #[cfg(feature = "layers")]
             layers: false,
@@ -786,6 +792,19 @@ impl Config {
     /// opens itself (a native child, a tray menu).
     pub fn background(mut self, background: bool) -> Config {
         self.background = background;
+        self
+    }
+
+    /// Chooses whether winit registers its file drop target on Windows. On by default.
+    /// Pass `false` to skip winit's call to `OleInitialize` at window creation and leave
+    /// the window free for the application's own OLE drop target. This does not defer
+    /// COM initialization. Winit 0.30.13 also calls `CoInitializeEx` for the taskbar
+    /// before [`App::start`].
+    ///
+    /// With the target off, winit sends no file hover or drop events on Windows, even
+    /// with [`Config::file_drop_points`] on. This setting has no effect on other systems.
+    pub fn winit_drop_target(mut self, enabled: bool) -> Config {
+        self.winit_drop_target = enabled;
         self
     }
 

@@ -730,9 +730,16 @@ fn mdmix_glyph_sheet() {
         "SPEAKER", "MUTED", "MIC", "SLIDERS", "MIXER", "CHIP", "WAVE", "BULB", "CHAIN", "GEAR",
         "SPARK",
     ];
+    glyph_sheet(&names, "mdmix-glyphs");
+}
+
+fn glyph_sheet(names: &[&str], stem: &str) {
     let step = 40.0;
     let (w, h) = (names.len() as f32 * step + 16.0, 300.0);
-    for (scale, file) in [(1.0, "mdmix-glyphs.png"), (1.5, "mdmix-glyphs-150.png")] {
+    for (scale, file) in [
+        (1.0, format!("{stem}.png")),
+        (1.5, format!("{stem}-150.png")),
+    ] {
         let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);
         let mut gfx = Gfx::new();
         {
@@ -753,5 +760,112 @@ fn mdmix_glyph_sheet() {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
         std::fs::create_dir_all(&out).unwrap();
         bmp.write_png(&out.join(file)).unwrap();
+    }
+}
+
+#[test]
+#[ignore]
+fn mdfile_glyph_sheet() {
+    glyph_sheet(
+        &[
+            "ARROW_UP",
+            "HOME",
+            "NEW_FOLDER",
+            "USB",
+            "OUTLINE",
+            "GRID_VIEW",
+            "TREE_VIEW",
+            "TERMINAL",
+        ],
+        "mdfile-glyphs",
+    );
+}
+
+#[test]
+fn file_manager_icons_match_the_look_a_paths_pixel_for_pixel() {
+    // Reference: mdfile docs/mockups/kit.js (G, lines 28 and 60–62) and kit.css
+    // (.win, svg.g). Render directly, without the painter's cache, sizing or stroke defaults.
+    let reference = [
+        ("ARROW_UP", ARROW_UP, "M8 13V3M4 7l4-4 4 4"),
+        ("HOME", HOME, "M2.5 7.5L8 2.5l5.5 5v6H10v-4H6v4H2.5z"),
+        (
+            "NEW_FOLDER",
+            NEW_FOLDER,
+            "M1.5 4a1 1 0 0 1 1-1h3.2l1.5 1.5h6.3a1 1 0 0 1 1 1V8M8 13H2.500a1 1 0 0 1-1-1V4M12 10.500v4M10 12.500h4",
+        ),
+        ("USB", USB, "M5.5 6h5v8h-5zM6.5 6V2.5h3V6"),
+        (
+            "OUTLINE",
+            OUTLINE,
+            "M5.5 4h8M5.5 8h8M5.5 12h8M2.275 4a.325 .325 0 1 0 .65 0a.325 .325 0 1 0-.65 0zM2.275 8a.325 .325 0 1 0 .65 0a.325 .325 0 1 0-.65 0zM2.275 12a.325 .325 0 1 0 .65 0a.325 .325 0 1 0-.65 0z",
+        ),
+        (
+            "GRID_VIEW",
+            GRID_VIEW,
+            "M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z",
+        ),
+        (
+            "TREE_VIEW",
+            TREE_VIEW,
+            "M2.5 3.5h6M5.5 8h8M5.5 12.5h8M3.5 3.5v9h2M3.5 8h2",
+        ),
+        (
+            "TERMINAL",
+            TERMINAL,
+            "M2 3h12a.5 .5 0 0 1 .5 .5v9a.5 .5 0 0 1-.5 .5H2a.5 .5 0 0 1-.5-.5v-9A.5 .5 0 0 1 2 3zM4.500 6.500L6.500 8.500 4.500 10.500M8 10.500h3.500",
+        ),
+    ];
+    let mut stroke = zeno::Stroke::new(1.25);
+    stroke.cap(zeno::Cap::Round).join(zeno::Join::Round);
+    for (name, path, svg) in reference {
+        assert_eq!(ALL.iter().filter(|(n, _)| *n == name).count(), 1, "{name}");
+        assert_eq!(path_of(name), path, "{name}");
+        assert_eq!(path, svg, "{name}");
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let side = (16.0 * scale) as u32;
+            let (mask, _) = zeno::Mask::new(svg)
+                .style(stroke)
+                .transform(Some(zeno::Transform::scale(scale, scale)))
+                .size(side, side)
+                .render();
+            let bmp = drawn(scale, [0; 3], |p| p.icon(path, 16.0, 16.0, 16.0, [255; 3]));
+            assert!(mask.contains(&255), "{name} at {scale}x has no solid ink");
+            for (i, px) in bmp.pixels.chunks(4).enumerate() {
+                let x = i as u32 % bmp.width;
+                let y = i as u32 / bmp.width;
+                let inside = side / 2..side + side / 2;
+                let a = if inside.contains(&x) && inside.contains(&y) {
+                    mask[((y - side / 2) * side + x - side / 2) as usize]
+                } else {
+                    0
+                };
+                // The painter blends in 256ths: white on black rounds down by one
+                // below half coverage, except where there is no ink.
+                let gray = if (1..128).contains(&a) { a - 1 } else { a };
+                assert_eq!(px, [gray, gray, gray, 255], "{name} at {scale}x ({x}, {y})");
+            }
+        }
+    }
+}
+
+#[test]
+fn star_and_arrow_up_glyphs_are_listed_centered_and_ink_in_both_themes() {
+    for name in ["STAR", "ARROW_UP"] {
+        assert_eq!(ALL.iter().filter(|(n, _)| *n == name).count(), 1, "{name}");
+        let path = path_of(name);
+        let (x0, x1, y0, y1) = ink_box(path, 0.1);
+        assert!(
+            x0 >= 0 && y0 >= 0 && x1 <= 15 && y1 <= 15,
+            "{name} leaves the grid: {x0}..={x1}, {y0}..={y1}"
+        );
+        let (cx, cy) = ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0);
+        assert!((cx - 7.5).abs() <= 1.0, "{name}: across {cx}");
+        assert!((cy - 7.5).abs() <= 1.0, "{name}: down {cy}");
+        for pal in [&LIGHT, &DARK] {
+            let bmp = drawn(1.0, pal.page, |p| p.icon(path, 16.0, 16.0, 16.0, pal.text));
+            let ground = [pal.page[2], pal.page[1], pal.page[0]];
+            let inked = bmp.pixels.chunks(4).filter(|px| px[..3] != ground).count();
+            assert!(inked > 15, "{name}: {inked} inked pixels");
+        }
     }
 }

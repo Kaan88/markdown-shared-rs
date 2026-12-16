@@ -1885,6 +1885,38 @@ fn files_hovered_cancelled_and_dropped_become_the_toolkits_events_with_their_pat
 }
 
 #[test]
+fn winits_drop_target_is_on_by_default_and_can_be_turned_back_on() {
+    let config = Config::new("t");
+    assert!(config.winit_drop_target);
+    let off = config.winit_drop_target(false).file_drop_points(true);
+    assert!(!off.winit_drop_target);
+    assert!(off.winit_drop_target(true).winit_drop_target);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_windows_attributes_keep_winits_default_drop_target_unless_disabled() {
+    use winit::platform::windows::WindowAttributesExtWindows;
+    use winit::window::Window;
+
+    // Winit exposes the Windows attributes only through Debug. Compare with the
+    // same version's builders so the test does not depend on the spelling of a field.
+    let attrs = |config| run::windows_attributes(Window::default_attributes(), &config);
+    let config = Config::new("t");
+    let default = Window::default_attributes().with_undecorated_shadow(true);
+    let off = default.clone().with_drag_and_drop(false);
+    assert_ne!(format!("{default:?}"), format!("{off:?}"));
+    assert_eq!(
+        format!("{:?}", attrs(config.clone())),
+        format!("{default:?}")
+    );
+    assert_eq!(
+        format!("{:?}", attrs(config.winit_drop_target(false))),
+        format!("{off:?}")
+    );
+}
+
+#[test]
 fn by_default_a_drop_of_several_files_is_one_file_dropped_event_for_each_in_order() {
     use std::path::PathBuf;
     use winit::event::WindowEvent;
