@@ -166,8 +166,8 @@ pub const LOCK: &str = "M4 7h8a.5 .5 0 0 1 .5 .5v6a.5 .5 0 0 1-.5 .5H4a.5 .5 0 0
 pub const FILTER: &str = "M2.5 3h11L9.5 8v5l-3-1.5V8z";
 /// An open box with a lid: a package, or a stored set of things.
 pub const BOX: &str = "M2 3h12v3H2zM3 6v7h10V6M6.500 8.500h3";
-/// A cog drawn as a ring with eight ticks: settings.
-pub const GEAR: &str = "M5.800 8a2.200 2.200 0 1 0 4.400 0a2.200 2.200 0 1 0-4.400 0zM8 1.500v2M8 12.500v2M1.500 8h2M12.500 8h2M3.400 3.400l1.400 1.400M11.200 11.200l1.400 1.400M3.400 12.600l1.400-1.400M11.200 4.800l1.400-1.400";
+/// Six joined teeth around a circular bore, on the toolkit's 16 px stroke grid: settings.
+pub const GEAR: &str = "M6.5 3.65L6.81 1.9L9.19 1.9L9.5 3.65L11.02 4.53L12.68 3.92L13.87 5.98L12.52 7.13L12.52 8.87L13.87 10.02L12.68 12.08L11.02 11.47L9.5 12.35L9.19 14.1L6.81 14.1L6.5 12.35L4.98 11.47L3.32 12.08L2.13 10.02L3.48 8.87L3.48 7.13L2.13 5.98L3.32 3.92L4.98 4.53zM10.07 8a2.07 2.07 0 1 0-4.14 0a2.07 2.07 0 1 0 4.14 0z";
 /// A loudspeaker with two sound waves: play a recording, or the sound is on. The box and cone
 /// sit on half units on the left; the waves are arcs about the cone's mouth, of radius 3.5 and
 /// 6.5. Sözlük's speaker for a word's pronunciation, moved here.

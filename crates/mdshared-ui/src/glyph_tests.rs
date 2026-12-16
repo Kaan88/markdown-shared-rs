@@ -475,6 +475,44 @@ fn each_tk3_glyph_draws_at_the_sizes_and_scales_the_toolkit_uses_in_both_themes(
 }
 
 #[test]
+fn gear_renders_inside_its_box_with_an_open_bore() {
+    for scale in [1.0, 1.5, 2.0] {
+        for pal in [&LIGHT, &DARK] {
+            let bmp = drawn(scale, pal.page, |p| {
+                p.icon(path_of("GEAR"), 16.0, 16.0, 16.0, pal.text)
+            });
+            let ground = [pal.page[2], pal.page[1], pal.page[0]];
+            let at = |gx: f32, gy: f32| {
+                let (x, y) = (((8.0 + gx) * scale) as usize, ((8.0 + gy) * scale) as usize);
+                let i = (y * bmp.width as usize + x) * 4;
+                bmp.pixels[i..i + 3] != ground
+            };
+            // The bore at the middle is open ground; its ring and the top tooth are ink.
+            assert!(!at(8.0, 8.0), "bore filled at {scale}x");
+            assert!(at(8.0, 5.93), "bore ring missing at {scale}x");
+            assert!(at(8.0, 1.9), "top tooth missing at {scale}x");
+            // Nothing is inked outside the 16 px box.
+            let (w, h) = (bmp.width as usize, bmp.height as usize);
+            let (lo, hi) = (
+                (8.0 * scale) as usize,
+                ((8.0 + 16.0) * scale).ceil() as usize,
+            );
+            for y in 0..h {
+                for x in 0..w {
+                    let i = (y * w + x) * 4;
+                    if bmp.pixels[i..i + 3] != ground {
+                        assert!(
+                            x >= lo - 1 && x <= hi && y >= lo - 1 && y <= hi,
+                            "ink outside at {x},{y} ({scale}x)"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn window_has_whole_pixel_edges_at_16_px() {
     let bmp = drawn(1.0, [255, 255, 255], |p| {
         p.icon(WINDOW, 16.0, 16.0, 16.0, [0, 0, 0])
