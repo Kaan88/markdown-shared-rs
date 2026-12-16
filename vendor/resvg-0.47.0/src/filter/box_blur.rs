@@ -77,18 +77,69 @@ fn box_blur_impl(
     backbuf: &mut ImageRefMut,
     frontbuf: &mut ImageRefMut,
 ) {
-    box_blur_vert(blur_radius_vert, frontbuf, backbuf);
-    box_blur_horz(blur_radius_horz, backbuf, frontbuf);
+    let width = frontbuf.width as usize;
+    let workers = if frontbuf.data.len() >= 1024 * 1024 {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+    } else {
+        1
+    };
+    bands(width, workers, backbuf.data, |start, out| {
+        vertical_rows(blur_radius_vert, frontbuf, start, out);
+    });
+    bands(width, workers, frontbuf.data, |start, out| {
+        let mut dst = ImageRefMut::new(width as u32, (out.len() / width) as u32, out);
+        let begin = start * width;
+        box_blur_horz(
+            blur_radius_horz,
+            &backbuf.data[begin..begin + dst.data.len()],
+            &mut dst,
+        );
+    });
 }
 
-#[inline]
-fn box_blur_vert(blur_radius: usize, backbuf: &ImageRefMut, frontbuf: &mut ImageRefMut) {
+// Each pass owns disjoint output rows and reads an immutable input image.
+// If a constrained engine cannot start a thread, finish serially after joining.
+fn bands(
+    width: usize,
+    workers: usize,
+    dst: &mut [RGBA8],
+    render: impl Fn(usize, &mut [RGBA8]) + Sync,
+) {
+    if width == 0 || dst.is_empty() {
+        return;
+    }
+    if workers == 1 {
+        return render(0, dst);
+    }
+    let rows = (dst.len() / width).div_ceil(workers);
+    let complete = std::thread::scope(|scope| {
+        let mut chunks = dst.chunks_mut(rows * width);
+        let first = chunks.next().unwrap();
+        let f = &render;
+        for (i, chunk) in chunks.enumerate() {
+            if std::thread::Builder::new()
+                .stack_size(256 * 1024)
+                .spawn_scoped(scope, move || f((i + 1) * rows, chunk))
+                .is_err()
+            {
+                return false;
+            }
+        }
+        render(0, first);
+        true
+    });
+    if !complete {
+        render(0, dst);
+    }
+}
+
+fn vertical_rows(blur_radius: usize, backbuf: &ImageRefMut, start: usize, dst: &mut [RGBA8]) {
     // Keep one sliding sum per column, streaming whole rows instead of revisiting
     // every page once per column. Transparent padding and rounding match 0.47.
     let width = backbuf.width as usize;
     let height = backbuf.height as usize;
-    if blur_radius == 0 || width == 0 || height == 0 {
-        frontbuf.data.copy_from_slice(backbuf.data);
+    if blur_radius == 0 {
+        dst.copy_from_slice(&backbuf.data[start * width..start * width + dst.len()]);
         return;
     }
     let scale = 1.0 / (2 * blur_radius + 1) as f32;
@@ -99,14 +150,15 @@ fn box_blur_vert(blur_radius: usize, backbuf: &ImageRefMut, frontbuf: &mut Image
         let n = TILE.min(width - x);
         let mut sums = [[0i64; 4]; TILE];
         let row = |y: usize| &backbuf.data[y * width + x..y * width + x + n];
-        for y in 0..blur_radius.min(height) {
+        for y in start.saturating_sub(blur_radius)..(start + blur_radius).min(height) {
             for (sum, p) in sums[..n].iter_mut().zip(row(y)) {
                 for (s, c) in sum.iter_mut().zip([p.r, p.g, p.b, p.a]) {
                     *s += i64::from(c);
                 }
             }
         }
-        for y in 0..height {
+        for (local, line) in dst.chunks_exact_mut(width).enumerate() {
+            let y = start + local;
             if y + blur_radius < height {
                 for (sum, p) in sums[..n].iter_mut().zip(row(y + blur_radius)) {
                     for (s, c) in sum.iter_mut().zip([p.r, p.g, p.b, p.a]) {
@@ -114,14 +166,14 @@ fn box_blur_vert(blur_radius: usize, backbuf: &ImageRefMut, frontbuf: &mut Image
                     }
                 }
             }
-            if y > blur_radius {
+            if local != 0 && y > blur_radius {
                 for (sum, p) in sums[..n].iter_mut().zip(row(y - blur_radius - 1)) {
                     for (s, c) in sum.iter_mut().zip([p.r, p.g, p.b, p.a]) {
                         *s -= i64::from(c);
                     }
                 }
             }
-            let out = &mut frontbuf.data[y * width + x..y * width + x + n];
+            let out = &mut line[x..x + n];
             for (pixel, sum) in out.iter_mut().zip(&sums[..n]) {
                 let [r, g, b, a] = sum.map(|v| round(v as f32 * scale) as u8);
                 *pixel = RGBA8 { r, g, b, a };
@@ -142,8 +194,27 @@ fn vertical_matches_upstream() {
             let mut expected = input.data.to_vec();
             let mut actual = expected.clone();
             upstream_vertical(radius, &input, &mut ImageRefMut::new(w, h, &mut expected));
-            box_blur_vert(radius, &input, &mut ImageRefMut::new(w, h, &mut actual));
+            bands(w as usize, 4, &mut actual, |start, out| {
+                vertical_rows(radius, &input, start, out)
+            });
             assert_eq!(actual, expected, "{w}x{h}, radius {radius}");
+            let mut reference = input.data.to_vec();
+            box_blur_horz(
+                radius,
+                &expected,
+                &mut ImageRefMut::new(w, h, &mut reference),
+            );
+            let mut striped = input.data.to_vec();
+            bands(w as usize, 4, &mut striped, |start, out| {
+                let offset = start * w as usize;
+                let rows = out.len() as u32 / w;
+                box_blur_horz(
+                    radius,
+                    &actual[offset..offset + out.len()],
+                    &mut ImageRefMut::new(w, rows, out),
+                );
+            });
+            assert_eq!(striped, reference, "horizontal {w}x{h}, radius {radius}");
         }
     }
 }
@@ -266,7 +337,8 @@ fn upstream_vertical(blur_radius: usize, backbuf: &ImageRefMut, frontbuf: &mut I
 }
 
 #[inline]
-fn box_blur_horz(blur_radius: usize, backbuf: &ImageRefMut, frontbuf: &mut ImageRefMut) {
+fn box_blur_horz(blur_radius: usize, data: &[RGBA8], frontbuf: &mut ImageRefMut) {
+    let backbuf = super::ImageRef::new(frontbuf.width, frontbuf.height, data);
     if blur_radius == 0 {
         frontbuf.data.copy_from_slice(backbuf.data);
         return;
