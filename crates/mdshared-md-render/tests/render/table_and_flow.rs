@@ -517,3 +517,63 @@ fn a_figure_keeps_a_40_px_margin_at_each_side_and_a_narrow_column_keeps_its_cont
     let rects = renderer.selection_rects(&doc, &tight, from, from + 18);
     assert!(rects.iter().all(|r| r.w > 5.0), "{rects:?}");
 }
+
+/// The rows a list's markers are inked on, in the marker column of `text` rendered at `scale`
+/// (left of where an item's text starts), and where the list block ends (device px).
+fn marker_rows(text: &str, scale: f32) -> (Vec<u32>, f32) {
+    let doc = mdshared_md_core::parse(text);
+    let r = render(
+        &doc,
+        &Options {
+            width: 600.0,
+            scale,
+            theme: LIGHT,
+            max_height: None,
+            base_dir: None,
+        },
+    );
+    let b = &r.bitmap;
+    let ground = &b.pixels[0..4];
+    let inked = |x: u32, y: u32| {
+        let i = ((y * b.width + x) * 4) as usize;
+        b.pixels[i..i + 3]
+            .iter()
+            .zip(ground)
+            .any(|(a, g)| a.abs_diff(*g) > 40)
+    };
+    let left = (0..b.width)
+        .find(|&x| (0..b.height).any(|y| inked(x, y)))
+        .unwrap_or(0);
+    let right = (left + (14.0 * scale) as u32).min(b.width);
+    let rows = (0..b.height)
+        .filter(|&y| (left..right).any(|x| inked(x, y)))
+        .collect();
+    let list = r.blocks.first().map_or(0.0, |list| list.y + list.height);
+    (rows, list)
+}
+
+/// An item with nothing in it still shows its number, so it takes the line that number is drawn
+/// on: a message of only "3." or a list being typed ("1. a\n2.") no longer ends above the foot of
+/// its last number, which cut it off (Claude Switch drew such a "3" without its bottom).
+#[test]
+fn an_empty_list_item_takes_its_markers_line() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for text in ["3.", "1. a\n2.", "1.\n2.", "-", "- a\n-"] {
+            let (rows, end) = marker_rows(text, scale);
+            let last = *rows
+                .last()
+                .unwrap_or_else(|| panic!("{text:?} at {scale}: no marker drawn"));
+            assert!(
+                (last as f32) < end,
+                "{text:?} at {scale}: marker ink to row {last}, the list ends at {end}"
+            );
+        }
+        // An item with text is laid out as before: its number on its line.
+        let (one, _) = marker_rows("3.", scale);
+        let (two, _) = marker_rows("3. x", scale);
+        assert_eq!(
+            one, two,
+            "at {scale}: the number stands where an item with text has it"
+        );
+    }
+}

@@ -102,8 +102,15 @@ impl<'a, 'b> Pager<'a, 'b> {
                 let indent = self.px(26.0);
                 let count = items.len();
                 let mut height = 0.0;
+                // An item with nothing in it still takes its marker's line (`list`).
+                let line = self.px(self.theme.body_size * self.theme.body_line_height);
                 for (index, item) in items.into_iter().enumerate() {
-                    height += self.estimate_children(m, item, width - indent);
+                    let content = self.estimate_children(m, item, width - indent);
+                    let task = matches!(
+                        self.doc.blocks[item as usize].kind,
+                        BlockKind::ListItem { task: true }
+                    );
+                    height += if task || content > 0.0 { content } else { line };
                     height += self.px(if index + 1 < count { 4.0 } else { 16.0 });
                 }
                 height
