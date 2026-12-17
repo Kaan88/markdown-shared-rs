@@ -135,13 +135,29 @@ impl Fx<'_> {
         hovered: bool,
         pressed: bool,
     ) {
+        self.toggle_scaled(p, pal, row, r, on, (hovered, pressed), 1.0);
+    }
+
+    /// [`toggle`](Self::toggle) with the knob and its room at the ends scaled by `k`
+    /// ([`Style::switch_size`](super::Style::switch_size)); 1 draws the same pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn toggle_scaled(
+        &mut self,
+        p: &mut Painter,
+        pal: &Colors,
+        row: (usize, u32),
+        r: Rect,
+        on: bool,
+        (hovered, pressed): (bool, bool),
+        k: f32,
+    ) {
         let t = self
             .anim
             .toggle(self.id.with(("toggle", row.0, row.1)), on, fluent::MOVE);
         if t <= 0.0 || t >= 1.0 {
-            crate::toggle::switch(p, pal, r, t >= 1.0, hovered, pressed);
+            crate::toggle::switch_scaled(p, pal, r, t >= 1.0, hovered, pressed, k);
         } else {
-            crate::toggle::switch_at(p, pal, r, t, hovered, pressed);
+            crate::toggle::switch_at_scaled(p, pal, r, t, hovered, pressed, k);
         }
     }
 

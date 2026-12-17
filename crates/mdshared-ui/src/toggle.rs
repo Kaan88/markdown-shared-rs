@@ -286,26 +286,33 @@ pub fn draw_toggle_styled(
 }
 
 /// The settings dialog's switch with the knob `t` of the way from off to on, for the motion of
-/// `settings::Form::draw_animated`: [`draw_at`] with no ring and not disabled.
-pub(crate) fn switch_at(
+/// `settings::Form::draw_animated`: [`draw_at`] with no ring and not disabled, the knob and its
+/// room at the ends scaled by `k` as [`switch_scaled`] scales them (1 for the kit's switch).
+pub(crate) fn switch_at_scaled(
     p: &mut Painter,
     pal: &Palette,
     r: Rect,
     t: f32,
     hovered: bool,
     pressed: bool,
+    k: f32,
 ) {
     let look = Look {
         hovered,
         pressed,
         ..Look::default()
     };
-    draw_at(p, pal, r, t, look);
+    draw_at_scaled(p, pal, r, t, look, k);
 }
 
 /// The switch with the knob `t` of the way from off (0) to on (1). At 0 and 1 this is exactly
 /// the settings dialog's switch.
 fn draw_at(p: &mut Painter, pal: &Palette, r: Rect, t: f32, look: Look) {
+    draw_at_scaled(p, pal, r, t, look, 1.0);
+}
+
+/// [`draw_at`] with the knob and its room at the ends scaled by `k` ([`switch_scaled`]).
+fn draw_at_scaled(p: &mut Painter, pal: &Palette, r: Rect, t: f32, look: Look, k: f32) {
     if !usable(r) {
         return;
     }
@@ -316,14 +323,15 @@ fn draw_at(p: &mut Painter, pal: &Palette, r: Rect, t: f32, look: Look) {
     }
     let (hovered, pressed) = (look.hovered && live, look.pressed && live);
     if t <= 0.0 || t >= 1.0 {
-        switch(p, pal, r, t >= 1.0, hovered, pressed);
+        switch_scaled(p, pal, r, t >= 1.0, hovered, pressed, k);
     } else {
-        let knob = knob_size(hovered, pressed);
+        let k = scale(k);
+        let knob = knob_size(hovered, pressed) * k;
         let (off_fill, off_edge) = off_colours(pal, hovered);
         p.frame(r, r.h / 2.0, off_fill, off_edge);
         p.rbox_a(r, r.h / 2.0, on_fill(pal, hovered), t);
-        let from = r.x + 4.0;
-        let to = r.right() - 4.0 - knob;
+        let from = r.x + 4.0 * k;
+        let to = r.right() - 4.0 * k - knob;
         p.rbox(
             Rect::new(from + (to - from) * t, r.cy() - knob / 2.0, knob, knob),
             knob / 2.0,
@@ -379,11 +387,28 @@ pub(crate) fn switch(
     hovered: bool,
     pressed: bool,
 ) {
-    let knob = knob_size(hovered, pressed);
+    switch_scaled(p, pal, r, on, hovered, pressed, 1.0);
+}
+
+/// [`switch`] with the knob and its 4 px of room at the ends scaled by `k`, for a switch drawn
+/// taller or shorter than 20 px (`settings::Style::switch_size`: `k` is the height over 20).
+/// At 1 it is [`switch`], pixel for pixel; a `k` that is not a finite number above zero is 1.
+pub(crate) fn switch_scaled(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    on: bool,
+    hovered: bool,
+    pressed: bool,
+    k: f32,
+) {
+    let k = scale(k);
+    let knob = knob_size(hovered, pressed) * k;
+    let room = 4.0 * k;
     if on {
         p.rbox(r, r.h / 2.0, on_fill(pal, hovered));
         p.rbox(
-            Rect::new(r.right() - 4.0 - knob, r.cy() - knob / 2.0, knob, knob),
+            Rect::new(r.right() - room - knob, r.cy() - knob / 2.0, knob, knob),
             knob / 2.0,
             pal.on_accent,
         );
@@ -391,11 +416,16 @@ pub(crate) fn switch(
         let (fill, edge) = off_colours(pal, hovered);
         p.frame(r, r.h / 2.0, fill, edge);
         p.rbox(
-            Rect::new(r.x + 4.0, r.cy() - knob / 2.0, knob, knob),
+            Rect::new(r.x + room, r.cy() - knob / 2.0, knob, knob),
             knob / 2.0,
             pal.muted,
         );
     }
+}
+
+/// A knob scale as drawn: `k`, or 1 when it is not a finite number above zero.
+fn scale(k: f32) -> f32 {
+    if k.is_finite() && k > 0.0 { k } else { 1.0 }
 }
 
 /// A rectangle that can be drawn and hit: finite, with both sides positive.

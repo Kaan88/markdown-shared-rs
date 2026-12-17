@@ -123,6 +123,10 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-17
+
+- `<merge>` **mdshared-ui** The inline settings page (`settings::Form::inline`) takes five more sizes from its `Style`: the controls' height, a switch's width and height (its knob scales), a least height for rows with a control, the face and size of the row labels, and a text box's width. All are off in `Style::CLASSIC`, and a dialog ignores them. **[opt-in: `Style::{control_h, switch_size, row_min_h, label_face, text_w}`]** [Feature note](features/kset-size-knobs.md).
+
 ### 2026-12-16
 
 - `<merge>` **mdshared-md-engine** Large SVG Gaussian blurs process adjacent pixels together. **[behaviour change: blurred images may now finish before the same deadline instead of showing a placeholder]**
