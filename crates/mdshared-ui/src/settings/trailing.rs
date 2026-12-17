@@ -286,7 +286,9 @@ impl Form {
             .button
             .as_deref()
             .map_or(0.0, |t| button::width(p, t, button::Kind::Secondary));
-        Look::Trailing(p.measure(Face::Ui, 13.5, label).ceil(), pill, button)
+        // The label in the face it is drawn in ([`Style::label_face`](super::Style::label_face)).
+        let (face, size) = self.label_font();
+        Look::Trailing(p.measure(face, size, label).ceil(), pill, button)
     }
 
     /// Where row `i`'s label starts.
@@ -310,12 +312,14 @@ impl Form {
         }
         let row = self.row_rect(i);
         let right = row.right() - 14.0;
-        let y = (row.cy() - super::CONTROL_H / 2.0).round();
+        // The style's height on an inline page (K-set), else 28.
+        let control_h = self.control_h();
+        let y = (row.cy() - control_h / 2.0).round();
         let more_x = (right - TRAILING_MORE_W).round();
         let mut more = if !c.has_more() {
             Rect::default()
         } else {
-            Rect::new(more_x, y, TRAILING_MORE_W, super::CONTROL_H)
+            Rect::new(more_x, y, TRAILING_MORE_W, control_h)
         };
         // The overflow slot is held whether or not it is filled: the button stays where it was.
         let mut button = if c.button.is_none() {
@@ -325,7 +329,7 @@ impl Form {
                 (more_x - TRAILING_GAP - button_w).round(),
                 y,
                 button_w.round(),
-                super::CONTROL_H,
+                control_h,
             )
         };
         if c.dropdown_label.is_some() {
@@ -340,7 +344,7 @@ impl Form {
             let room = (edge - self.trailing_label_x(i, row) - LABEL_MIN - 12.0).max(0.0);
             if c.has_more() {
                 let width = room.min(200.0);
-                more = Rect::new(edge - width, y, width, super::CONTROL_H);
+                more = Rect::new(edge - width, y, width, control_h);
             }
         }
         let lead = [button, more]
@@ -365,6 +369,13 @@ impl Form {
         Slots { pill, button, more }
     }
 
+    /// Whether row `i` has trailing controls with a button or an overflow button (not only a
+    /// pill).
+    pub(super) fn has_trailing_buttons(&self, i: usize) -> bool {
+        self.controls_of(i)
+            .is_some_and(|c| c.button.is_some() || c.has_more())
+    }
+
     /// The room a visible pill takes from the label, with the gap before it.
     pub(super) fn pill_room(&self, i: usize) -> f32 {
         let s = self.slots(i);
@@ -385,11 +396,12 @@ impl Form {
             .filter(|r| r.w > 0.0)
             .map(|r| r.x)
             .fold(right, f32::min);
+        let control_h = self.control_h();
         Rect::new(
             left,
-            (row.cy() - super::CONTROL_H / 2.0).round(),
+            (row.cy() - control_h / 2.0).round(),
             right - left,
-            super::CONTROL_H,
+            control_h,
         )
     }
 

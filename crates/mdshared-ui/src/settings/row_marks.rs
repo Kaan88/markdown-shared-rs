@@ -36,7 +36,7 @@
 //! that opens an editor when clicked (that is a button), and a reason that wraps over several
 //! lines (it is one line, cut where the column ends, like any help line).
 
-use super::{Form, Row, TOGGLE_H, number_text};
+use super::{Form, Row, number_text};
 use crate::gfx::{Face, Painter, Rect};
 use crate::theme::Palette as Colors;
 
@@ -283,9 +283,11 @@ impl Form {
         let help = self.help_of(i);
         let cy = row.cy() - if help.is_empty() { 0.0 } else { 7.5 };
         let label_w = (right - vw - 12.0 - x).max(40.0);
+        // The style's face on an inline page (K-set), else 13.5 px UI.
+        let (face, size) = self.label_font();
         p.text(
-            Face::Ui,
-            13.5,
+            face,
+            size,
             x,
             cy,
             self.rows[i].label(),
@@ -336,7 +338,7 @@ impl Form {
             return;
         }
         let radius = if matches!(self.rows[i], Row::Toggle { .. }) {
-            TOGGLE_H / 2.0
+            self.switch_wh().1 / 2.0
         } else {
             6.0
         };
