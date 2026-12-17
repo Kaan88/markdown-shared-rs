@@ -79,6 +79,9 @@ mod combo_row_tests;
 #[path = "settings/drag_number_tests.rs"]
 mod drag_number_tests;
 #[cfg(test)]
+#[path = "settings/footer_tests.rs"]
+mod footer_tests;
+#[cfg(test)]
 mod frozen;
 #[cfg(test)]
 #[path = "settings/inline_columns_tests.rs"]

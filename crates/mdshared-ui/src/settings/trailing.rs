@@ -41,6 +41,15 @@
 //! has the same one), so it takes the keys and the pointer, closes on Escape or a press outside
 //! it, and is drawn over the page.
 //!
+//! **A form's footer** ([`RowControls::footer`], opt-in): the row that ends an inline form. It
+//! holds two buttons at its right edge, side by side and in this order: a secondary Cancel
+//! ([`Slot::Cancel`]) and the primary commit (Save, Create: [`Slot::Button`]). No overflow slot
+//! is reserved and no pill is drawn. Both are Tab stops, Cancel first. When the two do not fit
+//! beside each other inside the row, they stack, commit above Cancel, both right-aligned, if the
+//! row is tall enough for two; otherwise they keep one line from the row's left padding and the
+//! commit's caption is cut. [`Form::footer_fits`] tells the application which, so it can give a
+//! shorter caption.
+//!
 //! Deliberately not here: controls on a text row (that is [`Form::show_with_suffix`], in
 //! `settings/suffix.rs`), more than one button, a pill that is not text, icons on the button,
 //! disabled controls, headings or sub-menus in the overflow menu, a menu that stays open after
@@ -82,6 +91,8 @@ pub enum Slot {
     /// The Show or Hide word inside the box of a secret text row that has one
     /// ([`FieldSuffix::show_secret`](super::FieldSuffix::show_secret)).
     ShowSecret,
+    /// A footer's Cancel ([`RowControls::footer`]); its commit is [`Slot::Button`].
+    Cancel,
 }
 
 /// What a trailing control did, as [`Form::take_control_press`] gives it.
@@ -113,6 +124,10 @@ pub struct RowControls {
     /// The overflow button only reports its press ([`RowControls::more_reported`]).
     more_reported: bool,
     dropdown_label: Option<String>,
+    /// A form's footer ([`RowControls::footer`]): `button` is its primary commit, `cancel` its
+    /// secondary Cancel, if any.
+    footer: bool,
+    cancel: Option<String>,
 }
 
 impl RowControls {
@@ -133,6 +148,33 @@ impl RowControls {
     pub fn pill_pressable(mut self, on: bool) -> RowControls {
         self.pill_pressable = on;
         self
+    }
+
+    /// The row that ends an inline form (see the [module](self)): a secondary `cancel` and the
+    /// primary `commit` side by side at the row's right, Cancel first; both Tab stops. It replaces
+    /// any pill, button or overflow button. An empty `commit` gives no footer (no controls), and
+    /// an empty `cancel` a lone primary commit.
+    pub fn footer(cancel: impl Into<String>, commit: impl Into<String>) -> RowControls {
+        let (cancel, commit) = (cancel.into(), commit.into());
+        if commit.is_empty() {
+            return RowControls::default();
+        }
+        RowControls {
+            button: Some(commit),
+            footer: true,
+            cancel: Some(cancel).filter(|c| !c.is_empty()),
+            ..RowControls::default()
+        }
+    }
+
+    /// Whether this is a form's footer ([`footer`](Self::footer)).
+    pub fn is_footer(&self) -> bool {
+        self.footer
+    }
+
+    /// The footer's Cancel caption, if there is one.
+    pub fn cancel_text(&self) -> Option<&str> {
+        self.cancel.as_deref()
     }
 
     /// A button with `text`; empty takes it away.
@@ -234,6 +276,8 @@ struct Slots {
     pill: Rect,
     button: Rect,
     more: Rect,
+    /// A footer's Cancel.
+    cancel: Rect,
 }
 
 impl Form {
@@ -279,13 +323,26 @@ impl Form {
         let Some(c) = self.controls_of(i) else {
             return Look::None;
         };
-        let pill = c.pill.as_deref().map_or(0.0, |t| {
-            (p.measure(Face::Ui, 11.0, t) + 2.0 * PILL_PAD).ceil()
-        });
+        // A footer's two buttons take the pill's and the button's places: its Cancel
+        // (secondary) and its commit (primary).
+        let pill = if c.footer {
+            c.cancel
+                .as_deref()
+                .map_or(0.0, |t| button::width(p, t, button::Kind::Secondary))
+        } else {
+            c.pill.as_deref().map_or(0.0, |t| {
+                (p.measure(Face::Ui, 11.0, t) + 2.0 * PILL_PAD).ceil()
+            })
+        };
+        let kind = if c.footer {
+            button::Kind::Primary
+        } else {
+            button::Kind::Secondary
+        };
         let button = c
             .button
             .as_deref()
-            .map_or(0.0, |t| button::width(p, t, button::Kind::Secondary));
+            .map_or(0.0, |t| button::width(p, t, kind));
         // The label in the face it is drawn in ([`Style::label_face`](super::Style::label_face)).
         let (face, size) = self.label_font();
         Look::Trailing(p.measure(face, size, label).ceil(), pill, button)
@@ -315,6 +372,9 @@ impl Form {
         // The style's height on an inline page (K-set), else 28.
         let control_h = self.control_h();
         let y = (row.cy() - control_h / 2.0).round();
+        if c.footer {
+            return self.footer_slots(i, row, *pill_w, *button_w);
+        }
         let more_x = (right - TRAILING_MORE_W).round();
         let mut more = if !c.has_more() {
             Rect::default()
@@ -366,7 +426,94 @@ impl Form {
         } else {
             Rect::default()
         };
-        Slots { pill, button, more }
+        Slots {
+            pill,
+            button,
+            more,
+            cancel: Rect::default(),
+        }
+    }
+
+    /// A footer's places in `row`: Cancel (`cancel_w` wide, none when 0) then the commit
+    /// (`commit_w`) at the right; stacked when they do not fit beside each other and the row
+    /// holds two; else on one line from the left padding, the commit cut to what is left.
+    fn footer_slots(&self, i: usize, row: Rect, cancel_w: f32, commit_w: f32) -> Slots {
+        let right = row.right() - 14.0;
+        let left = self.trailing_label_x(i, row).min(right);
+        let control_h = self.control_h();
+        let (commit_w, cancel_w) = (commit_w.round(), cancel_w.round());
+        let gap = if cancel_w > 0.0 { TRAILING_GAP } else { 0.0 };
+        let y = (row.cy() - control_h / 2.0).round();
+        if left + cancel_w + gap + commit_w <= right {
+            let button = Rect::new(right - commit_w, y, commit_w, control_h);
+            let cancel = if cancel_w > 0.0 {
+                Rect::new(button.x - gap - cancel_w, y, cancel_w, control_h)
+            } else {
+                Rect::default()
+            };
+            return Slots {
+                button,
+                cancel,
+                ..Slots::default()
+            };
+        }
+        let stack_gap = 6.0;
+        if cancel_w > 0.0
+            && row.h >= 2.0 * control_h + stack_gap + 8.0
+            && left + commit_w.max(cancel_w) <= right
+        {
+            let top = (row.cy() - control_h - stack_gap / 2.0).round();
+            let button = Rect::new(right - commit_w, top, commit_w, control_h);
+            let cancel = Rect::new(
+                right - cancel_w,
+                top + control_h + stack_gap,
+                cancel_w,
+                control_h,
+            );
+            return Slots {
+                button,
+                cancel,
+                ..Slots::default()
+            };
+        }
+        let room = (right - left).max(0.0);
+        let cancel_w = cancel_w.min(room);
+        let cancel = if cancel_w > 0.0 {
+            Rect::new(left, y, cancel_w, control_h)
+        } else {
+            Rect::default()
+        };
+        let start = if cancel_w > 0.0 {
+            cancel.right() + gap
+        } else {
+            left
+        };
+        let button = Rect::new(start, y, (right - start).max(0.0), control_h);
+        Slots {
+            button,
+            cancel,
+            ..Slots::default()
+        }
+    }
+
+    /// Whether footer row `id`'s two buttons are side by side or stacked whole (true), or cut
+    /// to one line (false: the application may give a shorter caption). True for a row that is
+    /// not a footer, or not laid out yet.
+    pub fn footer_fits(&self, id: u32) -> bool {
+        let Some(i) = self.rows.iter().position(|r| r.id() == Some(id)) else {
+            return true;
+        };
+        let (Some(c), Some(Look::Trailing(_, cancel_w, commit_w))) =
+            (self.controls_of(i), self.looks.get(i))
+        else {
+            return true;
+        };
+        if !c.footer || !self.geometry_ready() || !self.row_on_page(i) {
+            return true;
+        }
+        let s = self.slots(i);
+        s.button.w + 0.5 >= commit_w.round()
+            && (c.cancel.is_none() || s.cancel.w + 0.5 >= cancel_w.round())
     }
 
     /// Whether row `i` has trailing controls with a button or an overflow button (not only a
@@ -391,7 +538,7 @@ impl Form {
     pub(super) fn trailing_control(&self, i: usize, row: Rect) -> Rect {
         let s = self.slots(i);
         let right = row.right() - 14.0;
-        let left = [s.button, s.more]
+        let left = [s.button, s.more, s.cancel]
             .iter()
             .filter(|r| r.w > 0.0)
             .map(|r| r.x)
@@ -418,6 +565,7 @@ impl Form {
             Slot::Pill => s.pill,
             Slot::Button => s.button,
             Slot::More => s.more,
+            Slot::Cancel => s.cancel,
             Slot::Field | Slot::ShowSecret => Rect::default(),
         }
     }
@@ -429,6 +577,7 @@ impl Form {
         [
             (Slot::More, s.more),
             (Slot::Button, s.button),
+            (Slot::Cancel, s.cancel),
             (Slot::Pill, if pressable { s.pill } else { Rect::default() }),
         ]
         .into_iter()
@@ -447,6 +596,14 @@ impl Form {
         let s = self.slots(i);
         let ready = self.geometry_ready();
         let mut v = Vec::new();
+        if c.footer {
+            // Cancel, then the commit: in the order they are drawn
+            if c.cancel.is_some() {
+                v.push(Slot::Cancel);
+            }
+            v.push(Slot::Button);
+            return v;
+        }
         // A pill that did not fit is not there to stop on (before a layout, assume it fits).
         if c.pill.is_some() && c.pill_pressable && (!ready || s.pill.w > 0.0) {
             v.push(Slot::Pill);
@@ -544,7 +701,7 @@ impl Form {
             }
             Slot::Field => Outcome::None,
             Slot::ShowSecret => self.toggle_reveal(i),
-            Slot::Button | Slot::Pill => {
+            Slot::Button | Slot::Pill | Slot::Cancel => {
                 self.control_press = Some(ControlPress {
                     id,
                     slot,
@@ -716,6 +873,15 @@ impl Form {
         let hot = |slot| self.hover == Some(Target::Control(i, slot));
         let held = |slot| hot(slot) && self.pressed == Some(Target::Control(i, slot));
         let on = if ring_on { self.slot_at_focus(i) } else { None };
+        if let Some(text) = c.cancel.as_deref().filter(|_| s.cancel.w > 0.0) {
+            let look = button::Look {
+                hovered: hot(Slot::Cancel),
+                pressed: held(Slot::Cancel),
+                focused: on == Some(Slot::Cancel),
+                ..button::Look::default()
+            };
+            button::draw(p, pal, s.cancel, text, button::Kind::Secondary, look);
+        }
         if let Some(text) = c.button.as_deref().filter(|_| s.button.w > 0.0) {
             let look = button::Look {
                 hovered: hot(Slot::Button),
@@ -723,7 +889,12 @@ impl Form {
                 focused: on == Some(Slot::Button),
                 ..button::Look::default()
             };
-            button::draw(p, pal, s.button, text, button::Kind::Secondary, look);
+            let kind = if c.footer {
+                button::Kind::Primary
+            } else {
+                button::Kind::Secondary
+            };
+            button::draw(p, pal, s.button, text, kind, look);
         }
         if s.more.w > 0.0 {
             let open = matches!(&self.menu, Some((k, _)) if *k == i);
