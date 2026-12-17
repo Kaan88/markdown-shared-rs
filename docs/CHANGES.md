@@ -125,6 +125,8 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-17
 
+- `<merge>` **mdshared-ui** An action row of the settings form can be a form's footer: a secondary Cancel and the primary commit (Save, Create) side by side at the row's right, Cancel first, both Tab stops; no overflow slot is held and no pill drawn. When the two do not fit beside each other they stack (commit above Cancel) in a row tall enough for two, else keep one line and cut the commit's caption, which `Form::footer_fits(id)` reports so the application can shorten it. A Cancel press comes back as the new `Slot::Cancel`. **[opt-in: `RowControls::footer(cancel, commit)`, `Form::footer_fits`, `Slot::Cancel`]**
+
 - `<merge>` **mdshared-ui** The inline settings page (`settings::Form::inline`) takes five more sizes from its `Style`: the controls' height, a switch's width and height (its knob scales), a least height for rows with a control, the face and size of the row labels, and a text box's width. All are off in `Style::CLASSIC`, and a dialog ignores them. **[opt-in: `Style::{control_h, switch_size, row_min_h, label_face, text_w}`]** [Feature note](features/kset-size-knobs.md).
 
 ### 2026-12-16
