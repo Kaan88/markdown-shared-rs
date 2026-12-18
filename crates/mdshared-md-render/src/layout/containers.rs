@@ -137,6 +137,8 @@ impl<'a, 'b> Pager<'a, 'b> {
                 self.doc.blocks[item as usize].kind,
                 BlockKind::ListItem { task: true }
             );
+            let top = self.y;
+            let mut marked = false;
             if !task {
                 let marker = self
                     .doc
@@ -151,9 +153,16 @@ impl<'a, 'b> Pager<'a, 'b> {
                 if marker != ListMarker::None {
                     let number = start.unwrap_or(1).saturating_add(index as u32).max(1);
                     self.marker(marker, number, left, self.y);
+                    marked = true;
                 }
             }
             self.blocks(item, left + indent, width - indent, color, depth + 1);
+            // An item with nothing in it ("2." at the end of a list being typed) still shows its
+            // marker: it takes the marker's line, so what follows (or the foot of the page) does
+            // not cut the number off.
+            if marked && self.y <= top {
+                self.y = top + self.px(self.theme.body_size * self.theme.body_line_height);
+            }
             self.y += self.px(if index + 1 < count { 4.0 } else { 16.0 });
         }
     }
