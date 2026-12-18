@@ -614,7 +614,8 @@ and takes its frosted menus (`menu::Glass`), `scroll::BarPointer`, the toast pie
 dependency, use those packages, pinned to the same toolkit commit as your other toolkit crates.
 The table below is the last mdview revision with crates of its own,
 `https://github.com/Kaan88/markdown-viewer-rs` · `rev = "01f67b2aba1a89e0e1ccfba5f423b1b8085a6b99"`,
-which Claude Switch still uses.
+which Claude Switch used until claude-switch#130; it now takes the `mdshared-md-*` packages from
+the same toolkit revision as the rest of its UI.
 
 | Crate | Path | For | Toolkit pin |
 |---|---|---|---|
@@ -683,8 +684,9 @@ unchanged.
 | mdhub | `hub-core` | `crates/hub-core` | Hub app catalogue, install detection and updates | `15f0138` (`mdshared-app` and `mdshared-fetch`) |
 
 The app pins are separate: mdmix's `g6-gui` pins `1d01634` (at `1605011` on `main`), Purge's UI pins `34a3da2` (at `766f2e3` on `ui/rust`; timeline `snap_to_columns` and `finish_wheel`, `InfoBar::set_action_enabled`, `StackLook::height` on History drive bars, and `StatusBadge` glyphs on History and Uninstall), and Claude Switch's UI pins
-`6aef65e` with `host-shadow` and `client-margin` and the winit and softbuffer
-forks under `[patch.crates-io]` (at `617f2dd7`, claude-switch#15). None of those pins is inherited by the libraries in the table. The bump of mdhub to `7613c96` is open (mdhub#13); its rows above stay as they are until it merges.
+`1641f1e3` with `host-shadow` and `client-margin` and the winit and softbuffer
+forks under `[patch.crates-io]`, and takes `mdshared-md-core`, `-render` and `-preview` from the same
+revision (claude-switch#130; it pinned `6aef65e` at `617f2dd7`, claude-switch#15). None of those pins is inherited by the libraries in the table. The bump of mdhub to `7613c96` is open (mdhub#13); its rows above stay as they are until it merges.
 mdmix's bump of `g6-gui` and `g6-osaudio` to `6aef65e` is open too (mdmix#19, which also adds a Linux
 `amixer` backend to `g6-osaudio`, and in `g6-gui`'s own winit loop the Linux window shadow through
 `shadow::Shadow` on the client margin: `client-margin` on Linux with the patched winit `89ace86` and
