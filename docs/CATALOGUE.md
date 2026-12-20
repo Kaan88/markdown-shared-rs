@@ -692,8 +692,8 @@ softbuffer `dd18fec`, `prepare_corners`, `attach_corners`, `set_min_content_size
 `paint_frame` and `paint_corners` as the host calls them, rounded by its "Window corners" setting);
 mdmix's rows stay as they are until it merges. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
 toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-sozluk-rs), an app with
-no reusable crate, pins `c32a2928d37fe5d26a647ceeec9dc9712ca694d4` on its `main`
-([`7a5d8e7`](https://github.com/Kaan88/tdk-sozluk-rs/commit/7a5d8e7ae22110b233367f49cfe532f7dc637084), where its speaker became `glyph::SPEAKER`).
+no reusable crate, pins `1641f1e35dbfbe541d337f03bdef5a869335a8a6` on its `main`
+([`1e25d09`](https://github.com/Kaan88/tdk-sozluk-rs/commit/1e25d09075d079348f02857397b8404c5524cd8d)). Its speaker is `glyph::SPEAKER`.
 Its search, line check and name fields use `textfield::FieldInput` with Turkish or English edit
 labels, the Menu key and Shift+F10, and undo and redo. [mdplay](https://github.com/Kaan88/mdplay) pins `7d4b9d4d`
 (since `f8d7328`), in `ui-rs` and `mockup`, but `ui-rs` builds a static library for the
