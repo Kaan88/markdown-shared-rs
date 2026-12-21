@@ -15,13 +15,13 @@ zeno = "=0.3.3"
 # Grapheme clusters for the text area's caret and deletes (`textarea`): a cluster of "e" and its
 # accent, a joined emoji or a flag is stepped over and deleted whole. Already in the lock (the
 # Markdown crates bring it in); no dependencies of its own.
-unicode-segmentation = "=1.13.3"
+unicode-segmentation = "=1.14.0"
 # Canonical decomposition and combining marks for opt-in folder search folding. Already locked.
 unicode-normalization = "=0.1.26"
 # The Recycle Bin (`platform::recycle`, D-046), only for an application that turns on the feature
 # `recycle`. Without its default features: its date crate `jiff` is left out, and everything else
 # it needs is already in the lock at versions it accepts.
-trash = { version = "=5.4.0", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"], optional = true }
+trash = { version = "=5.4.2", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"], optional = true }
 # Accessibility (W8, the owner's decision 2026-11-24): AccessKit's tree, only with the `a11y`
 # feature. Pure Rust with no system library, so the tree builds on every system; only the adapter
 # that serves it (accesskit_winit, below) is Windows-only.
@@ -53,7 +53,7 @@ windows-sys = { version = "0.59", features = [
 # The winit adapter of the accessibility tree (W8, `a11y`): Windows only for now (UI Automation,
 # Purge's scope). Its default features (AT-SPI over zbus and async-io, winit's X11 and Wayland) are
 # left out. The tree itself (`accesskit`) is plain Rust and is in [dependencies].
-accesskit_winit = { version = "=0.34.2", optional = true, default-features = false, features = ["rwh_06"] }
+accesskit_winit = { version = "=0.34.3", optional = true, default-features = false, features = ["rwh_06"] }
 # The window host (src/host.rs, roadmap W1), only with the `host` feature: it presents the frame
 # itself. The version every application already uses, so it costs them nothing.
 softbuffer = { version = "=0.4.8", default-features = false, optional = true }
