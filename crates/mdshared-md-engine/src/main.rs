@@ -7,6 +7,7 @@
 //! ends the process, which the viewer sees as a closed pipe: a placeholder, not a hang.
 
 mod limit;
+mod quiet;
 
 use mdshared_md_engine_proto::{
     KIND_MATH, KIND_MERMAID, KIND_SVG, KIND_SVG_AT, Reply, Request, STATUS_BAD_REQUEST,
@@ -27,6 +28,7 @@ const DEADLINE: Duration = Duration::from_secs(6);
 const MAX_PIXELS: u64 = 24_000_000;
 
 fn main() {
+    quiet::end_without_a_report();
     // Before anything is read: a limit that comes after the first job would come too late. When
     // the system refuses (a job object that forbids nesting) the engine runs without one, as
     // it always did; the 6 s watchdog and the viewer's 5 s deadline still bound a job.

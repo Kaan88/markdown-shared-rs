@@ -116,6 +116,9 @@ fn a_job_beyond_the_memory_limit_fails_cleanly_and_the_same_job_fits_the_default
             Outcome::Closed => {
                 let status = engine.child.wait().unwrap();
                 assert!(!status.success(), "the engine ended with {status:?}");
+                // Windows Error Reporting, where it is on, would hold the pipe for over 3 s.
+                #[cfg(windows)]
+                assert!(took < Duration::from_secs(2), "held for {took:?}");
             }
         }
     }
