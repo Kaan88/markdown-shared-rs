@@ -41,6 +41,9 @@ pub use glass::{Glass, HINT_CONTRAST, KEPT, TEXT_CONTRAST};
 mod kmail;
 pub use kmail::{ChipTone, FILTER_H, FilterKey};
 
+#[path = "menu_scrollbar.rs"]
+mod scrollbar;
+
 #[derive(Clone, Debug)]
 pub struct Item<T> {
     pub id: T,
@@ -494,6 +497,9 @@ pub struct Menu<T> {
     scroll: f32,
     /// The height all the rows need, padding included.
     content: f32,
+    /// The mouse on the scrollbar ([`bar_press`](Self::bar_press)); idle unless the application
+    /// gives the menu those events.
+    bar: scroll::BarPointer,
     /// A row the keyboard moved to, brought into view by the next `place`.
     reveal: Option<usize>,
     /// Labels are read for access keys ([`parse_access`]).
@@ -586,6 +592,7 @@ impl<T: Clone> Menu<T> {
             theme_input: ThemeInput::Rest,
             scroll: 0.0,
             content: 0.0,
+            bar: scroll::BarPointer::new(),
             reveal: None,
             access: false,
             submenu_hints: false,
@@ -1271,7 +1278,7 @@ impl<T: Clone> Menu<T> {
         if let Some((track, thumb)) =
             scroll::scrollbar(body, self.content - head, body.h, self.scroll)
         {
-            scroll::draw_scrollbar(p, pal, track, thumb, false);
+            scroll::draw_scrollbar(p, pal, track, thumb, self.bar_active());
         }
         if head > 0.0 {
             let old = p.clip(self.rect);

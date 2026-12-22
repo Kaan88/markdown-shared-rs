@@ -668,3 +668,28 @@ fn the_frame_is_the_framed_fields_pixel_for_pixel() {
         }
     }
 }
+
+#[test]
+fn the_scrollbar_of_an_open_list_is_the_bars_and_commits_no_row() {
+    let many: Vec<String> = (0..60).map(|i| format!("Font {i}")).collect();
+    let mut c = ComboBox::new(many);
+    c.open(R);
+    place(&mut c);
+    let (track, thumb) = c.menu().unwrap().scrollbar().expect("60 rows scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    assert_eq!(c.press(R, x, y), Outcome::Redraw);
+    assert!(c.menu().unwrap().bar_held());
+    assert!(c.pointer(x - 100.0, y + 60.0));
+    assert!(c.menu().unwrap().scroll() > 0.0);
+    assert_eq!(c.release(x - 100.0, y + 60.0), Outcome::Redraw);
+    assert!(c.is_open() && !c.menu().unwrap().bar_held());
+    // The track pages; losing the mouse while it is held drops it.
+    let before = c.menu().unwrap().scroll();
+    assert_eq!(
+        c.press(R, track.cx(), track.bottom() - 3.0),
+        Outcome::Redraw
+    );
+    assert!(c.menu().unwrap().scroll() > before);
+    assert!(c.cancel());
+    assert!(!c.menu().unwrap().bar_held());
+}

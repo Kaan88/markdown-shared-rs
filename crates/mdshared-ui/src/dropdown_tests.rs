@@ -1139,3 +1139,57 @@ fn an_open_menu_follows_the_field_when_the_page_scrolls() {
     d.set_field(field);
     assert!(d.menu().is_none());
 }
+
+// ---- the menu's scrollbar -----------------------------------------------------------------
+
+fn long() -> Dropdown<usize> {
+    Dropdown::new((0..60).map(|i| (i, format!("Option {i}"))), 0)
+}
+
+#[test]
+fn the_scrollbar_of_an_open_list_is_the_bars_and_chooses_no_row() {
+    let mut d = long();
+    d.open_menu(FIELD);
+    place(&mut d, AREA);
+    let (track, thumb) = d.menu().unwrap().scrollbar().expect("60 rows scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    // A press and a release on the thumb choose nothing and leave the list open.
+    assert_eq!(d.press(FIELD, x, y), Outcome::Redraw);
+    assert!(d.menu().unwrap().bar_held());
+    assert!(
+        d.pointer(x - 200.0, y + 50.0),
+        "the drag redraws, off the bar too"
+    );
+    assert!(d.menu().unwrap().scroll() > 0.0);
+    assert_eq!(d.release(FIELD, x - 200.0, y + 50.0), Outcome::Redraw);
+    assert!(d.is_open() && !d.menu().unwrap().bar_held());
+    // A press on the track pages, and a press elsewhere on a row still chooses it.
+    let before = d.menu().unwrap().scroll();
+    assert_eq!(
+        d.press(FIELD, track.cx(), track.bottom() - 3.0),
+        Outcome::Redraw
+    );
+    assert!(d.menu().unwrap().scroll() > before);
+    assert_eq!(
+        d.release(FIELD, track.cx(), track.bottom() - 3.0),
+        Outcome::Redraw
+    );
+    assert!(d.is_open());
+}
+
+#[test]
+fn losing_the_mouse_drops_a_held_scrollbar_thumb() {
+    let mut d = long();
+    d.open_menu(FIELD);
+    place(&mut d, AREA);
+    let (_, thumb) = d.menu().unwrap().scrollbar().unwrap();
+    let (x, y) = (thumb.cx(), thumb.cy());
+    d.press(FIELD, x, y);
+    d.pointer(x, y + 30.0);
+    let at = d.menu().unwrap().scroll();
+    assert!(d.cancel(), "a thumb was held");
+    assert!(!d.menu().unwrap().bar_held());
+    assert!(!d.pointer(x - 200.0, y + 90.0) || d.menu().unwrap().scroll() == at);
+    assert_eq!(d.menu().unwrap().scroll(), at);
+    assert!(!d.cancel());
+}

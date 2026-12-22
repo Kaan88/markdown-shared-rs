@@ -548,7 +548,15 @@ impl<T> Dropdown<T> {
     /// the highlight changed. The field's own hover is the caller's ([`hit`](Self::hit)).
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         match &mut self.menu {
-            Some(menu) if x.is_finite() && y.is_finite() => menu.pointer(x, y),
+            Some(menu) if x.is_finite() && y.is_finite() => {
+                // The scrollbar first: a held thumb follows the pointer wherever it is, and no
+                // row lights under the bar.
+                let bar = menu.bar_pointer(x, y);
+                if bar.over {
+                    return bar.redraw();
+                }
+                menu.pointer(x, y) | bar.redraw()
+            }
             _ => false,
         }
     }
@@ -562,6 +570,11 @@ impl<T> Dropdown<T> {
         self.pressed = false;
         if let Some(menu) = &mut self.menu {
             if x.is_finite() && y.is_finite() && menu.contains(x, y) {
+                // A press on the scrollbar is the bar's: no row is remembered, none is chosen.
+                if menu.bar_press(x, y, std::time::Instant::now()).over {
+                    self.menu_pressed = None;
+                    return Outcome::Redraw;
+                }
                 menu.pointer(x, y);
                 self.menu_pressed = menu.hover;
                 return Outcome::Redraw;
@@ -589,6 +602,9 @@ impl<T> Dropdown<T> {
                 return Outcome::None;
             }
             if x.is_finite() && y.is_finite() {
+                if menu.bar_release(x, y).over {
+                    return Outcome::Redraw;
+                }
                 menu.pointer(x, y);
             }
             if pressed.is_some() && menu.hover == pressed {
@@ -625,7 +641,8 @@ impl<T> Dropdown<T> {
     /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
     /// change of scale.
     pub fn cancel(&mut self) -> bool {
-        let had = self.pressed || self.menu_pressed.is_some();
+        let bar = self.menu.as_mut().is_some_and(Menu::bar_cancel);
+        let had = self.pressed || self.menu_pressed.is_some() || bar;
         self.pressed = false;
         self.menu_pressed = None;
         had

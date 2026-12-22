@@ -767,7 +767,13 @@ impl ComboBox {
     /// changed.
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         match &mut self.menu {
-            Some(menu) if x.is_finite() && y.is_finite() => menu.pointer(x, y),
+            Some(menu) if x.is_finite() && y.is_finite() => {
+                let bar = menu.bar_pointer(x, y);
+                if bar.over {
+                    return bar.redraw();
+                }
+                menu.pointer(x, y) | bar.redraw()
+            }
             _ => false,
         }
     }
@@ -786,6 +792,10 @@ impl ComboBox {
             && y.is_finite()
             && menu.contains(x, y)
         {
+            // A press on the scrollbar is the bar's: no row is remembered.
+            if menu.bar_press(x, y, std::time::Instant::now()).over {
+                return Outcome::Redraw;
+            }
             menu.pointer(x, y);
             self.menu_pressed = menu
                 .hover
@@ -820,6 +830,14 @@ impl ComboBox {
     /// committed ([`Outcome::Committed`]). A held arrow button is let go
     /// ([`Outcome::Redraw`]). Otherwise [`Outcome::Unused`].
     pub fn release(&mut self, x: f32, y: f32) -> Outcome {
+        if let Some(menu) = &mut self.menu
+            && x.is_finite()
+            && y.is_finite()
+            && menu.bar_release(x, y).over
+        {
+            self.menu_pressed = None;
+            return Outcome::Redraw;
+        }
         let pressed = self.menu_pressed.take();
         if let Some(menu) = &mut self.menu
             && let Some(pressed) = pressed
@@ -865,7 +883,8 @@ impl ComboBox {
     /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
     /// change of scale.
     pub fn cancel(&mut self) -> bool {
-        let had = self.arrow_held || self.menu_pressed.is_some();
+        let bar = self.menu.as_mut().is_some_and(Menu::bar_cancel);
+        let had = self.arrow_held || self.menu_pressed.is_some() || bar;
         self.arrow_held = false;
         self.menu_pressed = None;
         had
