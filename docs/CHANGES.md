@@ -89,7 +89,7 @@ December (the oldest, `7613c96` of 2026-11-29, and older). Each has its entry be
 | mdshared-md-engine | `test-hooks` | `MDV_ENGINE_STALL` makes every engine job hang, for the engine's own tests and the renderer's ignored deadline test. Never in a shipping build. | none | all | 8f0c57aa #114 (2026-11-29) |
 | mdshared-md-preview | `server` (default off) | The drawing loop (what mdview and an editor drawing the page itself need). | `mdshared-md-core`, `mdshared-md-render` | all | 33e94cac #50 (2026-11-26) |
 | mdshared-ui | `client-margin` | The client-drawn shadow margin (any Wayland compositor, X11). Needs the patched winit and, in the app, the patched softbuffer (docs/LINUX.md). Off: stock winit, KWin's shadow protocol only. | `x11rb` | Linux | 4bd7dc84 (2026-11-14) |
-| mdshared-ui | `recycle` | `platform::recycle`, `recycle_refusal`, `open_recycle_bin` (Recycle Bin / freedesktop trash). | `trash` =5.4.2 (no default features), `windows-sys/Win32_Storage_FileSystem` | Windows, Linux (macOS via `trash`) | 8614deac (2026-11-22) |
+| mdshared-ui | `recycle` | `platform::recycle`, `recycle_refusal`, `open_recycle_bin` (Recycle Bin / freedesktop trash). | On Windows `windows` =0.62.2, `windows-sys/Win32_Storage_FileSystem` | Windows, Linux, macOS (through the Finder) | 8614deac (2026-11-22) |
 | mdshared-ui | `media-session` | `media_session::MediaSession`: SMTC on Windows, MPRIS on Linux. Off: `MediaSession::new` answers Unsupported (types still exist). | `windows` (WinRT) | Windows, Linux | 294d330a #9 (2026-11-25) |
 | mdshared-ui | `notify` | `notify::Notifier`: Windows toasts under an AppUserModelID written to HKCU, Linux notification server over zbus. Off: `Notifier::new` answers Unsupported. | `windows` (+`Data_Xml_Dom`, `UI_Notifications`) | Windows, Linux | 294d330a #9 |
 | mdshared-ui | `a11y` | `a11y::*` AccessKit tree from widget models; host serves it via `host::App::accessibility`. Tree builds everywhere; adapter serves UI Automation on Windows only. | `accesskit` =0.25.2, `accesskit_winit` =0.34.3 | tree all; served Windows only | 294d330a #9 |
@@ -124,6 +124,8 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 ## Changes
 
 ### 2026-12-22
+
+- `<merge>` **mdshared-ui** `platform::recycle` no longer uses the `trash` crate, whose repository is archived; its functions keep their signatures. Windows makes the same recycle-only call to the shell as before, so a file the bin does not take still stays where it is, and the usual reasons now read as plain words ("another program has the file open"). Linux moves the file into the home's Trash itself: a file that shares the home's drive but not its mount (a bind mount) is now refused, where it used to go to a Trash folder on that mount, and a mount whose name is not UTF-8 no longer stops it. macOS asks the Finder, as before. **[behaviour change: the texts of errors; bind mounts on Linux]** **[action: an application that compares the text of a `recycle` error updates it]**
 
 - `0c39faaa` #420 **mdshared-ui** With `settings::Form::category_pages`, the first page no longer shows its group's heading above its rows. The category list names the page already, and the other pages never showed theirs. The heading had appeared with #312 (`feabf120`). A form whose first rows have no group keeps the heading, to part them from the group. **[behaviour change: one heading less on the first page; the rows under it move up]**
 
