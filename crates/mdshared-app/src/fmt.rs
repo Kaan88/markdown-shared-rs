@@ -149,7 +149,7 @@ pub fn date_time(unix_secs: i64, offset_minutes: i32) -> String {
 }
 
 /// The order a person expects names in: `"track 2"` before `"track 10"`, and `"readme"` next to
-/// `"README"`.
+/// `"README"`. The comparison borrows both names and allocates nothing.
 ///
 /// A run of ASCII digits is compared as the number it writes, however long (no overflow: the
 /// digits are compared, not converted). Everything else is compared character by character in
@@ -158,49 +158,163 @@ pub fn date_time(unix_secs: i64, offset_minutes: i32) -> String {
 /// before `"a01"`), and then the plain order of the strings decides (`"README"` before
 /// `"readme"`). So the order is total, and a sort by it is the same on every run.
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
-    // The first difference that folding or the value of a number hides.
+    let (mut x, mut y) = (a.chars(), b.chars());
     let mut zeros = Ordering::Equal;
     loop {
-        let (ca, cb) = match (x.peek().copied(), y.peek().copied()) {
-            (None, None) => break,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(ca), Some(cb)) => (ca, cb),
+        let (left, right) = (x.as_str(), y.as_str());
+        let (Some(ca), Some(cb)) = (x.next(), y.next()) else {
+            // At least one side was empty before the two calls to next.
+            return left
+                .len()
+                .cmp(&right.len())
+                .then(zeros)
+                .then_with(|| a.cmp(b));
         };
+        // Even matching digits must start a whole run: compare "19" with "100".
         if ca.is_ascii_digit() && cb.is_ascii_digit() {
-            let run = |it: &mut std::iter::Peekable<std::str::Chars>| {
-                let mut digits = String::new();
-                while let Some(d) = it.peek().copied().filter(char::is_ascii_digit) {
-                    digits.push(d);
-                    it.next();
-                }
-                digits
-            };
-            let (da, db) = (run(&mut x), run(&mut y));
+            let (da, rest_a) = digit_run(left);
+            let (db, rest_b) = digit_run(right);
             let (na, nb) = (da.trim_start_matches('0'), db.trim_start_matches('0'));
-            // Without leading zeros the longer number is the larger, and equal lengths compare
-            // digit by digit.
             let by_value = na.len().cmp(&nb.len()).then_with(|| na.cmp(nb));
             if by_value != Ordering::Equal {
                 return by_value;
             }
+            // Only the first difference in padding matters, and only if the rest ties.
             zeros = zeros.then(da.len().cmp(&db.len()));
-            continue;
+            (x, y) = (rest_a.chars(), rest_b.chars());
+        } else if ca != cb {
+            let folded = if ca.is_ascii() && cb.is_ascii() {
+                ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase())
+            } else {
+                ca.to_lowercase().cmp(cb.to_lowercase())
+            };
+            if folded != Ordering::Equal {
+                return folded;
+            }
         }
-        let folded = ca.to_lowercase().cmp(cb.to_lowercase());
-        if folded != Ordering::Equal {
-            return folded;
-        }
-        x.next();
-        y.next();
     }
-    zeros.then_with(|| a.cmp(b))
+}
+
+// The first digit was already checked. Each ASCII digit ends on a UTF-8 boundary.
+fn digit_run(s: &str) -> (&str, &str) {
+    let len = 1 + s.as_bytes()[1..]
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    s.split_at(len)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The original allocating comparator, kept as an independent reference.
+    fn original_cmp(a: &str, b: &str) -> Ordering {
+        let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+        // The first difference that folding or the value of a number hides.
+        let mut zeros = Ordering::Equal;
+        loop {
+            let (ca, cb) = match (x.peek().copied(), y.peek().copied()) {
+                (None, None) => break,
+                (None, Some(_)) => return Ordering::Less,
+                (Some(_), None) => return Ordering::Greater,
+                (Some(ca), Some(cb)) => (ca, cb),
+            };
+            if ca.is_ascii_digit() && cb.is_ascii_digit() {
+                let run = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut digits = String::new();
+                    while let Some(d) = it.peek().copied().filter(char::is_ascii_digit) {
+                        digits.push(d);
+                        it.next();
+                    }
+                    digits
+                };
+                let (da, db) = (run(&mut x), run(&mut y));
+                let (na, nb) = (da.trim_start_matches('0'), db.trim_start_matches('0'));
+                // Without leading zeros the longer number is the larger, and equal lengths compare
+                // digit by digit.
+                let by_value = na.len().cmp(&nb.len()).then_with(|| na.cmp(nb));
+                if by_value != Ordering::Equal {
+                    return by_value;
+                }
+                zeros = zeros.then(da.len().cmp(&db.len()));
+                continue;
+            }
+            let folded = ca.to_lowercase().cmp(cb.to_lowercase());
+            if folded != Ordering::Equal {
+                return folded;
+            }
+            x.next();
+            y.next();
+        }
+        zeros.then_with(|| a.cmp(b))
+    }
+
+    #[test]
+    fn borrowed_runs_and_fast_case_comparisons_keep_the_original_order() {
+        let mut names = Vec::new();
+        for prefix in [
+            "", "A", "a", "K", "k", "İ", "i", "i\u{307}", "Σ", "σ", "📁É", "📁é",
+        ] {
+            for run in ["", "0", "00", "1", "01", "19", "100", "２", "١"] {
+                for tail in ["", "X002", "x2", "x10", "🙂"] {
+                    names.push(format!("{prefix}{run}{tail}"));
+                }
+            }
+        }
+        for digits in [
+            "9".repeat(512),
+            "0".repeat(512),
+            format!("1{}", "0".repeat(512)),
+        ] {
+            for pad in ["", "0"] {
+                names.push(format!("K{pad}{digits}a02"));
+                names.push(format!("k{pad}{digits}A2"));
+            }
+        }
+        for a in &names {
+            for b in &names {
+                assert_eq!(natural_cmp(a, b), original_cmp(a, b), "{a:?} vs {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release timing comparison; run alone with --ignored --nocapture"]
+    fn natural_cmp_sort_timings() {
+        use std::time::Instant;
+
+        let names: Vec<_> = (0..100_000u64)
+            .map(|i| {
+                let n = i * 7919 % 100_000;
+                let stem = ["Track", "track", "📁Été", "📁été", "K", "k"][(n % 6) as usize];
+                format!("{stem} {:02} - take {n:05}.flac", n % 37)
+            })
+            .collect();
+        let input: Vec<_> = names.iter().map(String::as_str).collect();
+        let run = |cmp: fn(&str, &str) -> Ordering| {
+            let mut sorted = input.clone();
+            let start = Instant::now();
+            sorted.sort_unstable_by(|a, b| cmp(a, b));
+            (start.elapsed(), sorted)
+        };
+        let mut samples = [Vec::new(), Vec::new()];
+        for round in 0..12 {
+            let first = round % 2;
+            let comparators = [original_cmp as fn(&str, &str) -> Ordering, natural_cmp];
+            let (t1, a) = run(comparators[first]);
+            let (t2, b) = run(comparators[1 - first]);
+            assert_eq!(a, b);
+            if round != 0 {
+                samples[first].push(t1);
+                samples[1 - first].push(t2);
+            }
+        }
+        for (label, mut times) in ["original", "borrowed"].into_iter().zip(samples) {
+            times.sort_unstable();
+            println!("{label}: median {:?}, worst {:?}", times[5], times[10]);
+        }
+    }
 
     #[test]
     fn sizes_change_unit_at_each_power_of_1024() {
