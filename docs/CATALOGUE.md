@@ -675,12 +675,12 @@ Read from each repository on 2026-12-22. **Head** is the commit of the branch na
 | [mdcap](https://github.com/Kaan88/mdcap) | `661b464a8074e496040e8a754c55829c7bbffb16` | `1e060a6a` | v0.5.0 |
 | [inbound](https://github.com/Kaan88/inbound) (`src/DownloadManager.Desktop.Rust`) | `8451a44fdd365af3833d8a68389b718ae582d709` | `32a97446` | v0.10.2 |
 | [sprawl](https://github.com/Kaan88/sprawl) | `3398f6c2337cddc1e15e43f78ac3baadce6b30da` | `1ed523c7` | v2.1.1 |
-| [mdplay](https://github.com/Kaan88/mdplay) (`ui-rs` and `mockup`) | `24e1302cf34401b463f635a83b4fa564127ec565` | `7d4b9d4d` | v1.0.0 |
+| [mdplay](https://github.com/Kaan88/mdplay) (`ui-rs` and `mockup`) | `6324c467763b8b28f78bab3a584c7b02a5c786d9` | `0c39faaa` | v1.0.0 |
 | [mdfile](https://github.com/Kaan88/mdfile) | `0712dd31765f164cf27e121a2b5ff961abcafaf9` | `c8e3eaee` | none |
 | [utilities](https://github.com/Kaan88/utilities) | `9fe03fb4b1ace8db1110e1a05b6de7250e810325` | `a2a20316` | none |
 | [claude-workers](https://github.com/Kaan88/claude-workers) (`desktop`) | `e1cf6e05c118ef2e49d437930351bb02b8dafca6` | `d9b4e7cf` | v0.8.6 |
 | [mdfan](https://github.com/Kaan88/mdfan) | `ec07ed82fbf294af857c44f326fe2bee9ab33be7` | `cd26abfc` | v0.4.0 |
-| [mdnews](https://github.com/Kaan88/mdnews) (`app/desktop`) | `9dd4c0f7cab3aea349bac3dbf9eb433a26697641` | `bde29761` | v1.1.0-beta.1 (pre-release) |
+| [mdnews](https://github.com/Kaan88/mdnews) (`app/desktop`) | `9d732a5b1129a210d3be0fa9ea541c153ffa48a5` | `bde29761` | v1.1.0-beta.1 (pre-release) |
 | [mdpdf](https://github.com/Kaan88/mdpdf) | `32260f84e4c2812f2eab4f134558a8e0ef0b437d` | `eb679982` | v0.1.0-beta.1 (pre-release) |
 | [mdapex](https://github.com/Kaan88/mdapex) (`crates/mdapex-gui`) | `2d194462407ed979b3a98217c71b27b465b076fd` | `9d016e82` | none |
 
