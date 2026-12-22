@@ -23,6 +23,23 @@ fn run(program: &str, args: &[&OsStr]) -> std::process::Output {
     out
 }
 
+/// [`run`] for `hdiutil`, tried again for up to ten seconds while it answers "Resource busy": the
+/// system's disk image service does so now and then on a loaded machine, whatever it is asked.
+/// Any other failure fails the test at once.
+fn hdiutil(args: &[&OsStr]) {
+    const PROGRAM: &str = "/usr/bin/hdiutil";
+    for _ in 0..10 {
+        let out = Command::new(PROGRAM).args(args).output().unwrap();
+        if out.status.success() {
+            return;
+        }
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(why.contains("Resource busy"), "{PROGRAM} {args:?}: {why}");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    run(PROGRAM, args);
+}
+
 /// A folder of the test's own, removed (made writable first) when dropped.
 struct Dir(PathBuf);
 
@@ -437,7 +454,7 @@ impl Volume {
         let mut args: Vec<&OsStr> = vec!["attach".as_ref(), "-nobrowse".as_ref()];
         args.extend(options.iter().map(OsStr::new));
         args.extend(["-mountpoint".as_ref(), at.as_os_str(), image.as_os_str()]);
-        run("/usr/bin/hdiutil", &args);
+        hdiutil(&args);
         Volume(at)
     }
 }
@@ -456,19 +473,18 @@ fn a_bundle_opened_inside_its_disk_image_is_on_a_read_only_volume() {
     let d = Dir::new("dmg");
     signed_bundle(&d.join("src").join(NFC), ID, 1);
     let image = d.join("release.dmg");
-    run(
-        "/usr/bin/hdiutil",
-        &[
-            "create".as_ref(),
-            "-srcfolder".as_ref(),
-            d.join("src").as_os_str(),
-            "-volname".as_ref(),
-            "S\u{f6}zl\u{fc}k".as_ref(),
-            "-format".as_ref(),
-            "UDZO".as_ref(),
-            image.as_os_str(),
-        ],
-    );
+    // `-ov`: a try that failed may have left a part of the image.
+    hdiutil(&[
+        "create".as_ref(),
+        "-ov".as_ref(),
+        "-srcfolder".as_ref(),
+        d.join("src").as_os_str(),
+        "-volname".as_ref(),
+        "S\u{f6}zl\u{fc}k".as_ref(),
+        "-format".as_ref(),
+        "UDZO".as_ref(),
+        image.as_os_str(),
+    ]);
     let volume = Volume::attach(&image, d.join("mounted"), &["-readonly"]);
     let app = volume.0.join(NFC);
     assert_eq!(version_of(&app), 1);
@@ -545,19 +561,17 @@ fn the_exchange_is_one_call_with_the_two_renames_only_where_there_is_none() {
 fn the_fat_volume_follows_the_builds_exchange_policy() {
     let d = Dir::new("fat");
     let image = d.join("fat.dmg");
-    run(
-        "/usr/bin/hdiutil",
-        &[
-            "create".as_ref(),
-            "-size".as_ref(),
-            "10m".as_ref(),
-            "-fs".as_ref(),
-            "MS-DOS".as_ref(),
-            "-volname".as_ref(),
-            "SWAP".as_ref(),
-            image.as_os_str(),
-        ],
-    );
+    hdiutil(&[
+        "create".as_ref(),
+        "-ov".as_ref(),
+        "-size".as_ref(),
+        "10m".as_ref(),
+        "-fs".as_ref(),
+        "MS-DOS".as_ref(),
+        "-volname".as_ref(),
+        "SWAP".as_ref(),
+        image.as_os_str(),
+    ]);
     let volume = Volume::attach(&image, d.join("mounted"), &[]);
     let app = pair(&volume.0.join("apps"));
     let direct = sys::swap(&selfupdate::staged(&app), &app);
