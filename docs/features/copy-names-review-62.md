@@ -18,7 +18,7 @@ extension. `plan_named` rejects an explicit device name with `NameFault::NotANam
 [Microsoft's file naming rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions).
 
 The review's follow-ups for redirected parents, macOS Unicode normalization, and 2,000-row
-name comparisons are tracked as [F8–F10](../ROADMAP.md#files).
+name comparisons are tracked as [F8–F10](../ROADMAP.md#files-and-filing).
 
 ## Verification
 

@@ -16,7 +16,7 @@ It is the guide. The other pages are the reference, read in this order as you ne
 | [ANIMATION.md](ANIMATION.md) | How motion is asked for while drawing, and the window loop's part in it. |
 | [LINUX.md](LINUX.md) | What runs off Windows, what was only compiled, the window shadow and its patched crates. |
 | [features/](features/) through [FEATURES.md](FEATURES.md) | The notes of one feature: its design, its API, what was run. |
-| [ROADMAP.md](ROADMAP.md) | What is not built yet, so you do not build it a second time in the application. |
+| [ROADMAP.md](ROADMAP.md) | What is still open here, and which pieces an application plans itself. Finished rows are in [ROADMAP-DONE.md](ROADMAP-DONE.md). |
 | [../AGENTS.md](../AGENTS.md) | The rules for changing the toolkit itself, when your port needs a change here. |
 
 ## In ten minutes

@@ -144,14 +144,14 @@ motion ([ANIMATION.md](ANIMATION.md)).
 - **Update an AppImage on a filesystem without `flock`:** [`updater::install`](#application-plumbing-mdshared-app-mdshared-fetch) uses an [exclusive claim beside the verified image](LINUX.md#appimage-self-update).
 - **Drop files at a position (an editor that inserts images where they land):** `Config::file_drop_points(true)` on the [`host`](#platform-mdshared-ui): one `Event::FilesDropped(FileDrop { paths, at })` per drop, `at` the client point in logical px (Windows only, `None` elsewhere or outside the client area); see [barbican-file-drop-point](features/barbican-file-drop-point.md).
 - **Register my own OLE drop target on a Windows host window.** Use [`host::Config::winit_drop_target(false)`](features/host-winit-drop-target.md) to skip winit's registration and its call to `OleInitialize`.
-- **Accept files dropped from Explorer, Finder or a file manager:** the [`host`](#platform-mdshared-ui)'s `Event::FileDropped` (one per file, no position: the whole window is the target) and [`dnd::FileHover`](#list-and-layout-models-mdshared-ui); dragging files out to other applications is not yet built ([ROADMAP L8](ROADMAP.md#lists-menus-and-input)).
+- **Accept files dropped from Explorer, Finder or a file manager:** the [`host`](#platform-mdshared-ui)'s `Event::FileDropped` (one per file, no position: the whole window is the target) and [`dnd::FileHover`](#list-and-layout-models-mdshared-ui); dragging files out to other applications is not built here; mdfile plans it ([ROADMAP L8](ROADMAP.md#planned-in-an-application)).
 - **Drag several things as one card ("3 messages") drawn by the application:** [`dnd::Drag::card_image`](#list-and-layout-models-mdshared-ui), drawn between `dnd::begin_image` and `end_image`.
 - **Reorder rows by dragging, or drop things onto a folder:** [`dnd::Drag`](#list-and-layout-models-mdshared-ui) and `dnd::place`; `dnd::AutoScroll` scrolls a list while dragging near its edge.
-- **Use the clipboard:** [`platform`](#platform-mdshared-ui) for text and HTML; files and images are not yet supported ([ROADMAP L9](ROADMAP.md#lists-menus-and-input)).
+- **Use the clipboard:** [`platform`](#platform-mdshared-ui) for text and HTML; files and images are not supported here; mdfile plans files ([ROADMAP L9](ROADMAP.md#planned-in-an-application)).
 - **Read or draw images and pictures:** [`mdshared_text::image`, `Painter::image` and `picture`](#painting-mdshared-ui-mdshared-text). [File and frame limits, streamed weights and reuse when stretching a picture](features/r2-picture-panics.md).
 - **Plot a regularly sampled series scrolling in real time:** [`live_chart::Plot`, `draw_line` and `Scroll`](#painting-mdshared-ui-mdshared-text).
 - **Show pixels that change every frame (a 3D view read back from the graphics card, a video preview) with toolkit drawing over them:** [`live_picture`](#painting-mdshared-ui-mdshared-text): `LivePicture::new(Format::Opaque).draw(p, Frame::with_stride(bytes, w, h, stride), rect)`, one copy and no preparing; costs and the loop in [features/ca11-live-picture.md](features/ca11-live-picture.md).
-- **Make thumbnails:** [`thumbs`](#widgets-mdshared-ui) for pictures; shell icons and thumbnails are not yet provided ([ROADMAP F5](ROADMAP.md#files)).
+- **Make thumbnails:** [`thumbs`](#widgets-mdshared-ui) for pictures; shell icons and thumbnails are not provided here; mdfile plans them ([ROADMAP F5](ROADMAP.md#planned-in-an-application)).
 - **Show a horizontal strip of dated points, with Earlier and Later paging (a history of cleanups, sessions or snapshots):** [`timeline`](#widgets-mdshared-ui): `Timeline::<K>::new()`, `set_points`, `layout(area)`, then `press`, `move_to`, `release`, `key` and `wheel` from your events, and `draw_timeline` with a closure that draws the tile in `Parts.marker` and the chip in `Parts.chip`. `Timeline::width_for(n)` is the width that shows `n` points without scrolling. Enable `snap_to_columns(true)` to snap after releasing or cancelling a drag, and call `finish_wheel()` as soon as a discrete notch arrives or a precision gesture ends. Use [`draw_timeline_with`](features/purge-p2-timeline.md) for a custom selection fill, elided-title flags, or the clip and column parts for drawing tiles and chips later.
 - **Animate a control or transition between pages:** [`anim::Animator` and `PageTransition`](#animation-mdshared-uianim).
 - **Make a scroll area:** [`scrollarea`, `viewport` and `scroll`](#widgets-mdshared-ui).
@@ -604,7 +604,7 @@ library does not pull in the toolkit, even if its app does.
 
 [markdown-viewer-rs](https://github.com/Kaan88/markdown-viewer-rs) has no reusable crates of
 its own any more: all five moved into this toolkit as the `mdshared-md-*` packages above
-([ROADMAP X13](ROADMAP.md#left-over-from-what-exists)), and mdview itself, at `d3be860` (1.3.0), uses
+([roadmap record, X13](ROADMAP-DONE.md#left-over-from-what-exists)), and mdview itself, at `d3be860` (1.3.0), uses
 them from toolkit `7613c96` (mdview#12, `6fabc5e`), one copy of each toolkit crate in its
 lockfile. Since that pin the toolkit refuses a document's image on this PC or the local network
 unless the app allows it, so mdview has a setting for it, "Load local network images", off by
