@@ -20,6 +20,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Match profile.ci while preserving the target/release paths of smoke tests.
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
   RUST_TOOLCHAIN: 1.99.1
   UI_FEATURES: recycle,media-session,notify,a11y,host,term,layers
 
@@ -48,6 +51,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: linux
+      - name: Compare SVG blur pixels against upstream
+        run: cargo test --locked --manifest-path vendor/resvg-0.47.0/Cargo.toml --lib vertical_matches_upstream
       # After the toolchain: it reads the features through `cargo metadata`.
       - name: Check the features and deprecations pages applications read
         run: bash .github/scripts/check-app-docs.sh

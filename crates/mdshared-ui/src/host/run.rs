@@ -103,6 +103,10 @@ pub(super) struct Host<A: App> {
     release: Release,
     /// What [`snap`] was last told; `None` before the first time and after a change of scale.
     snap_sent: Option<Option<Rect>>,
+    /// The invisible system outer sizing frame is active on Windows (`window::enable_outer_resize`),
+    /// so left, right and bottom resize outside the client area and only the top edge keeps an
+    /// in-client band.
+    outer_resize: bool,
     /// The loop asked the window for a redraw and has not had it yet.
     requested: bool,
     /// The surface's size, device px, when [`Host::read_window`] last read it: a different one
@@ -307,6 +311,7 @@ fn make_host<A: App>(
         double_click: platform::double_click_time(),
         double_click_size: platform::double_click_size(),
         snap_sent: None,
+        outer_resize: false,
         requested: false,
         surface_read: (0, 0),
         drops: DropBatch::default(),
@@ -600,6 +605,26 @@ pub(super) fn on_x11(w: &Window) -> bool {
         let _ = w;
         false
     }
+}
+
+/// The in-client resize band for a restored window: `OUTSIDE_ONLY` when a Linux `client-margin`
+/// shadow provides an active outer resize band (not while tiled on X11, where the margin stays
+/// nonzero for child windows but the outer input band is zeroed), `TOP_ONLY` when Windows keeps
+/// the invisible sizing frame on left, right and bottom, else `ALL`.
+pub(super) fn resize_band(margin: u32, tiled: bool, outer_resize: bool) -> window::ResizeBand {
+    if margin > 0 && !tiled {
+        window::ResizeBand::OUTSIDE_ONLY
+    } else if outer_resize {
+        window::ResizeBand::TOP_ONLY
+    } else {
+        window::ResizeBand::ALL
+    }
+}
+
+/// Maps winit's `WindowEvent::Moved` outer position to the visible client origin when the
+/// invisible outer sizing frame is active on Windows (left inset `outer_insets.0`, top flush).
+pub(super) fn moved_position(at: (i32, i32), outer_insets: (i32, i32)) -> (i32, i32) {
+    (at.0.saturating_add(outer_insets.0.max(0)), at.1)
 }
 
 /// Whether high contrast is on, read where it is cheap: Windows (`SPI_GETHIGHCONTRAST`). Off
@@ -914,7 +939,12 @@ impl<A: App> Host<A> {
         if self.st.snap.as_ref().is_some_and(kept) || self.st.no_resize.iter().any(kept) {
             return None;
         }
-        window::edge_at(at.0, at.1, self.st.size.0, self.st.size.1)
+        resize_band(self.st.margin, self.st.tiled, self.outer_resize).edge_at(
+            at.0,
+            at.1,
+            self.st.size.0,
+            self.st.size.1,
+        )
     }
 
     /// Asks the application for its nodes and gives the adapter what changed: only once an
@@ -1533,7 +1563,12 @@ impl<A: App> Host<A> {
                 Event::Scale(self.st.scale)
             }
             WindowEvent::Moved(at) => {
-                return moved((at.x, at.y), scale, window.is_minimized() == Some(true));
+                #[cfg(windows)]
+                let insets = snap::outer_frame_insets(&window, true);
+                #[cfg(not(windows))]
+                let insets = (0, 0);
+                let pos = moved_position((at.x, at.y), insets);
+                return moved(pos, scale, window.is_minimized() == Some(true));
             }
             WindowEvent::ThemeChanged(t) => {
                 self.read_contrast(now, false);
@@ -1780,6 +1815,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         } else {
             watch_dark(&window);
         }
+        self.outer_resize = window::enable_outer_resize(&window);
         let shadow = HostShadow::attach(
             &window,
             self.config.corners,

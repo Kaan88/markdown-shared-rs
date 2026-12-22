@@ -8,6 +8,94 @@ pub const EDGE: f32 = 8.0;
 /// How far along an edge from a corner a press still resizes diagonally.
 pub const CORNER: f32 = 20.0;
 
+/// How wide the in-client resize band is on each side of a restored window, in logical px.
+///
+/// A side with `0.0` has no in-client band: an edge press inside the client area goes to the
+/// content (a scrollbar, a button), while a pointer strictly outside the client area (`x < 0`,
+/// `x >= w`, `y < 0`, `y >= h`) still hits that edge so an outer shadow margin keeps working.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResizeBand {
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+    /// How far along an active edge from a corner a press resizes diagonally.
+    pub corner: f32,
+}
+
+impl ResizeBand {
+    /// The full in-client band on every side ([`EDGE`], [`CORNER`]), matching [`edge_at`].
+    pub const ALL: ResizeBand = ResizeBand {
+        left: EDGE,
+        right: EDGE,
+        top: EDGE,
+        bottom: EDGE,
+        corner: CORNER,
+    };
+
+    /// Only the top edge inside the client area: for Windows when the invisible system sizing
+    /// frame handles the left, right and bottom edges outside the visible window, leaving the top
+    /// flush.
+    pub const TOP_ONLY: ResizeBand = ResizeBand {
+        left: 0.0,
+        right: 0.0,
+        top: EDGE,
+        bottom: 0.0,
+        corner: CORNER,
+    };
+
+    /// No in-client band on any side: for routes that already have an outer resize margin on all
+    /// four sides (Linux `client-margin`), where points outside `[0, w) x [0, h)` still hit their
+    /// edge.
+    pub const OUTSIDE_ONLY: ResizeBand = ResizeBand {
+        left: 0.0,
+        right: 0.0,
+        top: 0.0,
+        bottom: 0.0,
+        corner: CORNER,
+    };
+
+    /// The resize direction for a pointer at logical `(x, y)` in a `w` x `h` window under this
+    /// band, or `None` when it is not on any edge or when any input is unusable (`w <= 0`,
+    /// `h <= 0`, or non-finite). Non-finite or negative band widths count as `0.0`.
+    pub fn edge_at(self, x: f32, y: f32, w: f32, h: f32) -> Option<ResizeDirection> {
+        if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0)
+        {
+            return None;
+        }
+        let clean = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+        let (bl, br, bt, bb, c) = (
+            clean(self.left),
+            clean(self.right),
+            clean(self.top),
+            clean(self.bottom),
+            clean(self.corner),
+        );
+        let (on_l, on_r, on_t, on_b) = (x < bl, x >= w - br, y < bt, y >= h - bb);
+        if !(on_l || on_r || on_t || on_b) {
+            return None;
+        }
+        // On an active edge: being within `corner` of a perpendicular edge turns the resize
+        // diagonal.
+        let (near_l, near_r, near_t, near_b) = (x < c, x >= w - c, y < c, y >= h - c);
+        let l = on_l || (near_l && (on_t || on_b));
+        let r = on_r || (near_r && (on_t || on_b));
+        let t = on_t || (near_t && (on_l || on_r));
+        let b = on_b || (near_b && (on_l || on_r));
+        Some(match (l, r, t, b) {
+            (true, _, true, _) => ResizeDirection::NorthWest,
+            (_, true, true, _) => ResizeDirection::NorthEast,
+            (true, _, _, true) => ResizeDirection::SouthWest,
+            (_, true, _, true) => ResizeDirection::SouthEast,
+            (true, ..) => ResizeDirection::West,
+            (_, true, ..) => ResizeDirection::East,
+            (_, _, true, _) => ResizeDirection::North,
+            (_, _, _, true) => ResizeDirection::South,
+            _ => return None,
+        })
+    }
+}
+
 /// The resize direction for a pointer at logical `(x, y)` in a `w` x `h` window, or `None` when it
 /// is not on the resize band. The caller returns `None` itself for maximized windows.
 pub fn edge_at(x: f32, y: f32, w: f32, h: f32) -> Option<ResizeDirection> {
@@ -29,6 +117,27 @@ pub fn edge_at(x: f32, y: f32, w: f32, h: f32) -> Option<ResizeDirection> {
         (_, _, _, true) => ResizeDirection::South,
         _ => return None,
     })
+}
+
+/// Enables the invisible system sizing frame outside the left, right and bottom edges of an
+/// undecorated restored window on Windows (`WM_NCCALCSIZE`), keeping the top flush and the
+/// visible client rectangle at the same position and size.
+///
+/// With this enabled, Windows draws the left, right and bottom sizing borders transparent (with
+/// the DWM shadow and rounded corners) and answers `WM_NCHITTEST` there as `HTLEFT`, `HTRIGHT`,
+/// `HTBOTTOM` and the corners, so the caller can use [`ResizeBand::TOP_ONLY`] instead of stealing
+/// the inner 8 px of scrollbars at the right and bottom edges. Maximized windows keep their
+/// existing full work-area client rectangle with no outer band.
+///
+/// Returns `true` when the outer frame is active on `window`, and `false` off Windows or when the
+/// handle is not a window of this thread. The window host calls this automatically.
+pub fn enable_outer_resize(window: &winit::window::Window) -> bool {
+    crate::snap::enable_outer_resize(window)
+}
+
+/// Whether [`enable_outer_resize`] is active on `window`. Always `false` off Windows.
+pub fn has_outer_resize(window: &winit::window::Window) -> bool {
+    crate::snap::has_outer_resize(window)
 }
 
 /// Gives the window the application's identity on Linux: the Wayland app id and the X11 `WM_CLASS`
@@ -217,5 +326,111 @@ mod tests {
         );
         assert_eq!(edge_at(25.0, 2.0, w, h), Some(ResizeDirection::North));
         assert_eq!(edge_at(12.0, 300.0, w, h), None);
+    }
+
+    #[test]
+    fn resize_band_all_matches_edge_at_across_the_whole_window() {
+        let (w, h) = (800.0, 600.0);
+        let xs = [
+            -5.0, 0.0, 2.0, 7.9, 8.0, 15.0, 19.9, 20.0, 400.0, 779.9, 780.0, 791.9, 792.0, 798.0,
+            799.9, 800.0, 805.0,
+        ];
+        let ys = [
+            -5.0, 0.0, 2.0, 7.9, 8.0, 15.0, 19.9, 20.0, 300.0, 579.9, 580.0, 591.9, 592.0, 598.0,
+            599.9, 600.0, 605.0,
+        ];
+        for x in xs {
+            for y in ys {
+                assert_eq!(
+                    ResizeBand::ALL.edge_at(x, y, w, h),
+                    edge_at(x, y, w, h),
+                    "at ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resize_band_top_only_leaves_left_right_and_bottom_to_content() {
+        let (w, h) = (800.0, 600.0);
+        let b = ResizeBand::TOP_ONLY;
+        // Right-edge scrollbar, bottom-edge scrollbar, left edge, and bottom corners stay client.
+        assert_eq!(b.edge_at(799.0, 300.0, w, h), None);
+        assert_eq!(b.edge_at(795.0, 300.0, w, h), None);
+        assert_eq!(b.edge_at(400.0, 599.0, w, h), None);
+        assert_eq!(b.edge_at(799.0, 599.0, w, h), None);
+        assert_eq!(b.edge_at(0.0, 300.0, w, h), None);
+        assert_eq!(b.edge_at(0.0, 599.0, w, h), None);
+        // Right edge below the top band (e.g. a close button) is not stolen.
+        assert_eq!(b.edge_at(799.0, 12.0, w, h), None);
+        // Top edge and its two corners still resize.
+        assert_eq!(b.edge_at(400.0, 3.0, w, h), Some(ResizeDirection::North));
+        assert_eq!(b.edge_at(10.0, 3.0, w, h), Some(ResizeDirection::NorthWest));
+        assert_eq!(
+            b.edge_at(790.0, 3.0, w, h),
+            Some(ResizeDirection::NorthEast)
+        );
+        assert_eq!(b.edge_at(400.0, 8.0, w, h), None);
+    }
+
+    #[test]
+    fn resize_band_outside_only_leaves_the_whole_client_area_to_content() {
+        let (w, h) = (800.0, 600.0);
+        let b = ResizeBand::OUTSIDE_ONLY;
+        // Every point inside the content rectangle goes to content.
+        for (x, y) in [
+            (0.0, 0.0),
+            (799.9, 0.0),
+            (0.0, 599.9),
+            (799.9, 599.9),
+            (799.0, 300.0),
+            (400.0, 599.0),
+            (400.0, 1.0),
+        ] {
+            assert_eq!(b.edge_at(x, y, w, h), None, "inside at ({x}, {y})");
+        }
+        // Points on the outer margin still hit their edges and corners.
+        assert_eq!(b.edge_at(-3.0, 300.0, w, h), Some(ResizeDirection::West));
+        assert_eq!(b.edge_at(803.0, 300.0, w, h), Some(ResizeDirection::East));
+        assert_eq!(b.edge_at(400.0, -3.0, w, h), Some(ResizeDirection::North));
+        assert_eq!(b.edge_at(400.0, 603.0, w, h), Some(ResizeDirection::South));
+        assert_eq!(
+            b.edge_at(-3.0, -3.0, w, h),
+            Some(ResizeDirection::NorthWest)
+        );
+        assert_eq!(
+            b.edge_at(803.0, 10.0, w, h),
+            Some(ResizeDirection::NorthEast)
+        );
+        assert_eq!(
+            b.edge_at(10.0, 603.0, w, h),
+            Some(ResizeDirection::SouthWest)
+        );
+        assert_eq!(
+            b.edge_at(803.0, 603.0, w, h),
+            Some(ResizeDirection::SouthEast)
+        );
+    }
+
+    #[test]
+    fn resize_band_rejects_nonsense_without_panicking() {
+        let b = ResizeBand::ALL;
+        assert_eq!(b.edge_at(f32::NAN, 1.0, 800.0, 600.0), None);
+        assert_eq!(b.edge_at(1.0, f32::INFINITY, 800.0, 600.0), None);
+        assert_eq!(b.edge_at(1.0, 1.0, 0.0, 600.0), None);
+        assert_eq!(b.edge_at(1.0, 1.0, 800.0, -10.0), None);
+        assert_eq!(b.edge_at(1.0, 1.0, f32::NAN, 600.0), None);
+        let messy = ResizeBand {
+            left: f32::NAN,
+            right: -5.0,
+            top: f32::INFINITY,
+            bottom: 0.0,
+            corner: f32::NAN,
+        };
+        assert_eq!(messy.edge_at(1.0, 1.0, 800.0, 600.0), None);
+        assert_eq!(
+            messy.edge_at(-1.0, 300.0, 800.0, 600.0),
+            Some(ResizeDirection::West)
+        );
     }
 }

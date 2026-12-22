@@ -79,6 +79,9 @@ mod combo_row_tests;
 #[path = "settings/drag_number_tests.rs"]
 mod drag_number_tests;
 #[cfg(test)]
+#[path = "settings/footer_tests.rs"]
+mod footer_tests;
+#[cfg(test)]
 mod frozen;
 #[cfg(test)]
 #[path = "settings/inline_columns_tests.rs"]
@@ -86,6 +89,9 @@ mod inline_columns_tests;
 #[cfg(test)]
 #[path = "settings/inline_tests.rs"]
 mod inline_tests;
+#[cfg(test)]
+#[path = "settings/kset_size_tests.rs"]
+mod kset_size_tests;
 #[cfg(test)]
 #[path = "settings/kset_tests.rs"]
 mod kset_tests;
@@ -417,13 +423,15 @@ enum Look {
 /// it to [`Form::style`]. The struct is `non_exhaustive`, so a field added later breaks no
 /// application. The drawing changes, and with it the rectangles only through the fields that
 /// are about sizes: [`row_pad_y`](Self::row_pad_y), [`row_pad_y_help`](Self::row_pad_y_help),
-/// [`heading_inset`](Self::heading_inset), [`dropdown_width`](Self::dropdown_width) and
-/// [`layout_label_h`](Self::layout_label_h) (the K-set fields, inline page and choice rows).
-/// With those at their defaults, as [`Style::CLASSIC`] has them, every rectangle, hit and key is
-/// the same in every style.
+/// [`heading_inset`](Self::heading_inset), [`dropdown_width`](Self::dropdown_width),
+/// [`layout_label_h`](Self::layout_label_h), [`control_h`](Self::control_h),
+/// [`switch_size`](Self::switch_size), [`row_min_h`](Self::row_min_h),
+/// [`label_face`](Self::label_face) and [`text_w`](Self::text_w) (the K-set fields, inline
+/// page). With those at their defaults, as [`Style::CLASSIC`] has them, every rectangle, hit and
+/// key is the same in every style.
 ///
-/// Deliberately not here: colours (the palette's), sizes of rows and controls, and kinds of
-/// control.
+/// Deliberately not here: colours (the palette's), the sizes of the dialog's rows and controls
+/// (the K-set sizes are the inline page's), and kinds of control.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Style {
@@ -482,6 +490,34 @@ pub struct Style {
     /// The height of the label's line under a layout preview ([`Form::show_as_layouts`]),
     /// default 16; the row grows or shrinks with it. Held to 8..=48 (K-set).
     pub layout_label_h: Option<f32>,
+    /// The height of an inline row's control, in logical px: the drop-down, the segmented
+    /// choice's track, the text box, the action button, the stepper, the buttons at the right of
+    /// a row of trailing controls with its "⋯" button, and the button after a text row's box.
+    /// `None` is the kit's 28; a row grows or shrinks with it as it does with the 28. A slider
+    /// row's control stays 28 high. Held to 20..=48; not a number is the default. Inline only
+    /// (K-set).
+    pub control_h: Option<f32>,
+    /// The width and height of an inline toggle row drawn as a switch, in logical px; the knob
+    /// and its room at the ends grow with the height, and the focus ring, the hit area and the
+    /// row's height follow. `None` is the kit's 40 by 20. A toggle drawn as a check box
+    /// ([`Form::show_as_checkbox`]) keeps its size. Held to 24..=64 by 12..=32; a side that is
+    /// not a number is its default. Inline only (K-set).
+    pub switch_size: Option<(f32, f32)>,
+    /// The least height of an inline row with a control (a toggle, a choice, a text, a number,
+    /// or an action row with a button or trailing buttons), in logical px, help line or not.
+    /// Headings, notes, read-only values, theme cards, layout previews and other pictures keep
+    /// their heights. `None` adds no least height. Held to 0..=96; not a number is none. Inline
+    /// only (K-set).
+    pub row_min_h: Option<f32>,
+    /// The face and size an inline row's label is drawn and measured in (a read-only value's
+    /// label too; not a note's text), so it is cut short where it meets the control in that
+    /// face. `None` is the kit's [`Face::Ui`](crate::gfx::Face::Ui) at 13.5. The size is held
+    /// to 8..=24; not a number is 13.5. Inline only (K-set).
+    pub label_face: Option<(crate::gfx::Face, f32)>,
+    /// The width of an inline text row's box, in logical px: `None` the kit's 230. On a page
+    /// with a category list the box is still at most 46 % of the row and at least 64 px. Held to
+    /// 64..=600; not a number is the default. Inline only (K-set).
+    pub text_w: Option<f32>,
 }
 
 impl Style {
@@ -502,6 +538,11 @@ impl Style {
         dropdown_colours: None,
         dropdown_width: None,
         layout_label_h: None,
+        control_h: None,
+        switch_size: None,
+        row_min_h: None,
+        label_face: None,
+        text_w: None,
     };
 
     /// The card's corners as drawn: the radius, or the classic one when it is out of reason.
@@ -1218,12 +1259,14 @@ impl Form {
         }
         // The button of a text row's suffix takes the room at the right; the box is the same size.
         let right = r.right() - 14.0 - self.suffix_room(i);
+        // The style's height on an inline page (K-set), else 28.
+        let control_h = self.control_h();
         let (w, h) = match (row, self.looks.get(i)) {
             (Row::Toggle { .. }, _) => self.toggle_size(i),
             (Row::Choice { .. }, Some(Look::Segmented(ws))) => {
-                (ws.iter().sum::<f32>() + 4.0, CONTROL_H)
+                (ws.iter().sum::<f32>() + 4.0, control_h)
             }
-            (Row::Choice { .. }, Some(Look::Dropdown(w))) => (*w, CONTROL_H),
+            (Row::Choice { .. }, Some(Look::Dropdown(w))) => (*w, control_h),
             (Row::Choice { .. }, Some(Look::Picker)) => return self.picker_control(i, r),
             (Row::Number { .. }, Some(Look::Slider(_))) if self.inline.is_some() => {
                 (pickers::INLINE_SLIDER_W, CONTROL_H)
@@ -1231,16 +1274,17 @@ impl Form {
             (Row::Number { .. }, Some(Look::Slider(vw))) => {
                 (vw + slider_row::GAP + slider_row::TRACK_W, CONTROL_H)
             }
-            (Row::Number { .. }, Some(Look::Stepper(vw))) => (STEP_W * 2.0 + vw + 8.0, CONTROL_H),
+            (Row::Number { .. }, Some(Look::Stepper(vw))) => (STEP_W * 2.0 + vw + 8.0, control_h),
             (Row::Text { .. }, _) => {
+                let text_w = self.text_w();
                 let width = if self.page.is_some() {
-                    TEXT_W.min((r.w * 0.46).max(64.0))
+                    text_w.min((r.w * 0.46).max(64.0))
                 } else {
-                    TEXT_W
+                    text_w
                 };
-                (width, CONTROL_H)
+                (width, control_h)
             }
-            (Row::Action { .. }, Some(Look::Button(w))) => (*w, CONTROL_H),
+            (Row::Action { .. }, Some(Look::Button(w))) => (*w, control_h),
             (Row::Action { .. }, Some(Look::Trailing(..))) => return self.trailing_control(i, r),
             _ => return Rect::default(),
         };
@@ -2518,9 +2562,11 @@ impl Form {
         let help = if wide { "" } else { self.help_of(i) };
         let cy = row.cy() - if help.is_empty() { 0.0 } else { 7.5 };
         if !wide {
+            // The style's face on an inline page (K-set), else 13.5 px UI.
+            let (face, size) = self.label_font();
             p.text(
-                Face::Ui,
-                13.5,
+                face,
+                size,
                 label_x,
                 cy,
                 self.rows[i].label(),
@@ -2551,13 +2597,15 @@ impl Form {
             Row::Toggle { .. } if self.is_checkbox(i) => self.draw_checkbox(p, pal, i, ring_on),
             Row::Toggle { value, id, .. } => {
                 if ring_on {
-                    ring(p, pal, ctrl, TOGGLE_H / 2.0, bg);
+                    ring(p, pal, ctrl, self.switch_wh().1 / 2.0, bg);
                 }
                 let hov = self.hover == Some(Target::Toggle(i));
                 let pressed = self.pressed == Some(Target::Toggle(i));
+                // The knob grows with a switch the style makes taller (K-set); 1 otherwise.
+                let k = self.switch_scale();
                 match fx.as_deref_mut() {
-                    Some(fx) => fx.toggle(p, pal, (i, *id), ctrl, *value, hov, pressed),
-                    None => draw_toggle(p, pal, ctrl, *value, hov, pressed),
+                    Some(fx) => fx.toggle_scaled(p, pal, (i, *id), ctrl, *value, (hov, pressed), k),
+                    None => draw_toggle_scaled(p, pal, ctrl, *value, (hov, pressed), k),
                 }
             }
             Row::Choice { .. } if matches!(self.looks[i], Look::Picker) => {
@@ -2874,6 +2922,19 @@ fn draw_neutral_segments(
 /// [`toggle`](crate::toggle), whose standalone switch draws the same pixels.
 fn draw_toggle(p: &mut Painter, pal: &Colors, r: Rect, on: bool, hovered: bool, pressed: bool) {
     crate::toggle::switch(p, pal, r, on, hovered, pressed);
+}
+
+/// [`draw_toggle`] with the knob and its room at the ends scaled by `k`; 1 draws the same
+/// pixels ([`Style::switch_size`]).
+fn draw_toggle_scaled(
+    p: &mut Painter,
+    pal: &Colors,
+    r: Rect,
+    on: bool,
+    (hovered, pressed): (bool, bool),
+    k: f32,
+) {
+    crate::toggle::switch_scaled(p, pal, r, on, hovered, pressed, k);
 }
 
 impl Outcome {

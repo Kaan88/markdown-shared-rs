@@ -123,10 +123,33 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
-### 2026-12-15
+### 2026-12-22
 
 - `<merge>` **mdshared-app** `fmt::natural_cmp` compares numbered names without allocating
   temporary strings and keeps the same sort order. **[behaviour change: faster name comparisons]**
+
+- `<merge>` **mdshared-ui** No small square beside the active tab any more. `chrome::draw_tab` (and `_with`, `_animated`) used to paint the title row's flat colour, opaque, into the 8 px corner on each side of the active tab. It showed as a square between two tabs on a title row marked with `Cx::frost` before its tabs are drawn (Mica on Windows), and cut a notch out of the hover fill of the tab to its left. Now only the curve itself is drawn and the row stays as it is inside it. The lowest pixels of the active tab's sides are the tab's full colour too. On a flat row with no tab hovered nothing else changes with the default `Metrics`; a `tab_radius` above half of `title_h` is no longer cut down for the top corners, and with a small `tab_top_inset` the tab's bottom is square at any radius. **[behaviour change: fix, pixels beside the active tab]** **[action: an application that passes `TabStyle::with_row_fill` only because its strip has another background can drop the call; with it the corner is still painted]**
+
+### 2026-12-17
+
+- `<merge>` **mdshared-md-render** A list item with nothing in it (`3.` alone, or `2.` at the end of a list being typed) takes the line its number or bullet is drawn on. It used to add no height, so the list ended above the foot of its last marker and whatever was sized by the page or the block (a bubble, a clip) cut the marker off. Items with text lay out as before. **[behaviour change: an empty list item is one line taller]**
+
+- `<merge>` **mdshared-ui** An action row of the settings form can be a form's footer: a secondary Cancel and the primary commit (Save, Create) side by side at the row's right, Cancel first, both Tab stops; no overflow slot is held and no pill drawn. When the two do not fit beside each other they stack (commit above Cancel) in a row tall enough for two, else keep one line and cut the commit's caption, which `Form::footer_fits(id)` reports so the application can shorten it. A Cancel press comes back as the new `Slot::Cancel`. **[opt-in: `RowControls::footer(cancel, commit)`, `Form::footer_fits`, `Slot::Cancel`]**
+
+- `<merge>` **mdshared-ui** The inline settings page (`settings::Form::inline`) takes five more sizes from its `Style`: the controls' height, a switch's width and height (its knob scales), a least height for rows with a control, the face and size of the row labels, and a text box's width. All are off in `Style::CLASSIC`, and a dialog ignores them. **[opt-in: `Style::{control_h, switch_size, row_min_h, label_face, text_w}`]** [Feature note](features/kset-size-knobs.md).
+
+### 2026-12-16
+
+- `<merge>` **mdshared-md-engine** Large SVG Gaussian blurs process adjacent pixels together. **[behaviour change: blurred images may now finish before the same deadline instead of showing a placeholder]**
+
+- `<merge>` **mdshared-ui** `glyph::GEAR` is a six-tooth cog around a round bore, drawn on the 16 px stroke grid, in place of the ring with eight ticks that looked like a sun. **[behaviour change: the settings icon looks different wherever `GEAR` is drawn]**
+
+- `<merge>` **mdshared-ui** Scrolling charts keep backdrop marks, render subpixel lines with the normal painter and reject older points in a zero-span plot. **[behaviour change: thin lines and backdrop alpha]**
+
+- `<merge>` **mdshared-ui** Draw a scrolling line from regularly sampled values, with gaps and motion paced by the distance on screen. **[opt-in: `live_chart::Plot`, `draw_line` and `Scroll`]**
+
+### 2026-12-15
+
 - `<merge>` **mdshared-app** Browse large folders with lossless OS names, link and
   placeholder flags, early rows and a worker-sorted snapshot. Large lists are
   released off the window thread. Handle `WouldBlock` on disposal or view queue
@@ -142,6 +165,33 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-14
 
+- `<merge>` **mdshared-ui** keeps the invisible system sizing frame of undecorated Windows
+  `host` windows outside the left, right and bottom edges (`WM_NCCALCSIZE` at the window's DPI, top flush so
+  Windows 11 snap layouts still work; `WM_GETDPISCALEDSIZE`, `WM_DPICHANGED`,
+  `WM_WINDOWPOSCHANGING` and `WM_GETMINMAXINFO` adjusted so cross-DPI moves,
+  `Window::request_inner_size`, and `set_min/max_inner_size` preserve exact client sizes;
+  `Event::Moved`, `place` and `window_state` preserving the client rectangle
+  `ClientToScreen` + `GetClientRect` at the target monitor's DPI without drift), so scrollbars
+  along the right and bottom edges keep the pointer instead of losing 8 px to the in-client resize
+  band; restored Linux `client-margin` windows likewise resize on their outer shadow margin alone
+  (tiled X11 keeps the in-client band while its outer input band is zeroed). Added
+  `window::ResizeBand` (`ALL`, `TOP_ONLY`, `OUTSIDE_ONLY`), `window::enable_outer_resize`,
+  `window::has_outer_resize`, `Cx::add_no_resize`, `Cx::add_no_resize_bars`, and
+  `ScrollArea::bar_tracks` (`window::EDGE` and `window::edge_at` are unchanged).
+  On Windows, `place::set` checks the actual client rectangle after the move and reapplies the
+  requested rectangle if winit's DPI resize moved or resized it. Winit's inner-size requests
+  still receive the frame adjustment during a modal move or resize. The adjustment identifies
+  winit's size-only requests by their `SetWindowPos` flags, which native callers can also use.
+  Native integrations supplying dimensions that include the frame should wrap their synchronous
+  `SetWindowPos` call in `snap::with_framed_resize` on the window's event-loop thread.
+  **[behaviour change: restored `host` windows resize from outside the left, right and bottom
+  edges on Windows (top stays an 8 px in-client band) and outside all four edges on restored Linux
+  `client-margin`, freeing edge scrollbars]**
+  **[opt-in: `Cx::add_no_resize`, `Cx::add_no_resize_bars`, `ScrollArea::bar_tracks`,
+  `window::enable_outer_resize`, `snap::with_framed_resize`]**
+  **[platform: Windows, Linux `client-margin`]**
+  The Windows hidden-window regression passed with simulated DPI and modal-loop messages and a
+  native resize. Physical cross-monitor moves and the on-screen resize band were unverified.
 - `<merge>` **mdshared-app** `dirlist::FolderRead` can stream usable entry batches (bounded by entry
   count, a best-effort time slice checked between filesystem reads, and bounded pending-batch
   backpressure with coalesced wakes) and mid-read errors while reading a folder, tagged with a

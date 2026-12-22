@@ -129,6 +129,7 @@ requests adding different features do not touch the same lines.
 - [kfiles-files-and-shadow.md](features/kfiles-files-and-shadow.md): K-files and K-shadow: a Files table's full-height hairlines, chevron sort mark and rounded rows, a property grid with a fixed label column and row pitch, a muted icon on subtle buttons, and one scale for every shadow
 - [kmail-mail-knobs.md](features/kmail-mail-knobs.md): K-mail: rows of their own heights, one-line menu rows with a small lead, split-button corners, a 72 px dialog footer, a current row, hint pill and chip, columns, colour dots and a filter field in a menu header
 - [kset-inline-settings-knobs.md](features/kset-inline-settings-knobs.md): K-set: the inline settings page's opt-in knobs (row pads, heading inset, track and drop-down colours, segments, help on action rows) and a row with several trailing controls
+- [kset-size-knobs.md](features/kset-size-knobs.md): K-set sizes: the inline settings page's control height, switch size, least row height, label face and text box width (`settings::Style`)
 - [l10-colour-row-picker.md](features/l10-colour-row-picker.md): A colour row with an in-form picker (`colour_picker`)
 - [l10-drag-number-rows.md](features/l10-drag-number-rows.md): Number rows dragged left and right (`settings::Form::make_draggable`)
 - [l10-paged-settings-motion.md](features/l10-paged-settings-motion.md): The paged settings form in motion
@@ -149,6 +150,7 @@ requests adding different features do not touch the same lines.
 - [l6-breadcrumb-pathbar.md](features/l6-breadcrumb-pathbar.md): Breadcrumb path bar with async chevron menus, middle collapse or horizontal scroll, optional Up/Star, inline edit and completions (`breadcrumb`)
 - [library-sort-ages-manual.md](features/library-sort-ages-manual.md): The notes library sorted by name, change, open or creation time or by hand, kept with the library; a note's age for the pane (`library::order`, `library::times`, `fmt::age`)
 - [list-pictures.md](features/list-pictures.md): Pictures inside list items capped at min(item text width, 400 px), and a click that names a picture and gives it whole (`DocumentRenderer::set_list_picture_cap`, `Hit::image`, `image_pixels`; in an editor's preview `Request::Pictures` and `Update::picture`)
+- [live-chart.md](features/live-chart.md): A scrolling line for regularly sampled values (`live_chart`)
 - [macos-guarded-identity.md](features/macos-guarded-identity.md): A guarded macOS update keeps a bundle that replaced its own (`updater::Guarded`)
 - [mdfile-glyphs.md](features/mdfile-glyphs.md): Home, New folder, USB, grid view, tree view and terminal icons (`glyph`)
 - [mdmix-bipolar-slider.md](features/mdmix-bipolar-slider.md): A slider filled from the middle of its track, and its bare track for a value not known (`slider::draw_bipolar`, `draw_bipolar_animated`, `draw_track`), from mdmix

@@ -261,10 +261,13 @@ impl Form {
         }
         let help = !self.help_of(i).is_empty();
         let text = if help { LABEL_HELP_LINES } else { LABEL_LINE };
+        // The style's sizes (K-set): a switch's height, the controls' height. A check box
+        // keeps the switch's classic 20, as it always has.
         let control = match row {
             _ if self.is_note(i) => 0.0,
-            Row::Toggle { .. } => super::TOGGLE_H,
-            _ => super::CONTROL_H,
+            Row::Toggle { .. } if self.is_checkbox(i) => super::TOGGLE_H,
+            Row::Toggle { .. } => self.switch_wh().1,
+            _ => self.control_h(),
         };
         let least = if help {
             super::ROW_HELP_H
@@ -276,7 +279,32 @@ impl Form {
         } else {
             (INLINE_ROW_PAD_Y, least)
         };
-        (2.0 * self.row_pad(help, pad) + text.max(control)).max(least)
+        let h = (2.0 * self.row_pad(help, pad) + text.max(control)).max(least);
+        match self.row_min() {
+            Some(min) if self.has_control(i) => h.max(min),
+            _ => h,
+        }
+    }
+
+    /// Whether row `i` has a control that [`Style::row_min_h`](super::Style::row_min_h) holds
+    /// the row's height up for: a toggle, a choice, a number or a text row that is not a note or
+    /// a read-only value, or an action row with a button or trailing buttons. Pictures are
+    /// measured before this is asked.
+    fn has_control(&self, i: usize) -> bool {
+        if self.is_plain(i) {
+            return false;
+        }
+        match self.rows.get(i) {
+            Some(
+                Row::Toggle { .. } | Row::Choice { .. } | Row::Number { .. } | Row::Text { .. },
+            ) => true,
+            Some(Row::Action { .. }) => match self.looks.get(i) {
+                Some(super::Look::Button(_)) => true,
+                Some(super::Look::Trailing(..)) => self.has_trailing_buttons(i),
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     /// Finds boundaries that leave at least one group's rows on each side. A heading with no

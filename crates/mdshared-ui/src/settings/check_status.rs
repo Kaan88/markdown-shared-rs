@@ -126,12 +126,13 @@ impl Form {
             && matches!(self.rows.get(i), Some(Row::Toggle { id, .. }) if self.checks.boxes.contains(id))
     }
 
-    /// The width and height of a toggle row's control.
+    /// The width and height of a toggle row's control: a check box's, or the switch's
+    /// ([`Style::switch_size`](super::Style::switch_size) on an inline page, else 40 by 20).
     pub(super) fn toggle_size(&self, i: usize) -> (f32, f32) {
         if self.is_checkbox(i) {
             (SIDE, SIDE)
         } else {
-            (super::TOGGLE_W, super::TOGGLE_H)
+            self.switch_wh()
         }
     }
 

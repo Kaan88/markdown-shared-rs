@@ -1,8 +1,10 @@
 //! The small opt-in knobs of the inline settings page that an application's own mock-up asked
 //! for (K-set): how tall the rows are, where the headings start, the colours of the segmented
 //! track and the drop-down, how wide the drop-down is, which choices are segments, how tall a
-//! layout preview's label is, and a help line under an action row. Every one is off until it is
-//! set, and a form that sets none draws and lays out exactly as it did before them.
+//! layout preview's label is, a help line under an action row, how tall the controls are, how
+//! big a switch is, the least height of a row with a control, the labels' face and size, and
+//! how wide a text box is. Every one is off until it is set, and a form that sets none draws and
+//! lays out exactly as it did before them.
 //!
 //! The ones that are plain numbers or colours are fields of [`Style`](super::Style)
 //! ([`row_pad_y`](super::Style::row_pad_y), [`row_pad_y_help`](super::Style::row_pad_y_help),
@@ -10,7 +12,10 @@
 //! [`segment_track`](super::Style::segment_track),
 //! [`dropdown_colours`](super::Style::dropdown_colours),
 //! [`dropdown_width`](super::Style::dropdown_width),
-//! [`layout_label_h`](super::Style::layout_label_h)); the ones that name a row are marks on the
+//! [`layout_label_h`](super::Style::layout_label_h),
+//! [`control_h`](super::Style::control_h), [`switch_size`](super::Style::switch_size),
+//! [`row_min_h`](super::Style::row_min_h), [`label_face`](super::Style::label_face),
+//! [`text_w`](super::Style::text_w)); the ones that name a row are marks on the
 //! form by the row's id, kept through [`Form::set_rows`] as [`Form::show_as_slider`] is:
 //! [`Form::show_as_segments`] and [`Form::describe_action`]. The rows with several controls
 //! at their right are in `settings/trailing.rs`.
@@ -20,12 +25,16 @@
 //! application that matches the row without `..`. The existing `help` on an action row stays
 //! ignored, as it has always been.
 //!
-//! Deliberately not here: a number for each size of every row (the pad is the knob, the
-//! height follows from it and the control), colours that depend on the palette (the caller sets
+//! Deliberately not here: a number for each size of every row (the pad, the control's height
+//! and a least height are the knobs, the height follows from them), colours that depend on the palette (the caller sets
 //! the style again when its theme changes), and anything in the dialog's own geometry: the
-//! paddings and the heading inset are the inline page's.
+//! paddings, the heading inset, the control sizes and the label's face are the inline page's.
 
 use super::{Form, Row};
+use crate::gfx::Face;
+
+/// The size of a row's label when the style sets none (and of every label in a dialog).
+const LABEL_SIZE: f32 = 13.5;
 
 /// A style number held to `lo..=hi`; `None` when it is not a finite number.
 fn within(v: f32, lo: f32, hi: f32) -> Option<f32> {
@@ -126,5 +135,64 @@ impl Form {
             .layout_label_h
             .and_then(|v| within(v, 8.0, 48.0))
             .unwrap_or(super::pickers::LAYOUT_LABEL)
+    }
+
+    /// The height of a row's control: the style's [`control_h`](super::Style::control_h) on an
+    /// inline page, held to 20..=48, else 28.
+    pub(super) fn control_h(&self) -> f32 {
+        self.inline
+            .and(self.style.control_h)
+            .and_then(|v| within(v, 20.0, 48.0))
+            .unwrap_or(super::CONTROL_H)
+    }
+
+    /// The width and height of a toggle drawn as a switch: the style's
+    /// [`switch_size`](super::Style::switch_size) on an inline page, each side held to its
+    /// range (24..=64 by 12..=32), else 40 by 20.
+    pub(super) fn switch_wh(&self) -> (f32, f32) {
+        match self.inline.and(self.style.switch_size) {
+            Some((w, h)) => (
+                within(w, 24.0, 64.0).unwrap_or(super::TOGGLE_W),
+                within(h, 12.0, 32.0).unwrap_or(super::TOGGLE_H),
+            ),
+            None => (super::TOGGLE_W, super::TOGGLE_H),
+        }
+    }
+
+    /// How much a switch's knob and its room at the ends are scaled: 1 unless the style sets
+    /// [`switch_size`](super::Style::switch_size) on an inline page, then the switch's height
+    /// over the kit's 20.
+    pub(super) fn switch_scale(&self) -> f32 {
+        if self.inline.and(self.style.switch_size).is_some() {
+            self.switch_wh().1 / super::TOGGLE_H
+        } else {
+            1.0
+        }
+    }
+
+    /// The least height of an inline row with a control: the style's
+    /// [`row_min_h`](super::Style::row_min_h), held to 0..=96, else none.
+    pub(super) fn row_min(&self) -> Option<f32> {
+        self.inline
+            .and(self.style.row_min_h)
+            .and_then(|v| within(v, 0.0, 96.0))
+    }
+
+    /// The face and size of a row's label: the style's [`label_face`](super::Style::label_face)
+    /// on an inline page with the size held to 8..=24, else the kit's 13.5 px UI face.
+    pub(super) fn label_font(&self) -> (Face, f32) {
+        match self.inline.and(self.style.label_face) {
+            Some((face, size)) => (face, within(size, 8.0, 24.0).unwrap_or(LABEL_SIZE)),
+            None => (Face::Ui, LABEL_SIZE),
+        }
+    }
+
+    /// A text row's box width before the narrow-page rule: the style's
+    /// [`text_w`](super::Style::text_w) on an inline page, held to 64..=600, else 230.
+    pub(super) fn text_w(&self) -> f32 {
+        self.inline
+            .and(self.style.text_w)
+            .and_then(|v| within(v, 64.0, 600.0))
+            .unwrap_or(super::TEXT_W)
     }
 }

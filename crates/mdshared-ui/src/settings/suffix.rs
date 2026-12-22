@@ -48,7 +48,7 @@
 //! for [`FramedField`](crate::controls::field::FramedField), and the application's own meaning
 //! of a press (the Test result stays in the application's help line).
 
-use super::{CONTROL_H, Drag, Form, Look, Outcome, Row, Slot, TRAILING_GAP, Target};
+use super::{Drag, Form, Look, Outcome, Row, Slot, TRAILING_GAP, Target};
 use crate::controls::button;
 use crate::gfx::{Painter, Rect};
 use crate::keys::KeyName;
@@ -240,20 +240,22 @@ impl Form {
         }
         let c = self.control_rect(i);
         let row = self.row_rect(i);
+        // The style's height on an inline page (K-set), else 28.
+        let control_h = self.control_h();
         let show = if *toggle_w > 0.0 && self.has_show(i) {
             let w = toggle_w.round();
             Rect::new(
                 c.right() - INSET - w,
                 c.y + INSET,
                 w,
-                (CONTROL_H - 2.0 * INSET).max(0.0),
+                (control_h - 2.0 * INSET).max(0.0),
             )
         } else {
             Rect::default()
         };
         let button = if *button_w > 0.0 {
             let w = button_w.round();
-            Rect::new(row.right() - 14.0 - w, c.y, w, CONTROL_H)
+            Rect::new(row.right() - 14.0 - w, c.y, w, control_h)
         } else {
             Rect::default()
         };
