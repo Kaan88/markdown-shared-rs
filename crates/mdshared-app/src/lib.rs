@@ -52,6 +52,8 @@ pub mod job;
 #[cfg(feature = "full")]
 pub mod library;
 #[cfg(feature = "full")]
+mod mac;
+#[cfg(feature = "full")]
 pub mod moves;
 pub mod notes;
 #[cfg(feature = "full")]

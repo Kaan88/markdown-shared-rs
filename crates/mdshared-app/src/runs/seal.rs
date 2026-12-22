@@ -45,6 +45,7 @@
 
 use super::key::{self, Key};
 use super::{Kind, RECORD_MAX, Record, has_parent_dir, inside};
+use crate::mac;
 use crate::paths::same_path;
 use crate::update::Sha256;
 use std::collections::VecDeque;
@@ -924,7 +925,7 @@ fn checked(text: &str) -> Checked {
         return Checked::Unsigned;
     };
     match key::key() {
-        Some(key) if same_bytes(&mac(&key, body), &signature) => Checked::Ours,
+        Some(key) if mac::verify(&key, &signed(body), &signature) => Checked::Ours,
         Some(_) => Checked::NotOurs,
         None => Checked::CannotTell,
     }
@@ -943,37 +944,15 @@ fn split(text: &str) -> Option<(&str, [u8; 32])> {
 /// with a closing brace.
 fn with_signature(text: &str, key: &Key) -> Option<String> {
     let body = text.trim_end().strip_suffix('}')?.trim_end();
-    Some(format!("{body}{HEAD}{}{FOOT}", hex(&mac(key, body))))
+    Some(format!(
+        "{body}{HEAD}{}{FOOT}",
+        hex(&mac::hmac_sha256(key, &signed(body)))
+    ))
 }
 
-fn mac(key: &Key, body: &str) -> [u8; 32] {
-    hmac_sha256(key, &[DOMAIN, body.as_bytes()])
-}
-
-/// HMAC-SHA-256 (RFC 2104) of the `parts` one after the other, on the SHA-256 the crate has.
-pub(super) fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let mut block = [0u8; 64];
-    if key.len() > block.len() {
-        let mut h = Sha256::new();
-        h.update(key);
-        block[..32].copy_from_slice(&h.finish());
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = Sha256::new();
-    inner.update(&block.map(|b| b ^ 0x36));
-    for part in parts {
-        inner.update(part);
-    }
-    let mut outer = Sha256::new();
-    outer.update(&block.map(|b| b ^ 0x5c));
-    outer.update(&inner.finish());
-    outer.finish()
-}
-
-/// Whether two signatures are the same, in a time that does not depend on where they differ.
-fn same_bytes(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+/// What is signed for a record whose text, up to the signature, is `body`.
+fn signed(body: &str) -> [&[u8]; 2] {
+    [DOMAIN, body.as_bytes()]
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {
@@ -1038,65 +1017,6 @@ pub(crate) fn signed_with(text: &str, key: &Key) -> String {
 mod tests {
     use super::*;
 
-    fn bytes(hex_text: &str) -> Vec<u8> {
-        (0..hex_text.len() / 2)
-            .map(|i| u8::from_str_radix(&hex_text[2 * i..2 * i + 2], 16).expect("hex"))
-            .collect()
-    }
-
-    /// RFC 4231, test cases 1, 2, 3, 4, 6 and 7: a short key, a key shorter than the digest, a
-    /// key of the block's length and more, and data over one block.
-    #[test]
-    fn hmac_sha256_gives_the_rfc_4231_vectors() {
-        let cases: [(Vec<u8>, Vec<u8>, &str); 6] = [
-            (
-                vec![0x0b; 20],
-                b"Hi There".to_vec(),
-                "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
-            ),
-            (
-                b"Jefe".to_vec(),
-                b"what do ya want for nothing?".to_vec(),
-                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
-            ),
-            (
-                vec![0xaa; 20],
-                vec![0xdd; 50],
-                "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe",
-            ),
-            (
-                bytes("0102030405060708090a0b0c0d0e0f10111213141516171819"),
-                vec![0xcd; 50],
-                "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b",
-            ),
-            (
-                vec![0xaa; 131],
-                b"Test Using Larger Than Block-Size Key - Hash Key First".to_vec(),
-                "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
-            ),
-            (
-                vec![0xaa; 131],
-                b"This is a test using a larger than block-size key and a larger than \
-                  block-size data. The key needs to be hashed before being used by the HMAC \
-                  algorithm."
-                    .to_vec(),
-                "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
-            ),
-        ];
-        for (key, data, expected) in &cases {
-            assert_eq!(hex(&hmac_sha256(key, &[data])), *expected);
-            // The parts are one message, wherever it is cut.
-            let (a, b) = data.split_at(data.len() / 3);
-            assert_eq!(hex(&hmac_sha256(key, &[a, &[], b])), *expected);
-        }
-        // A key of exactly one block is used as it is, and one byte more is hashed first.
-        assert_ne!(
-            hmac_sha256(&[1; 64], &[b"x"]),
-            hmac_sha256(&[1; 65], &[b"x"])
-        );
-        assert_eq!(hmac_sha256(&[], &[]), hmac_sha256(&[0; 64], &[&[]]));
-    }
-
     #[test]
     fn hex_reads_back_and_takes_nothing_but_64_lower_case_digits() {
         let all: Vec<u8> = (0..32).map(|i| i * 8 + 3).collect();
@@ -1119,8 +1039,14 @@ mod tests {
         assert_eq!(signed.len() as u64, text.len() as u64 + SIGNATURE - 3);
         let (body, signature) = split(&signed).expect("a signature");
         assert_eq!(body, "{\n  \"version\": 1,\n  \"originals\": []");
-        assert_eq!(signature, mac(&key, body));
-        assert_ne!(signature, mac(&[8u8; 32], body));
+        // Worked out by another program (Python's `hmac`) from the key, `DOMAIN` and `body`. If
+        // it changes, no record saved before passes its check any more.
+        assert_eq!(
+            hex(&signature),
+            "2415f5d4f3fd57dd78756e9b3e6d805dd2867ac741b32d6fede2c222999acf0a"
+        );
+        assert!(mac::verify(&key, &super::signed(body), &signature));
+        assert!(!mac::verify(&[8u8; 32], &super::signed(body), &signature));
         let json = super::super::parse_json(&signed).expect("JSON");
         assert_eq!(
             json.get("version").and_then(super::super::Json::uint),
@@ -1172,16 +1098,5 @@ mod tests {
         key::FORCED.with(|f| f.set(Some(None)));
         assert_eq!(checked(&signed), Checked::CannotTell);
         assert_eq!(checked("{}"), Checked::Unsigned);
-    }
-
-    #[test]
-    fn the_same_bytes_are_the_same_and_one_bit_is_not() {
-        let a = [0x5a; 32];
-        assert!(same_bytes(&a, &a));
-        for i in 0..32 {
-            let mut b = a;
-            b[i] ^= 1;
-            assert!(!same_bytes(&a, &b));
-        }
     }
 }

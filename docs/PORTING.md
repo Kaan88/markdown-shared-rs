@@ -118,7 +118,7 @@ without its native children.
 |---|---|---|
 | `mdshared-ui` | The painter, palettes and tokens, icons, every widget and model, animation, keys, the platform glue, the window host | `mdshared-app`, `mdshared-text`, winit |
 | `mdshared-text` | `Bitmap`, the text engine, fonts, images | parley, swash, png |
-| `mdshared-app` | Plumbing with no window: settings file, paths and files, recents, single instance, watching, workers, fuzzy match, formatting, updates, crash reports | notify |
+| `mdshared-app` | Plumbing with no window: settings file, paths and files, recents, single instance, watching, workers, fuzzy match, formatting, updates, crash reports | notify, sha2, hmac |
 | `mdshared-fetch` | Downloads with strict limits (WinHTTP, the system libcurl elsewhere) | none of ours |
 | `mdshared-highlight` | Syntax highlighting, whole blocks and line by line | syntect |
 | `mdshared-term`, `mdshared-pty` | A terminal emulator's model; a pseudo-terminal | none of ours |
