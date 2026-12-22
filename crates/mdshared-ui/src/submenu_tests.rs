@@ -1431,3 +1431,65 @@ fn a_cascade_without_the_soft_shadow_fades_18_px_round_its_menus_as_before() {
     });
     assert!(half.pixels == by_hand.pixels);
 }
+
+// ---- the scrollbar of a menu in the cascade -----------------------------------------------------
+
+fn tall_cascade() -> Cascade<u8> {
+    let many: Vec<Node<u8>> = (0..40)
+        .map(|i| Item::new(i, format!("Item {i}")).into())
+        .collect();
+    let mut c = Cascade::at(many, 100.0, 100.0);
+    place(&mut c, AREA);
+    c
+}
+
+#[test]
+fn the_thumb_is_dragged_and_a_press_on_the_bar_is_not_a_click() {
+    let mut c = tall_cascade();
+    let (_, thumb) = c.menu(0).unwrap().scrollbar().expect("40 rows scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    assert!(c.bar_press(x, y, Instant::now()).over);
+    // The drag goes on off the bar and out of the menu, and no row is lit meanwhile.
+    let out = c.bar_pointer(x + 300.0, y + 80.0);
+    assert!(out.over && out.scrolled);
+    assert!(c.menu(0).unwrap().scroll() > 0.0);
+    assert!(c.bar_release(x + 300.0, y + 80.0).over);
+    assert!(!c.menu(0).unwrap().bar_held());
+    // A press on a row is the application's.
+    let r = c.menu(0).unwrap().rect();
+    assert!(!c.bar_press(r.x + 20.0, r.cy(), Instant::now()).over);
+}
+
+#[test]
+fn the_track_pages_and_repeats_while_held() {
+    let mut c = tall_cascade();
+    let (track, _) = c.menu(0).unwrap().scrollbar().unwrap();
+    let now = Instant::now();
+    let (x, y) = (track.cx(), track.bottom() - 3.0);
+    assert!(c.bar_press(x, y, now).scrolled);
+    let first = c.menu(0).unwrap().scroll();
+    assert!(first > 0.0);
+    let due = c.bar_deadline().expect("a held track repeats");
+    assert!(c.bar_tick(due).scrolled);
+    assert!(c.menu(0).unwrap().scroll() > first);
+    assert!(c.bar_release(x, y).over);
+    assert!(c.bar_deadline().is_none());
+}
+
+#[test]
+fn losing_the_mouse_ends_a_thumb_drag_in_the_cascade() {
+    let mut c = tall_cascade();
+    let (_, thumb) = c.menu(0).unwrap().scrollbar().unwrap();
+    let (x, y) = (thumb.cx(), thumb.cy());
+    assert!(c.bar_press(x, y, Instant::now()).over);
+    let _ = c.bar_pointer(x, y + 40.0);
+    let at = c.menu(0).unwrap().scroll();
+    assert!(c.bar_cancel());
+    assert!(!c.bar_pointer(x + 200.0, y + 120.0).scrolled);
+    assert_eq!(c.menu(0).unwrap().scroll(), at);
+    assert!(
+        !c.bar_release(x, y).over,
+        "the late release is not the bar's"
+    );
+    assert!(!c.bar_cancel());
+}

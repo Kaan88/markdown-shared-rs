@@ -285,7 +285,9 @@ impl ComboBox {
             }
             // 3. The pointer over the open list moves the highlight; off it, a text drag.
             Event::PointerMove { x, y } if open => {
-                let over = self.menu().is_some_and(|m| m.contains(*x, *y));
+                let over = self
+                    .menu()
+                    .is_some_and(|m| m.contains(*x, *y) || m.bar_held());
                 let changed = self.pointer(*x, *y);
                 if over {
                     (

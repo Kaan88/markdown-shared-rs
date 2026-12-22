@@ -226,7 +226,9 @@ impl<T> Dropdown<T> {
     /// [`press`](Self::press) is `Unused` only when the press may go elsewhere.
     pub fn route_pointer(&mut self, x: f32, y: f32) -> PointerOutcome {
         let changed = self.pointer(x, y);
-        PointerOutcome::new(self.list_has(x, y), changed)
+        // A held scrollbar thumb has the pointer wherever it is.
+        let held = self.menu().is_some_and(Menu::bar_held);
+        PointerOutcome::new(self.list_has(x, y) || held, changed)
     }
 
     /// [`wheel`](Self::wheel), also saying whether the turn was over the open list, which
