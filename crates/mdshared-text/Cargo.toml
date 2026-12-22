@@ -6,14 +6,14 @@ publish.workspace = true
 
 [dependencies]
 parley = "=0.12.0"
-swash = "=0.2.10"
+swash = "=0.2.11"
 # Pedantic outline draws (owner approved 2026-11-26). Keep this pin at the same
 # skrifa version swash resolves to, so the two scaling passes use the same engine.
 skrifa = { version = "=0.44.0", default-features = false }
 png = "0.18"
 # JPEG for cover art, thumbnails and photos (`image`); pure Rust. The owner chose it on
 # 2026-11-24 (docs/ROADMAP.md, "Decided by the owner").
-zune-jpeg = "=0.5.15"
+zune-jpeg = "=0.5.17"
 
 # Glyph rasterising by DirectWrite on Windows (src/text/directwrite.rs, roadmap TS6). The
 # windows crate at the version Cargo.lock already holds (mdshared-ui's media-session and notify

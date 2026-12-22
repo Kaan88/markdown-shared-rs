@@ -232,7 +232,7 @@ fn swash_sparse_offset(index: &[u8], glyph: u16, count: usize) -> Option<(u16, u
         match glyph.cmp(&u16_at(index, pair)?) {
             std::cmp::Ordering::Less => hi = mid,
             std::cmp::Ordering::Greater => {
-                // Swash 0.2.10 advances to mid + mid in this branch. A search which
+                // Swash 0.2.11 advances to mid + mid in this branch. A search which
                 // repeats or skips past the glyph must not reach its decoder.
                 let next = mid.checked_add(mid)?;
                 if next <= lo {

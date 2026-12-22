@@ -6,7 +6,7 @@ publish.workspace = true
 
 [dependencies]
 mdshared-app = { path = "../mdshared-app", default-features = false }
-memchr = "=2.8.3"
+memchr = "=2.8.4"
 pulldown-cmark.workspace = true
 regex-syntax = { version = "=0.8.12", default-features = false, features = ["unicode-perl"] }
 unicase = "=2.10.0"
