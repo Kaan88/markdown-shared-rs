@@ -22,7 +22,7 @@ The statuses below were compared with the merged pull requests on this day.
   (PV1, PV3 to PV5).
 - **Left for the file manager:** F3 (file operations with undo), F5 (shell icons), F8 to F10,
   L8 (dragging files out).
-- **Left for the terminal and Claude Switch:** T3, T4, T5, T7, the rest of T8, X7, and the open
+- **Left for the terminal and Claude Switch:** T3, T5, T7, the rest of T8, X7, and the open
   CS rows.
 - **Left in the window host, menus and text:** W1b, W9, W11, W15, L9, L19, K-j, TK5b, the rest of
   W8 (Linux and macOS), W10 part 2, and TS2 to TS5 on Linux and macOS.
@@ -68,7 +68,7 @@ something that cannot be tested headless).
 | WinRT for the media session (M1) and notifications (W7) | The `windows` crate at `=0.62.2` (already in `Cargo.lock` through fontique) with the WinRT features, behind opt-in features (`media-session`, `notify`); on macOS `objc2-media-player` and `objc2-user-notifications` 0.3 (the objc2 0.6 family); on Linux MPRIS and `org.freedesktop.Notifications` over zbus, which is there |
 | Files and images on the clipboard (L9) | Hand-written formats, no new crate |
 | The tray icon (W6) | Hand-written per system, no new crate: `Shell_NotifyIcon`, StatusNotifierItem over zbus, `NSStatusItem` through objc2-app-kit (the agent's choice; no dependency involved) |
-| Unicode widths for the terminal (T4) | Generated into the source from the data of `unicode-width` 0.2.3; no run-time dependency (the agent's choice) |
+| Unicode widths for the terminal (T4) | 2026-12-22 (the owner agreed): the `unicode-width` crate, `=0.2.3`. Before that: a table generated into the source |
 | The shell's context menu for files, audio decoding | Deferred (rows F7 and M6) until the owner says otherwise |
 | The order of work | The music player's pieces first (the owner, 2026-11-24: mdmix is made usable from what exists by its own session), then the file manager and the terminal, one application's batch at a time (below) |
 | How the work is run | Since 2026-11-25 (the owner): the coordinating agent, three Claude Opus jobs, one Claude reviewer (high effort, read-only) and two DeepSeek Flash jobs on safe items, all run through opencode; risky items stay with the coordinating agent. Before that (2026-11-24): at most three agents |
@@ -182,7 +182,7 @@ coordinates, the nearest monitor, `WM_DPICHANGED`, never restore minimised) are 
 | T1 | **Drawing a grid of cells.** Monospace glyphs placed on a fixed cell grid from the text engine's glyph cache, wide cells, colours and attributes from `mdshared_term::Cell`, box-drawing characters drawn as lines so they join, the cursor, the selection, and only the damaged rows redrawn | L | medium | none | `mdshared_text::TextEngine`, `gfx::Face::Mono`, `mdshared_term::Screen::take_dirty`, `anim::Animator::blink` for the cursor | done: `termview` in `mdshared-ui`, feature `term` (#35, `ac4e4e56`; write-up in [features/t1-terminal-grid.md](features/t1-terminal-grid.md)). Seen as a specimen sheet only; first used by an application outside this repository (claude-switch) |
 | T2 | **A pseudo-terminal.** ConPTY on Windows, `openpty`/`forkpty` on Unix: start a shell, read and write on threads, resize, exit status | L | high | none (`windows-sys`, `libc`, both there) but `unsafe`, so its own crate `mdshared-pty` | `job` (thread and wake), `mdshared_term::Screen::feed`/`take_reply` | done: crate `mdshared-pty` (#35, `ac4e4e56`; write-up in [features/t2-pty.md](features/t2-pty.md)). Windows runs in the tests; the Unix side is type-checked only (T8) |
 | T3 | **Reflow on resize.** Re-wrap lines when the width changes, using the `wrapped` flag lines already carry | M | medium | none | `mdshared_term::screen` | open |
-| T4 | **Combining marks, grapheme clusters, Unicode widths.** Cells that hold a cluster, not a `char`; widths from the Unicode data | M | medium | none (the table is generated into the source) | `mdshared_term::width`, `screen::Cell` | open |
+| T4 | **Combining marks, grapheme clusters, Unicode widths.** Cells that hold a cluster, not a `char`; widths from the Unicode data | M | medium | `unicode-width` =0.2.3 | `mdshared_term::width`, `screen::Line::marks` | done, [feature note](features/t4-terminal-clusters.md) |
 | T5 | **The rest of xterm that people meet.** OSC 8 hyperlinks, OSC 52 clipboard, colour queries (OSC 4/10/11), synchronized output (2026), underline styles and colours, the kitty keyboard protocol | M each | low | none | `mdshared_term::parse`, `screen`, `input` | open |
 | T6 | **A selection that follows rewrites, and words across wrapped rows.** | S | low | none | `mdshared_term::select` | done: `select` keeps its text (`follow`, `is_intact`) and words and lines cross a soft wrap (write-up in [features/t6-selection-follows-text.md](features/t6-selection-follows-text.md)) |
 | T7 | **Colour schemes and IME at the cursor.** The 16 colours and the default pair as a scheme (with the palette's light and dark), and the IME composition window placed at the terminal's cursor with the preedit drawn in the cells | M | medium | none | T1, `textfield::Preedit`, winit `set_ime_cursor_area` | open |

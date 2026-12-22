@@ -418,7 +418,7 @@ fn translucent_glyph_overhang_does_not_enter_a_neighbour_or_disappear_on_repaint
     font.draw(
         &mut legacy,
         (0, 0, 12, 32),
-        'W',
+        ('W', ""),
         (false, false),
         &m,
         (0, 6, m.baseline()),

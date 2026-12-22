@@ -143,7 +143,6 @@ For Claude Switch, with its own requests in the next section.
 | Id | What | Size, risk | Builds on | Notes |
 |---|---|---|---|---|
 | T3 | **Reflow on resize.** Re-wrap lines when the width changes, using the `wrapped` flag lines already carry | M, medium | `mdshared_term::screen` |  |
-| T4 | **Combining marks, grapheme clusters, Unicode widths.** Cells that hold a cluster, not a `char`; widths from the Unicode data | M, medium | `mdshared_term::width`, `screen::Cell` |  |
 | T5 | **The rest of xterm that people meet.** OSC 8 hyperlinks, OSC 52 clipboard, colour queries (OSC 4/10/11), synchronized output (2026), underline styles and colours, the kitty keyboard protocol | M each, low | `mdshared_term::parse`, `screen`, `input` |  |
 | T7 | **Colour schemes and IME at the cursor.** The 16 colours and the default pair as a scheme (with the palette's light and dark), and the IME composition window placed at the terminal's cursor with the preedit drawn in the cells | M, medium | T1, `textfield::Preedit`, winit `set_ime_cursor_area` |  |
 | T8 | **Run the Unix pseudo-terminal.** `mdshared-pty` on Linux and macOS was compiled and linted from Windows and never run: start a shell, type, resize (`SIGWINCH`), exit status and signal, a background child holding the terminal open, `SIGHUP` on drop | S, medium | `mdshared-pty` | partly: since the CI runs of `mdshared-pty`'s tests, Linux and macOS start a shell, read its output and exit, end by a signal, outlive a background child and hang up on drop. Open: typing and a resize (`SIGWINCH`) on those systems |
@@ -295,6 +294,5 @@ in [ROADMAP-DONE.md](ROADMAP-DONE.md#decided-by-the-owner-2026-11-24).
 | WinRT for the media session (M1) and notifications (W7) | The `windows` crate at `=0.62.2` (already in `Cargo.lock` through fontique) with the WinRT features, behind opt-in features (`media-session`, `notify`); on macOS `objc2-media-player` and `objc2-user-notifications` 0.3 (the objc2 0.6 family); on Linux MPRIS and `org.freedesktop.Notifications` over zbus, which is there |
 | Files and images on the clipboard (L9) | Hand-written formats, no new crate |
 | The tray icon (W6) | Hand-written per system, no new crate: `Shell_NotifyIcon`, StatusNotifierItem over zbus, `NSStatusItem` through objc2-app-kit (the agent's choice; no dependency involved) |
-| Unicode widths for the terminal (T4) | Generated into the source from the data of `unicode-width` 0.2.3; no run-time dependency (the agent's choice) |
 
 F2 dirwatch: notify can silently miss events on Windows; the toolkit re-reads periodically and restarts the watch rather than wait for an upstream fix (owner, 2026-11-26).

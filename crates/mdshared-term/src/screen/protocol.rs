@@ -16,7 +16,7 @@ impl Screen {
         self.saved = [None; 2];
         self.line_drawing = [false; 2];
         self.shift = 0;
-        self.pending = false;
+        self.leave_edge();
     }
 
     /// The terminal as it was switched on, at its present size. The scrollback goes; the lines'
@@ -64,7 +64,7 @@ impl Screen {
         match (private, inter, last) {
             (0, [], b'@') => {
                 self.insert_blanks(n);
-                self.pending = false;
+                self.leave_edge();
             }
             (0, [], b'A') => self.up(n),
             (0, [], b'B' | b'e') => self.down(n),
@@ -94,27 +94,24 @@ impl Screen {
                 if (self.top..=self.bottom).contains(&self.row) {
                     self.scroll_down(self.row, self.bottom, n);
                     self.col = 0;
-                    self.pending = false;
+                    self.leave_edge();
                 }
             }
             (0, [], b'M') => {
                 if (self.top..=self.bottom).contains(&self.row) {
                     self.scroll_up(self.row, self.bottom, n, false);
                     self.col = 0;
-                    self.pending = false;
+                    self.leave_edge();
                 }
             }
             (0, [], b'P') => {
                 let (row, col, blank) = (self.row, self.col, self.blank());
                 let n = n.min(self.cols - col);
                 let line = &mut self.grid[row];
-                line.clean_edges(col, col + n, blank);
-                line.cells[col..].rotate_left(n);
-                let cols = line.cells.len();
-                line.cells[cols - n..].fill(blank);
+                line.delete(col, n, blank);
                 line.wrapped = false;
                 self.dirty[row] = true;
-                self.pending = false;
+                self.leave_edge();
             }
             (0, [], b'S') => self.scroll_up(self.top, self.bottom, n, true),
             (0, [], b'T') => self.scroll_down(self.top, self.bottom, n),
@@ -243,7 +240,10 @@ impl Screen {
             }
             7 => {
                 self.modes.autowrap = on;
-                self.pending &= on;
+                if self.pending && !on {
+                    self.leave_edge();
+                    self.stuck = Some((self.row, self.col));
+                }
             }
             25 => self.modes.cursor_visible = on,
             47 | 1047 => self.alt_screen(on),
@@ -389,17 +389,17 @@ impl Screen {
             ([], b'7') => self.save_cursor(),
             ([], b'8') => self.restore_cursor(),
             ([], b'D') => {
-                self.pending = false;
+                self.leave_edge();
                 self.index();
             }
             ([], b'E') => {
-                self.pending = false;
+                self.leave_edge();
                 self.col = 0;
                 self.index();
             }
             ([], b'H') => self.tabs[self.col] = true,
             ([], b'M') => {
-                self.pending = false;
+                self.leave_edge();
                 self.reverse_index();
             }
             ([], b'c') => self.reset(),

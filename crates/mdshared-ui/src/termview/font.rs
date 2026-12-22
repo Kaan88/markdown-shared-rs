@@ -6,7 +6,7 @@ use mdshared_text::text::Brush;
 use mdshared_text::{Bitmap, CacheStats, Subpixel, TextEngine, push_emoji_runs, shared_fonts};
 use parley::{
     Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontWeight, Layout,
-    LayoutContext, LineHeight, StyleProperty,
+    LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty,
 };
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -28,6 +28,10 @@ pub const MAX_SHAPED: usize = 4096;
 /// The glyph cache's cap in bytes: room for the masks of a few thousand glyphs at a large size.
 const GLYPH_CACHE: usize = 4 << 20;
 
+/// How many times its cells wide a character with marks may be drawn. The letters of some
+/// scripts are half as wide again as a cell by themselves, or more, and are left so.
+const MAX_SPAN: f32 = 1.6;
+
 /// One character laid out by itself, with what placing it in a cell needs.
 struct Shaped {
     layout: Layout<Brush>,
@@ -35,6 +39,8 @@ struct Shaped {
     advance: f32,
     /// Device px from the layout's top to its baseline.
     baseline: f32,
+    /// A part of it is in none of the fonts and would come out as a box.
+    missing: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -43,6 +49,15 @@ struct ShapeKey {
     bold: bool,
     italic: bool,
     /// The font size in device px, as bits.
+    size: u32,
+}
+
+/// A character with what joined it, in one style and size.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ClusterKey {
+    text: String,
+    bold: bool,
+    italic: bool,
     size: u32,
 }
 
@@ -89,6 +104,8 @@ pub struct CellFont {
     layouts: LayoutContext<Brush>,
     engine: TextEngine,
     shaped: HashMap<ShapeKey, Shaped, BuildHasherDefault<KeyHasher>>,
+    /// The few characters with marks, apart, so that looking up the others stays a few integers.
+    clusters: HashMap<ClusterKey, Shaped>,
     /// The most shapes kept: [`MAX_SHAPED`], less in a test.
     cap: usize,
 }
@@ -123,6 +140,7 @@ impl CellFont {
             layouts: LayoutContext::new(),
             engine,
             shaped: HashMap::default(),
+            clusters: HashMap::new(),
             cap: MAX_SHAPED,
         }
     }
@@ -190,9 +208,9 @@ impl CellFont {
         Metrics::from_device(font_size, scale, w, h, base)
     }
 
-    /// How many characters are shaped and kept.
+    /// How many characters are shaped and kept, those with marks included.
     pub fn shaped_len(&self) -> usize {
-        self.shaped.len()
+        self.shaped.len() + self.clusters.len()
     }
 
     /// The glyph cache's counts: hits, misses, bytes held.
@@ -209,18 +227,48 @@ impl CellFont {
             size: size.to_bits(),
         };
         if !self.shaped.contains_key(&key) {
-            if self.shaped.len() >= self.cap {
-                self.shaped.clear();
-            }
-            let shaped = self.shape(ch, bold, italic, size);
+            self.make_room();
+            let shaped = self.shape(ch.encode_utf8(&mut [0; 4]), bold, italic, size);
             self.shaped.insert(key, shaped);
         }
         &self.shaped[&key]
     }
 
-    fn shape(&mut self, ch: char, bold: bool, italic: bool, size: f32) -> Shaped {
-        let mut buf = [0u8; 4];
-        let text: &str = ch.encode_utf8(&mut buf);
+    /// Drops every shape when as many are kept as may be.
+    fn make_room(&mut self) {
+        if self.shaped_len() >= self.cap {
+            self.shaped.clear();
+            self.clusters.clear();
+        }
+    }
+
+    /// The key under which `ch` with its `marks` is kept, laid out now if it was not before.
+    fn cluster(
+        &mut self,
+        ch: char,
+        marks: &str,
+        bold: bool,
+        italic: bool,
+        size: f32,
+    ) -> ClusterKey {
+        let mut text = String::with_capacity(ch.len_utf8() + marks.len());
+        text.push(ch);
+        text.push_str(marks);
+        let key = ClusterKey {
+            text,
+            bold,
+            italic,
+            size: size.to_bits(),
+        };
+        if !self.clusters.contains_key(&key) {
+            self.make_room();
+            let shaped = self.shape(&key.text, bold, italic, size);
+            self.clusters.insert(key.clone(), shaped);
+        }
+        key
+    }
+
+    fn shape(&mut self, text: &str, bold: bool, italic: bool, size: f32) -> Shaped {
         let mut b = self
             .layouts
             .ranged_builder(&mut self.fonts, text, 1.0, true);
@@ -246,23 +294,34 @@ impl CellFont {
             .lines()
             .next()
             .map_or(size * 0.8, |l| l.metrics().baseline);
+        // A joiner or a selector the font does not know has the same number, but no width.
+        let missing = layout.lines().flat_map(|l| l.items()).any(|item| {
+            matches!(item, PositionedLayoutItem::GlyphRun(run)
+                if run.positioned_glyphs().any(|g| g.id == 0 && g.advance > 0.0))
+        });
         Shaped {
             advance: layout.full_width(),
             baseline,
+            missing,
             layout,
         }
     }
 
-    /// Draws `ch` into `bmp`, touching only `clip` (device px), in a span of `span_w` device px
-    /// from `x0` with its baseline at `baseline_y`: centred in the span by whole pixels (a glyph
-    /// of the grid's own font fills its cell; one from a fallback font of another width is
-    /// centred on it), in `rgb`.
+    /// Draws `ch`, with the `marks` that joined it, into `bmp`, touching only `clip` (device px),
+    /// in a span of `span_w` device px from `x0` with its baseline at `baseline_y`: centred in the
+    /// span by whole pixels (a glyph of the grid's own font fills its cell; one from a fallback
+    /// font of another width is centred on it), in `rgb`.
+    ///
+    /// Marks must not cost the neighbours their place. Joined emoji the fonts have no single
+    /// picture for come out side by side; then the first one is drawn alone, as is a character
+    /// whose mark no font has. Any other that its marks make too wide (a letter with a vowel sign
+    /// beside it) is drawn smaller.
     #[allow(clippy::too_many_arguments)] // drawing call: a place plus a style
     pub(super) fn draw(
         &mut self,
         bmp: &mut Bitmap,
         clip: (i32, i32, i32, i32),
-        ch: char,
+        (ch, marks): (char, &str),
         (bold, italic): (bool, bool),
         metrics: &Metrics,
         (x0, span_w, baseline_y): (i32, i32, i32),
@@ -270,14 +329,44 @@ impl CellFont {
         premultiplied: bool,
     ) {
         let size = metrics.font_device();
-        self.shaped(ch, bold, italic, size);
-        let key = ShapeKey {
-            ch,
-            bold,
-            italic,
-            size: size.to_bits(),
+        let cluster = if marks.is_empty() {
+            None
+        } else {
+            let key = self.cluster(ch, marks, bold, italic, size);
+            let (advance, missing) = (self.clusters[&key].advance, self.clusters[&key].missing);
+            let room = span_w as f32 * MAX_SPAN;
+            // A joiner at the end, or before a mark, is part of how some letters are written.
+            let emoji = marks
+                .split('\u{200D}')
+                .skip(1)
+                .any(|part| part.chars().any(|c| mdshared_term::char_width(c) > 0));
+            if missing {
+                None
+            } else if advance <= room {
+                Some(key)
+            } else if emoji {
+                None
+            } else {
+                // A letter that is wide by itself is not made smaller for a mark over or under it.
+                let own = self.shaped(ch, bold, italic, size).advance;
+                let most = room.max(own * 1.1);
+                let size = size * (most / advance).min(1.0);
+                Some(self.cluster(ch, marks, bold, italic, size))
+            }
         };
-        let Some(shaped) = self.shaped.get(&key) else {
+        if cluster.is_none() {
+            self.shaped(ch, bold, italic, size);
+        }
+        let shaped = match &cluster {
+            Some(key) => self.clusters.get(key),
+            None => self.shaped.get(&ShapeKey {
+                ch,
+                bold,
+                italic,
+                size: size.to_bits(),
+            }),
+        };
+        let Some(shaped) = shaped else {
             return;
         };
         let ox = x0 + ((span_w as f32 - shaped.advance) / 2.0).round() as i32;
@@ -330,6 +419,39 @@ mod tests {
         for v in [f32::NAN, f32::INFINITY, -1.0, 0.0] {
             let m = font.metrics(v, v);
             assert_eq!((m.font_size(), m.scale()), (1.0, 1.0));
+        }
+    }
+
+    #[test]
+    fn a_mark_no_font_has_leaves_the_character_as_it_is_without_it() {
+        let mut font = CellFont::new();
+        let m = font.metrics(14.0, 1.0);
+        let mut drawn = |marks: &str| {
+            let mut bmp = Bitmap::new(60, 30);
+            let place = (20, m.cell_device().0, 20);
+            font.draw(
+                &mut bmp,
+                (0, 0, 60, 30),
+                ('a', marks),
+                (false, false),
+                &m,
+                place,
+                [255; 3],
+                false,
+            );
+            bmp.pixels
+        };
+        let plain = drawn("");
+        // Which marks the fonts have differs from one machine to the next.
+        for mark in ["\u{1ab0}", "\u{1ace}", "\u{1df5}", "\u{10efd}", "\u{11f36}"] {
+            let marked = drawn(mark);
+            let missing = CellFont::new().shape(&format!("a{mark}"), false, false, 14.0);
+            assert_eq!(
+                marked == plain,
+                missing.missing,
+                "{}",
+                mark.escape_unicode()
+            );
         }
     }
 

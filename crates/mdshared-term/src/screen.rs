@@ -12,11 +12,15 @@
 //! [`Screen::feed`] for the list, and the crate's documentation for what is left out.
 
 use crate::parse::{Params, Parser, Perform};
-use crate::width::char_width;
+use crate::width::{char_width, is_skin_tone};
 use std::collections::VecDeque;
 use std::ops::Range;
 
+mod join;
+mod line;
 mod protocol;
+
+pub use line::Line;
 
 /// The most columns or rows a screen has; [`Screen::new`] and [`Screen::resize`] bring larger
 /// numbers down to it, and zero up to one.
@@ -85,7 +89,8 @@ impl Attrs {
 /// One cell of the grid.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Cell {
-    /// The character; a space where nothing was written.
+    /// The character; a space where nothing was written. What joined it, if anything did, is
+    /// in [`Line::marks`].
     pub ch: char,
     pub fg: Color,
     pub bg: Color,
@@ -115,94 +120,6 @@ impl Cell {
     /// The second cell of a wide character.
     pub fn is_spacer(&self) -> bool {
         self.width == 0
-    }
-}
-
-/// One line of the grid or of the scrollback.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct Line {
-    cells: Vec<Cell>,
-    wrapped: bool,
-}
-
-impl Line {
-    fn blank(cols: usize, fill: Cell) -> Line {
-        Line {
-            cells: vec![fill; cols],
-            wrapped: false,
-        }
-    }
-
-    /// The cells the line holds. A line of the grid holds one per column; a line of the
-    /// scrollback has lost its trailing blank cells, and kept the width of the screen it was
-    /// written on. [`cell`](Self::cell) reads either without caring.
-    pub fn cells(&self) -> &[Cell] {
-        &self.cells
-    }
-
-    pub fn len(&self) -> usize {
-        self.cells.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.cells.is_empty()
-    }
-
-    /// The cell in column `col`; a blank one past the end of what the line holds.
-    pub fn cell(&self, col: usize) -> Cell {
-        self.cells.get(col).copied().unwrap_or(Cell::BLANK)
-    }
-
-    /// Whether the line ended because the text reached the right edge and went on in the next
-    /// line, not because the program ended it: the two are one line of text to whoever copies
-    /// them.
-    pub fn wrapped(&self) -> bool {
-        self.wrapped
-    }
-
-    /// The line's characters, without the trailing spaces.
-    pub fn text(&self) -> String {
-        let mut s: String = self
-            .cells
-            .iter()
-            .filter(|c| !c.is_spacer())
-            .map(|c| c.ch)
-            .collect();
-        s.truncate(s.trim_end_matches(' ').len());
-        s
-    }
-
-    /// Before the cells `a..b` are overwritten: a wide character that lies half inside them
-    /// loses its other half too, so no half is left standing.
-    fn clean_edges(&mut self, a: usize, b: usize, blank: Cell) {
-        if a > 0 && a < self.cells.len() && self.cells[a].is_spacer() {
-            self.cells[a - 1] = blank;
-        }
-        if b < self.cells.len() && self.cells[b].is_spacer() {
-            self.cells[b] = blank;
-        }
-    }
-
-    fn erase(&mut self, a: usize, b: usize, blank: Cell) {
-        let b = b.min(self.cells.len());
-        if a >= b {
-            return;
-        }
-        self.clean_edges(a, b, blank);
-        self.cells[a..b].fill(blank);
-        if b == self.cells.len() {
-            self.wrapped = false;
-        }
-    }
-
-    fn resize(&mut self, cols: usize) {
-        self.cells.resize(cols, Cell::BLANK);
-        // A wide character cut in two by the new edge goes altogether.
-        if let Some(last) = self.cells.last_mut()
-            && last.width == 2
-        {
-            *last = Cell::BLANK;
-        }
     }
 }
 
@@ -345,6 +262,11 @@ pub struct Screen {
     col: usize,
     /// A character was written in the last column: the next one wraps first.
     pending: bool,
+    /// The same when nothing is to wrap (without autowrap, or after a resize): where the cursor
+    /// stayed on the character it wrote. Any move of the cursor clears it.
+    stuck: Option<(usize, usize)>,
+    /// The last thing printed was a zero-width joiner: the next character may join too.
+    joiner: bool,
     pen: Pen,
     saved: [Option<Saved>; 2],
     /// The scroll region, both rows inside it.
@@ -430,6 +352,8 @@ impl Screen {
             row: 0,
             col: 0,
             pending: false,
+            stuck: None,
+            joiner: false,
             pen: Pen::default(),
             saved: [None; 2],
             top: 0,
@@ -456,8 +380,11 @@ impl Screen {
     ///
     /// Understood:
     ///
-    /// - text as UTF-8, wide characters in two cells; a combining mark or other character of no
-    ///   width is dropped (the cell keeps its base character alone);
+    /// - text as UTF-8, wide characters in two cells. What joins the character before it (a
+    ///   combining mark, a variation selector, a skin tone, an emoji after a zero-width joiner)
+    ///   is kept with that character ([`Line::marks`]) and takes no cells, but a character asked
+    ///   for in its emoji form grows to two. Characters of no width that only steer text
+    ///   (direction marks, zero-width spaces) are dropped;
     /// - backspace, tab, line feed (also as vertical tab and form feed), carriage return, bell,
     ///   shift in and out with the DEC line-drawing set (`ESC ( 0`);
     /// - cursor movement: CUU CUD CUF CUB CNL CPL CHA HPA VPA CUP HVP, HPR VPR, tabs forward
@@ -638,6 +565,10 @@ impl Screen {
             return;
         }
         let alt = self.modes.alt_screen;
+        // The last cell of the character a mark would join.
+        let written = self
+            .before_cursor()
+            .map(|col| col + usize::from(self.grid[self.row].cell(col).width == 2));
         let mut row = self.row;
         let off = fit_rows(&mut self.grid, rows, cols, &mut row);
         self.row = row;
@@ -670,6 +601,7 @@ impl Screen {
         self.row = self.row.min(rows - 1);
         self.col = self.col.min(cols - 1);
         self.pending = false;
+        self.stuck = (written == Some(self.col)).then_some((self.row, self.col));
         self.dirty = vec![true; rows];
     }
 
@@ -692,12 +624,7 @@ impl Screen {
             self.scrollback.pop_front();
             self.dropped += 1;
         }
-        // Trailing blanks are not worth keeping, except in a line that goes on in the next:
-        // there they are spaces of the text.
-        while !line.wrapped && line.cells.last() == Some(&Cell::BLANK) {
-            line.cells.pop();
-        }
-        line.cells.shrink_to_fit();
+        line.trim();
         self.scrollback.push_back(line);
     }
 
@@ -748,10 +675,16 @@ impl Screen {
         }
     }
 
+    /// The cursor no longer stands on a character it wrote in the last column.
+    fn leave_edge(&mut self) {
+        self.pending = false;
+        self.stuck = None;
+    }
+
     fn goto(&mut self, row: usize, col: usize) {
         self.row = row.min(self.rows - 1);
         self.col = col.min(self.cols - 1);
-        self.pending = false;
+        self.leave_edge();
     }
 
     /// To the row a program calls `row` (from 1), which in origin mode counts from the region's
@@ -768,7 +701,7 @@ impl Screen {
     fn up(&mut self, n: usize) {
         let stop = if self.row >= self.top { self.top } else { 0 };
         self.row = self.row.saturating_sub(n).max(stop);
-        self.pending = false;
+        self.leave_edge();
     }
 
     fn down(&mut self, n: usize) {
@@ -778,7 +711,7 @@ impl Screen {
             self.rows - 1
         };
         self.row = self.row.saturating_add(n).min(stop);
-        self.pending = false;
+        self.leave_edge();
     }
 
     fn tab(&mut self) {
@@ -798,7 +731,7 @@ impl Screen {
             }
         }
         self.col = c;
-        self.pending = false;
+        self.leave_edge();
     }
 
     fn erase(&mut self, row: usize, a: usize, b: usize) {
@@ -812,21 +745,14 @@ impl Screen {
     fn insert_blanks(&mut self, n: usize) {
         let (row, col, cols, blank) = (self.row, self.col, self.cols, self.blank());
         let n = n.min(cols - col);
-        let line = &mut self.grid[row];
-        line.clean_edges(col, col, blank);
-        line.cells[col..].rotate_right(n);
-        line.cells[col..col + n].fill(blank);
-        // A wide character whose second cell was pushed off the edge goes with it.
-        if line.cells[cols - 1].width == 2 {
-            line.cells[cols - 1] = blank;
-        }
+        self.grid[row].insert(col, n, blank);
         self.dirty[row] = true;
     }
 
     fn wrap(&mut self) {
         self.grid[self.row].wrapped = true;
         self.col = 0;
-        self.pending = false;
+        self.leave_edge();
         self.index();
     }
 
@@ -837,7 +763,9 @@ impl Screen {
             c
         };
         let mut w = char_width(c) as usize;
-        if w == 0 {
+        // Few characters can join the one before them; the others do not pay for the question.
+        let joiner = std::mem::take(&mut self.joiner);
+        if (w == 0 || joiner || is_skin_tone(c)) && self.join(c, w == 0) {
             return;
         }
         // A screen one column wide has no room for a wide character; it is kept in one cell.
@@ -857,8 +785,8 @@ impl Screen {
                 self.col = self.cols - 2;
             }
         }
-        self.pending = false;
-        let (row, col, cols, blank) = (self.row, self.col, self.cols, self.blank());
+        self.leave_edge();
+        let (row, col, blank) = (self.row, self.col, self.blank());
         let cell = Cell {
             ch: c,
             fg: self.pen.fg,
@@ -871,6 +799,7 @@ impl Screen {
         }
         let line = &mut self.grid[row];
         line.clean_edges(col, col + w, blank);
+        line.drop_marks(col, col + w);
         line.cells[col] = cell;
         if w == 2 {
             line.cells[col + 1] = Cell {
@@ -880,11 +809,21 @@ impl Screen {
             };
         }
         self.dirty[row] = true;
-        if col + w >= cols {
-            self.col = cols - 1;
+        self.advance(col + w);
+    }
+
+    /// Puts the cursor behind a character that ends before column `to`; at the right edge it
+    /// stays on the last column.
+    fn advance(&mut self, to: usize) {
+        self.stuck = None;
+        if to >= self.cols {
+            self.col = self.cols - 1;
             self.pending = self.modes.autowrap;
+            if !self.pending {
+                self.stuck = Some((self.row, self.col));
+            }
         } else {
-            self.col = col + w;
+            self.col = to;
         }
     }
 
@@ -893,11 +832,11 @@ impl Screen {
             0x07 => self.bell = true,
             0x08 => {
                 self.col = self.col.saturating_sub(1);
-                self.pending = false;
+                self.leave_edge();
             }
             0x09 => self.tab(),
             0x0A..=0x0C => {
-                self.pending = false;
+                self.leave_edge();
                 self.index();
                 if self.modes.newline {
                     self.col = 0;
@@ -905,7 +844,7 @@ impl Screen {
             }
             0x0D => {
                 self.col = 0;
-                self.pending = false;
+                self.leave_edge();
             }
             0x0E => self.shift = 1,
             0x0F => self.shift = 0,
@@ -959,7 +898,7 @@ impl Screen {
             self.grid = main;
         }
         self.modes.alt_screen = on;
-        self.pending = false;
+        self.leave_edge();
         self.dirty.fill(true);
     }
 }

@@ -547,9 +547,10 @@ No window system. All of it is usable from a test with a temporary folder.
 
 ## Terminal (`mdshared-term`)
 
-No dependencies, no window, no process: bytes in, a grid out, events to bytes. Its crate doc
-lists what a full terminal has that this does not yet (reflow, combining marks, OSC 8 and 52,
-the kitty keyboard protocol, images).
+None of the other crates, no window, no process: bytes in, a grid out, events to bytes. Its crate
+doc lists what a full terminal has that this does not yet (reflow, OSC 8 and 52, the kitty
+keyboard protocol, images). [Joined characters](features/t4-terminal-clusters.md) (accents, skin
+tones, joined emoji) are kept beside their cell: read `Line::marks(col)` after `Cell::ch`.
 
 | Module | For | Start at |
 |---|---|---|
@@ -557,7 +558,7 @@ the kitty keyboard protocol, images).
 | `parse` | The VT byte-stream parser, apart from what the sequences mean | `Parser::feed(bytes, &mut impl Perform)`, `Params` |
 | `select` | Selecting cells across scrollback and screen, by cell, word or line, as a stream or a block; a word and a line run across a soft wrap (a row whose text went on in the next) and stop at a hard break; the selection holds the text it was made on, so it follows the screen after output (`follow`, `is_intact`) and is dropped when the program rewrote or erased it, or when its first line left the ring | `Selection::start(&screen, point, kind, clicks)`, `extend`, `span_on`, `contains`, `range`, `text`, `clip`, `is_intact`, `follow` |
 | `input` | Keys, pastes, mouse events and focus changes as the bytes a program expects | `encode_key(Key, Mods, &modes)`, `encode_paste`, `encode_mouse`, `encode_focus` |
-| `width` | How many cells a character takes | `char_width`, `str_width` |
+| `width` | How many cells a character takes, from the Unicode data (`unicode-width`); a string's clusters are counted once | `char_width`, `str_width` |
 
 ## Pseudo-terminal (`mdshared-pty`)
 

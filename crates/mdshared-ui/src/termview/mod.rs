@@ -101,6 +101,8 @@ mod view;
 #[cfg(test)]
 mod backdrop_tests;
 #[cfg(test)]
+mod cluster_tests;
+#[cfg(test)]
 mod tests;
 
 pub use backdrop::BackgroundOpacity;

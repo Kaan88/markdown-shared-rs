@@ -277,7 +277,8 @@ impl Selection {
     /// The selected text. Each row gives its selected characters without trailing spaces, and
     /// the rows are joined by a line feed; in a stream selection a row that wrapped into the
     /// next is joined to it with nothing between and keeps its spaces, so a long command comes
-    /// out as the one line it was typed as. A block gives one line a row. Characters that are
+    /// out as the one line it was typed as. A block gives one line a row. A character comes with
+    /// what joined it (its accents, its skin tone). Characters that are
     /// hidden by their attributes are copied like any other. Rows the scrollback has dropped
     /// are left out.
     pub fn text(&self, screen: &Screen) -> String {
@@ -294,11 +295,7 @@ impl Selection {
             };
             let from = out.len();
             let through_end = b >= line.len().saturating_sub(1);
-            for cell in line.cells().iter().skip(a).take((b - a).saturating_add(1)) {
-                if !cell.is_spacer() {
-                    out.push(cell.ch);
-                }
-            }
+            line.push_text(a, b.saturating_add(1), &mut out);
             let joined =
                 self.kind == SelectionKind::Stream && line.wrapped() && through_end && n != last;
             if !joined {
