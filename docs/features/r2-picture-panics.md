@@ -112,7 +112,7 @@ fallback. Other strikes do not affect a glyph at the requested size.
 
 ## Residual risk
 
-The pinned in-process codecs are `png` 0.18.1, `zune-jpeg` 0.5.15, `gif` 0.14.2 and
+The pinned in-process codecs are `png` 0.18.1, `zune-jpeg` 0.5.17, `gif` 0.14.2 and
 `image-webp` 0.2.5. An internal panic or allocation failure in one of those codecs can still
 end an abort build. Bounds checks and fuzz coverage reduce the risk for tested inputs.
 There is no measured failure rate for arbitrary pictures. The SVG helper uses `resvg` and
