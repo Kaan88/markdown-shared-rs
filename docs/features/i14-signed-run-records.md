@@ -59,9 +59,10 @@ the process, so a window that lists twenty runs while there is no key waits once
 times. A variable that holds a
 relative path counts as not set, as in `settings::data_dir`.
 
-**No new dependency.** HMAC-SHA-256 is written in `runs/seal.rs` (thirty lines, RFC 2104) on
-the SHA-256 the crate already has in `update`; `Cargo.lock` has `sha2` only as a dependency of
-other crates' dependencies, and the house style is to write a bounded job here.
+**The cryptography is not ours.** HMAC-SHA-256 comes from the `hmac` and `sha2` crates, called in
+one private module, `mac.rs`, which also compares signatures in constant time. (It was first
+written by hand in `runs/seal.rs`; the signatures are the same, so records signed before the
+change still check.)
 
 **A lost or corrupt key.** A key file that is there and plainly holds no key is moved to
 `runs.key.bad-<seconds>` and a new key is made. The records signed with the lost key are no
@@ -443,8 +444,9 @@ before this work), and the integration test. The 69 new tests, by module:
   a linked folder as decisions, the Data Protection API round trip and its failure codes, and
   the owner of the key's file: an account's own file, a file of the installer's, one that is
   not there, a group and an unknown identifier.
-- `runs::seal::tests` (5): HMAC-SHA-256 against RFC 4231 cases 1, 2, 3, 4, 6 and 7; hex;
-  splitting a signed text; nonsense and the four answers of a check; the comparison.
+- `mac::tests` (2): HMAC-SHA-256 against RFC 4231 cases 1, 2, 3, 4, 6 and 7; the comparison.
+- `runs::seal::tests` (3): hex; splitting a signed text; nonsense and the four answers of a
+  check.
 - `moves::tests` (3): a signed move is undone and the same record without its signature is
   not; an unsigned library move is not; a signed move changed by hand is refused.
 

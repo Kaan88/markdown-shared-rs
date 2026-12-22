@@ -125,6 +125,8 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-22
 
+- `<merge>` **mdshared-app** SHA-256 and HMAC-SHA-256 come from the `sha2` and `hmac` crates instead of code written here. `update::{Sha256, sha256_hex, verify_sha256, verify_sha256_file}` keep their signatures and give the same digests, so update manifests, signed run records and the single-instance handshake work with what older versions wrote; hashing a large file is faster. New dependencies: `sha2` 0.11.3 and `hmac` 0.13.0, only with the default feature `full`. **[behaviour change: faster hashing, two new dependencies]** **[action: an application that pins `sha2` or `hmac` itself with `=` moves to the same version]**
+
 - `0c39faaa` #420 **mdshared-ui** With `settings::Form::category_pages`, the first page no longer shows its group's heading above its rows. The category list names the page already, and the other pages never showed theirs. The heading had appeared with #312 (`feabf120`). A form whose first rows have no group keeps the heading, to part them from the group. **[behaviour change: one heading less on the first page; the rows under it move up]**
 
 - `db23f847` #419 **mdshared-app** builds on Windows in a crate that does not also depend on

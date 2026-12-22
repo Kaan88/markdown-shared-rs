@@ -129,7 +129,8 @@ is linked or run that way; say so when you report it.
 - A dependency that only one platform needs goes under that platform's `[target]` table, and
   one that only some applications need goes behind a feature (`recycle`, `client-margin`, `media-session`, `notify`, `a11y`).
 - Hand-written is the house style where the job is bounded: the HTML-to-Markdown converter,
-  the language scanners, the VT parser, SHA-256, the date arithmetic are all written here.
+  the language scanners, the VT parser, the date arithmetic are all written here. Cryptography is
+  not: use reviewed crates (`sha2` and `hmac` in `mdshared-app`).
 
 ### Shape of the code
 
