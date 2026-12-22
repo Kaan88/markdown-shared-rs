@@ -186,7 +186,7 @@ The #373 follow-up also reproduces stale answers after new text, disabled openin
 later text click, a drag across a float that maps to one text offset, queries before the
 next frame after a cap toggle, and eager pixel copies before the last click is known. Each
 regression was seen to fail before its fix. The wire reader's extra copy, the unbounded
-queues, and the largest frame's pipe limit are in [ROADMAP.md](../ROADMAP.md#markdown-preview-follow-ups-2026-12-12).
+queues, and the largest frame's pipe limit are in [ROADMAP.md](../ROADMAP-DONE.md#markdown-preview-follow-ups-2026-12-12).
 
 The cap toggle moves the renderer's layout pass ahead of the queries. The frame reuses that
 layout, and the server shares pixels only when picture opening is enabled and the user clicks

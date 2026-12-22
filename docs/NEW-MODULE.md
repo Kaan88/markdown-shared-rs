@@ -75,8 +75,8 @@ test without a painter is not separated enough.
       it on; deprecated and its replacement; behaviour change; action), so applications learn
       of it when their pin moves. If it changes a rule for applications or the recommended way
       to do something, [PORTING.md](PORTING.md) too.
-- [ ] If the work came from [ROADMAP.md](ROADMAP.md): the item marked done there, with the
-      commit, and anything left over listed as a new item.
+- [ ] If the work came from [ROADMAP.md](ROADMAP.md): the row removed there, and
+      anything left over listed as a new row.
 - [ ] If a file gains its first `unsafe` (only at the system's edge; AGENTS.md, "Shape of the
       code"): its path added to `.github/unsafe-allowed.txt`, in sorted order, and
       `bash .github/scripts/check-unsafe.sh` passes.
