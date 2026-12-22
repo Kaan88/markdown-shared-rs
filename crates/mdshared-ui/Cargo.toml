@@ -18,10 +18,6 @@ zeno = "=0.3.3"
 unicode-segmentation = "=1.14.0"
 # Canonical decomposition and combining marks for opt-in folder search folding. Already locked.
 unicode-normalization = "=0.1.26"
-# The Recycle Bin (`platform::recycle`, D-046), only for an application that turns on the feature
-# `recycle`. Without its default features: its date crate `jiff` is left out, and everything else
-# it needs is already in the lock at versions it accepts.
-trash = { version = "=5.4.2", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"], optional = true }
 # Accessibility (W8, the owner's decision 2026-11-24): AccessKit's tree, only with the `a11y`
 # feature. Pure Rust with no system library, so the tree builds on every system; only the adapter
 # that serves it (accesskit_winit, below) is Windows-only.
@@ -57,8 +53,8 @@ accesskit_winit = { version = "=0.34.3", optional = true, default-features = fal
 # The window host (src/host.rs, roadmap W1), only with the `host` feature: it presents the frame
 # itself. The version every application already uses, so it costs them nothing.
 softbuffer = { version = "=0.4.8", default-features = false, optional = true }
-# The system's media controls (src/media_session/smtc.rs) and toasts (src/notify/toast.rs), only
-# with the media-session or the notify feature.
+# The system's media controls (src/media_session/smtc.rs), toasts (src/notify/toast.rs) and the
+# Recycle Bin (src/platform/recycle/shell.rs), only with their features.
 windows = { version = "=0.62.2", optional = true, features = [
     "Foundation",
     "Media",
@@ -157,9 +153,9 @@ x11rb = { version = "=0.13.2", default-features = false, features = ["image"] }
 # docs/LINUX.md. Off: the crate builds against stock winit and uses KWin's protocol only.
 client-margin = ["dep:x11rb"]
 # The Recycle Bin: `platform::recycle`, `platform::recycle_refusal` and `platform::open_recycle_bin`
-# (D-046). Off: the crate is not built, and nothing of it is in the application. mdview leaves it
-# off; mdedit turns it on.
-recycle = ["dep:trash", "windows-sys/Win32_Storage_FileSystem"]
+# (D-046). Off: nothing of it is in the application. mdview leaves it off; mdedit turns it on. On
+# Windows it asks the shell through the windows crate.
+recycle = ["dep:windows", "windows?/Win32_System_Com", "windows?/Win32_UI_Shell", "windows-sys/Win32_Storage_FileSystem"]
 # The system's now-playing surface and media keys: `media_session::MediaSession` (roadmap M1).
 # On Windows the SystemMediaTransportControls (the windows crate's WinRT); on Linux an MPRIS
 # service on the session bus (the zbus already there). Off: `MediaSession::new` answers

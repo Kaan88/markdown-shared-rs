@@ -30,7 +30,7 @@ these crates for geometry, state and drawing. An idle window does no work; keep 
 | `mdshared-text` | `Bitmap`, the text engine (parley shapes, swash rasterizes, subpixel masks), the shared font context, PNG decoding | parley, swash, png |
 | `mdshared-highlight` | Syntax highlighting: syntect for what it bundles, hand-written line scanners for the rest, an incremental line highlighter | syntect |
 | `mdshared-fetch` | Downloads with strict limits: WinHTTP on Windows, the system libcurl loaded at run time elsewhere; the image cache | nothing of ours |
-| `mdshared-app` | Plumbing with no window system: paths, files, settings file layer, recents, single instance, watching, worker thread and pool, fuzzy match, formatting, updates, crash reports, the notes library | notify |
+| `mdshared-app` | Plumbing with no window system: paths, files, settings file layer, recents, single instance, watching, worker thread and pool, fuzzy match, formatting, updates, crash reports, the notes library | notify, sha2, hmac |
 | `mdshared-ui` | The toolkit: painter, palettes, icons, widgets, list and layout models, animation, key parsing, and the OS glue (`platform`) | `mdshared-app`, `mdshared-text`, winit, zeno |
 | `mdshared-term` | A terminal emulator's model: VT parser, screen, selection, key and mouse encoding | unicode-width; nothing of ours |
 | `mdshared-pty` | A pseudo-terminal: start a program in a terminal of its own, bytes out and in, resize, exit status | nothing of ours (`windows-sys`, `libc`) |
@@ -129,7 +129,8 @@ is linked or run that way; say so when you report it.
 - A dependency that only one platform needs goes under that platform's `[target]` table, and
   one that only some applications need goes behind a feature (`recycle`, `client-margin`, `media-session`, `notify`, `a11y`).
 - Hand-written is the house style where the job is bounded: the HTML-to-Markdown converter,
-  the language scanners, the VT parser, SHA-256, the date arithmetic are all written here.
+  the language scanners, the VT parser, the date arithmetic are all written here. Cryptography is
+  not: use reviewed crates (`sha2` and `hmac` in `mdshared-app`).
 
 ### Shape of the code
 

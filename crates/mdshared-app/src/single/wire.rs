@@ -3,38 +3,20 @@
 //! so a listener cannot echo a sender's proof or reuse one from an earlier connection.
 
 use super::record::random;
+use crate::mac;
 use crate::sister::{MAX_TEXT, Request, doc_id, raw};
-use crate::update::Sha256;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 type Block = [u8; 32];
 
 fn proof(key: &Block, role: u8, client: &Block, server: &Block) -> Block {
-    // HMAC-SHA256 with the 32-byte key padded to SHA-256's 64-byte block size.
-    let hash = |pad, parts: &[&[u8]]| {
-        let mut block = [pad; 64];
-        for (byte, key) in block.iter_mut().zip(key) {
-            *byte ^= key;
-        }
-        let mut hash = Sha256::new();
-        hash.update(&block);
-        for part in parts {
-            hash.update(part);
-        }
-        hash.finish()
-    };
-    hash(0x5c, &[&hash(0x36, &[&[role], client, server])])
+    mac::hmac_sha256(key, &[&[role], client, server])
 }
 
-fn matches(actual: &Block, expected: Block) -> bool {
-    // Keep each step opaque to the optimizer so it cannot replace this with an
-    // early-exit byte comparison. Always compare all 32 bytes.
-    actual
-        .iter()
-        .zip(expected)
-        .fold(0, |acc, (a, b)| std::hint::black_box(acc | (a ^ b)))
-        == 0
+/// Whether `given` is the proof of `role`; the comparison always takes the same time.
+fn proves(given: &Block, key: &Block, role: u8, client: &Block, server: &Block) -> bool {
+    mac::verify(key, &[&[role], client, server], given)
 }
 
 fn block(r: &mut impl Read) -> Option<Block> {
@@ -47,7 +29,7 @@ pub(super) fn challenge(r: &mut impl BufRead, w: &mut impl Write, key: &Block) -
     let client = random()?;
     w.write_all(&client).ok()?;
     let server = block(r)?;
-    if !matches(&block(r)?, proof(key, b'S', &client, &server)) {
+    if !proves(&block(r)?, key, b'S', &client, &server) {
         return None;
     }
     Some(proof(key, b'C', &client, &server))
@@ -75,7 +57,7 @@ pub(super) fn authenticate(r: &mut impl Read, w: &mut impl Write, key: &Block) -
     let server = random()?;
     w.write_all(&[server, proof(key, b'S', &client, &server)].concat())
         .ok()?;
-    matches(&block(r)?, proof(key, b'C', &client, &server)).then_some(())
+    proves(&block(r)?, key, b'C', &client, &server).then_some(())
 }
 
 const MAX_LINE: usize = 64 * 1024;
@@ -373,24 +355,19 @@ mod tests {
             0xe3, 0x1c, 0x48, 0xa2, 0x2b, 0x76, 0xa6, 0xb5, 0x72, 0xe0, 0xa4, 0x03, 0x6e, 0xbf,
             0xa7, 0xe2, 0x4d, 0x79,
         ];
-        assert!(matches(&expected, proof(&key, b'S', &client, &server)));
-        assert!(!matches(&expected, proof(&key, b'C', &client, &server)));
+        assert_eq!(proof(&key, b'S', &client, &server), expected);
+        assert!(proves(&expected, &key, b'S', &client, &server));
+        assert!(!proves(&expected, &key, b'C', &client, &server));
         let mut changed_client = client;
         changed_client[0] ^= 1;
-        assert!(!matches(
-            &expected,
-            proof(&key, b'S', &changed_client, &server)
-        ));
+        assert!(!proves(&expected, &key, b'S', &changed_client, &server));
         let mut changed_server = server;
         changed_server[31] ^= 1;
-        assert!(!matches(
-            &expected,
-            proof(&key, b'S', &client, &changed_server)
-        ));
+        assert!(!proves(&expected, &key, b'S', &client, &changed_server));
         for i in 0..32 {
             let mut changed = expected;
             changed[i] ^= 1;
-            assert!(!matches(&changed, expected));
+            assert!(!proves(&changed, &key, b'S', &client, &server));
         }
     }
 

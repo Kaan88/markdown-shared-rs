@@ -66,6 +66,7 @@ crates/mdshared-ui/src/platform/layers.rs
 crates/mdshared-ui/src/platform/layers_appkit.rs
 crates/mdshared-ui/src/platform/raw_cursor.rs
 crates/mdshared-ui/src/platform/recycle.rs
+crates/mdshared-ui/src/platform/recycle/shell.rs
 crates/mdshared-ui/src/platform/secret_memory.rs
 crates/mdshared-ui/src/platform/secret_memory/allocator.rs
 crates/mdshared-ui/src/platform/title_theme.rs

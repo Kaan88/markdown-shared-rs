@@ -7,7 +7,7 @@ publish.workspace = true
 [features]
 default = ["full"]
 # With default features off, parsing needs only notes, wiki-links and their file/path helpers.
-full = ["dep:notify", "dep:windows-sys"]
+full = ["dep:hmac", "dep:notify", "dep:sha2", "dep:windows-sys"]
 # Require a one-step bundle exchange on macOS. Other platforms keep their usual updater.
 exchange-required = []
 
@@ -22,7 +22,12 @@ path = "examples/crash.rs"
 required-features = ["full"]
 
 [dependencies]
+# HMAC-SHA-256 for signed run records and the single-instance handshake; SHA-256 for these, the
+# updater's checks and the digests of the files `moves` and `runs` write. Reviewed crates in place
+# of our own cryptography.
+hmac = { version = "=0.13.0", default-features = false, optional = true }
 notify = { version = "=9.0.0", default-features = false, optional = true }
+sha2 = { version = "=0.11.3", default-features = false, optional = true }
 
 # Use the workspace's existing libc version for Unix file flags and handle operations.
 [target.'cfg(unix)'.dependencies]
