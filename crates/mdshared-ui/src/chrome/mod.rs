@@ -383,21 +383,27 @@ pub fn draw_tab_with(
     let row_bottom = row_y + metrics.title_h;
     if s.active {
         let active_fill = style.active_fill.unwrap_or(pal.bar);
-        let row_fill = style.row_fill.unwrap_or(pal.title);
         let r = metrics.tab_radius;
         // The active tab joins the bar: square bottom, outward curves where it meets it.
         let old = p.clip(Rect::new(0.0, row_y, row_w, metrics.title_h));
-        p.rbox(Rect::new(x, tab.y, w, metrics.title_h), r, active_fill);
+        // The box runs on below the row by its radius (and a device pixel, for the rounding), so
+        // that its own bottom corners are cut off whole and do not nibble at the tab's sides just
+        // above the bar.
+        p.rbox(Rect::new(x, tab.y, w, tab.h + r + p.px()), r, active_fill);
         if r > 0.0 {
             for (cx, sq) in [(x - r, x - r), (x + w + r, x + w)] {
                 let corner = Rect::new(sq, row_bottom - r, r, r);
+                let circle = Rect::new(cx - r, row_bottom - 2.0 * r, 2.0 * r, 2.0 * r);
+                let Some(row_fill) = style.row_fill else {
+                    // What the row holds inside the curve stays: a frosted title row, or the
+                    // hover fill of the tab beside this one. Its flat colour painted there
+                    // would show as a small square between the two tabs.
+                    p.fill_outside(corner, circle, r, active_fill);
+                    continue;
+                };
                 let o2 = p.clip(corner);
                 p.fill(corner, active_fill);
-                p.rbox(
-                    Rect::new(cx - r, row_bottom - 2.0 * r, 2.0 * r, 2.0 * r),
-                    r,
-                    row_fill,
-                );
+                p.rbox(circle, r, row_fill);
                 p.restore(o2);
             }
         }

@@ -515,8 +515,11 @@ fn chrome_drawing_at_default_matches_0588e518_pixel_for_pixel_including_edges() 
                 _ => tab_natural_width_with(&m, &mut p, "README.md"),
             };
             for (i, s) in states.iter().enumerate() {
-                let x = 16.0 + i as f32 * 82.0;
-                let w = if i == 5 { 50.0 } else { 78.0 };
+                // Far enough apart that no tab's fill reaches the outward curves of the active
+                // one beside it: there the old code painted a square over it, a fault since put
+                // right (`the_curves_beside_the_active_tab_leave_the_row_as_it_is`).
+                let x = 16.0 + i as f32 * 84.0;
+                let w = if i == 5 { 50.0 } else { 76.0 };
                 let d = match mode {
                     0 => old_0588e518::draw_tab(&mut p, &pal, x, w, 720.0, "Notes.md", s),
                     1 => draw_tab(&mut p, &pal, x, w, 720.0, "Notes.md", s),
@@ -573,7 +576,20 @@ fn chrome_drawing_at_default_matches_0588e518_pixel_for_pixel_including_edges() 
             (bmp.pixels, nat, out, nb)
         };
 
-        let (px_old, nat_old, out_old, nb_old) = render(0);
+        let (mut px_old, nat_old, out_old, nb_old) = render(0);
+        // The one difference, a fault since put right: the old box rounded its own bottom
+        // corners inside the row, which left the two lowest pixels of an active tab's sides
+        // short of its fill. Everything else is the old drawing.
+        for d in states.iter().zip(&out_old).filter(|(s, _)| s.active) {
+            let tab = d.1.tab;
+            for x in [tab.x as usize, tab.right() as usize - 1] {
+                for y in [TITLE_H as usize - 2, TITLE_H as usize - 1] {
+                    let at = (y * 720 + x) * 4;
+                    let [r, g, b] = pal.bar;
+                    px_old[at..at + 4].copy_from_slice(&[b, g, r, 255]);
+                }
+            }
+        }
         let (px_cur, nat_cur, out_cur, nb_cur) = render(1);
         let (px_with, nat_with, out_with, nb_with) = render(2);
         assert_eq!(nat_old, nat_cur);
