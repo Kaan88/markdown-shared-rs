@@ -718,39 +718,48 @@ fn paragraph_lines_is_linear_on_a_long_line_of_one_token() {
     // 20,000 chars is the size asked for. Five times as many chars take about five times as
     // long when the work is linear and about 25 times when it is quadratic (a quadratic pass took
     // 300 ms at 100,000 chars in release, a linear one 2 ms), so the ratio of the two is the
-    // check, which a slow machine does not change. The absolute bound is only for a hang.
-    let mut lines_took = Vec::new();
-    let mut model_took = Vec::new();
-    for len in [20_000, 100_000] {
-        let text = "a".repeat(len);
-        let mut bmp = Bitmap::new(8, 8);
-        let mut gfx = Gfx::new();
-        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
-        // The first call shapes the text; the timed ones only read the cached layout.
-        let lines = p.paragraph_lines(Face::Ui, 13.0, 300.0, &text, [0, 0, 0]);
-        let took = least_of_five(|| {
-            let again = p.paragraph_lines(Face::Ui, 13.0, 300.0, &text, [0, 0, 0]);
-            assert_eq!(lines, again);
-        });
-        let stops: usize = lines.iter().map(|l| l.stops.len()).sum();
-        assert_eq!(stops, text.len() + lines.len());
-        // The model's double click and keys on it are linear too.
-        let took_model = least_of_five(|| {
-            let mut m = model(&text);
-            m.press(&lines, 5000.0, middle(&lines[0]), Mods::default(), 2);
-            m.key(&KeyName::End, shift());
-            m.key(&KeyName::Left, shift());
-            assert_eq!(m.selection().start, 0);
-        });
-        println!("{len} chars: paragraph_lines {took:?}, model {took_model:?}");
-        lines_took.push(took);
-        model_took.push(took_model);
+    // check, which a slow machine does not change. A machine that is slow only while one of the two
+    // is timed does change it (a CI Mac once took 0.9 ms and 21 ms), so both are timed again, up
+    // to five rounds, and the least of each counts: quadratic work is over the bound in every
+    // round. The absolute bound is only for a hang.
+    let slack = std::time::Duration::from_millis(5);
+    let linear = |took: &[std::time::Duration; 2]| took[1] <= took[0] * 12 + slack;
+    let mut lines_took = [std::time::Duration::MAX; 2];
+    let mut model_took = [std::time::Duration::MAX; 2];
+    for _ in 0..5 {
+        for (i, len) in [20_000, 100_000].into_iter().enumerate() {
+            let text = "a".repeat(len);
+            let mut bmp = Bitmap::new(8, 8);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            // The first call shapes the text; the timed ones only read the cached layout.
+            let lines = p.paragraph_lines(Face::Ui, 13.0, 300.0, &text, [0, 0, 0]);
+            let took = least_of_five(|| {
+                let again = p.paragraph_lines(Face::Ui, 13.0, 300.0, &text, [0, 0, 0]);
+                assert_eq!(lines, again);
+            });
+            let stops: usize = lines.iter().map(|l| l.stops.len()).sum();
+            assert_eq!(stops, text.len() + lines.len());
+            // The model's double click and keys on it are linear too.
+            let took_model = least_of_five(|| {
+                let mut m = model(&text);
+                m.press(&lines, 5000.0, middle(&lines[0]), Mods::default(), 2);
+                m.key(&KeyName::End, shift());
+                m.key(&KeyName::Left, shift());
+                assert_eq!(m.selection().start, 0);
+            });
+            println!("{len} chars: paragraph_lines {took:?}, model {took_model:?}");
+            lines_took[i] = lines_took[i].min(took);
+            model_took[i] = model_took[i].min(took_model);
+        }
+        if cfg!(debug_assertions) || (linear(&lines_took) && linear(&model_took)) {
+            break;
+        }
     }
     if !cfg!(debug_assertions) {
-        let slack = std::time::Duration::from_millis(5);
         for (what, took) in [("paragraph_lines", &lines_took), ("the model", &model_took)] {
             assert!(
-                took[1] <= took[0] * 12 + slack,
+                linear(took),
                 "{what} is not linear: {:?} for 20,000 chars, {:?} for 100,000",
                 took[0],
                 took[1]
