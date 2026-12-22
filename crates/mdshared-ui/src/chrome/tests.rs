@@ -525,6 +525,142 @@ fn tab_style_supports_custom_y_icon_no_close_and_custom_fill() {
     assert_eq!(nb24.y, nb0.y + 24.0);
 }
 
+/// The active tab's curves on a title row drawn by `under`, at `scale`, with the tab from 60 to
+/// 180 of 240 logical px. `under` draws or marks the row before the tab.
+fn active_tab_over(
+    pal: &Palette,
+    scale: f32,
+    style: &TabStyle<'_>,
+    under: impl Fn(&mut Painter),
+) -> Bitmap {
+    let mut gfx = Gfx::new();
+    let mut bmp = Bitmap::new(
+        (240.0 * scale).round() as u32,
+        (TITLE_H * scale).round() as u32,
+    );
+    let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+    p.fill(Rect::new(0.0, 0.0, 240.0, TITLE_H), pal.title);
+    under(&mut p);
+    let s = TabState {
+        active: true,
+        ..TabState::default()
+    };
+    let m = Metrics::DEFAULT;
+    draw_tab_with(&m, &mut p, pal, 60.0, 120.0, 240.0, "Notes.md", &s, style);
+    bmp
+}
+
+const SCALES: [f32; 7] = [1.0, 1.09, 1.25, 1.34, 1.5, 1.75, 2.0];
+
+#[test]
+fn the_curves_beside_the_active_tab_are_the_painted_ones_on_a_flat_row() {
+    for pal in [LIGHT, DARK] {
+        for scale in SCALES {
+            let left_alone = active_tab_over(&pal, scale, &TabStyle::DEFAULT, |_| {});
+            // The way the curves were drawn before: the row's colour painted into them.
+            let painted = TabStyle::new().with_row_fill(pal.title);
+            let painted = active_tab_over(&pal, scale, &painted, |_| {});
+            assert!(left_alone.pixels == painted.pixels, "scale {scale}");
+        }
+    }
+}
+
+#[test]
+fn the_curves_beside_the_active_tab_leave_the_row_as_it_is() {
+    // The square each curve is drawn in, in device px: left of the tab, and right of it.
+    let squares = |scale: f32| {
+        let d = move |v: f32| (v * scale).round() as usize;
+        [(d(52.0), d(60.0)), (d(180.0), d(188.0))]
+            .into_iter()
+            .flat_map(move |(x0, x1)| {
+                (d(32.0)..d(40.0)).flat_map(move |y| (x0..x1).map(move |x| (x, y)))
+            })
+    };
+    for pal in [LIGHT, DARK] {
+        let (title, bar, hover) = (solid(pal.title), solid(pal.bar), solid(pal.hover));
+        for scale in SCALES {
+            let flat = active_tab_over(&pal, scale, &TabStyle::DEFAULT, |_| {});
+
+            // A frosted row, marked before its tabs are drawn: the backdrop still shows through
+            // every pixel the curve does not wholly cover.
+            let frosted = active_tab_over(&pal, scale, &TabStyle::DEFAULT, |p| {
+                let row = p.dev_rect(Rect::new(0.0, 0.0, 240.0, TITLE_H));
+                crate::frost::mark(p.bmp, row);
+            });
+            let (mut through, mut solid_px) = (0, 0);
+            for (x, y) in squares(scale) {
+                let (a, b) = (pixel(&frosted, x, y), pixel(&flat, x, y));
+                assert_eq!(a[..3], b[..3], "the colours are the flat row's");
+                if a == bar {
+                    solid_px += 1;
+                } else {
+                    assert_eq!(a[3], crate::frost::MARK, "({x}, {y}) at {scale}");
+                    through += 1;
+                }
+            }
+            assert!(through > solid_px && solid_px > 0, "scale {scale}");
+
+            // With the frame's key, as the host sets it, the curve's edge pixels are mixed for
+            // the compositor instead: neither all fill nor all backdrop.
+            let key = crate::frost::Key::new(crate::frost::key_colour(&pal), 0);
+            let keyed = active_tab_over(&pal, scale, &TabStyle::DEFAULT, |p| {
+                let row = p.dev_rect(Rect::new(0.0, 0.0, 240.0, TITLE_H));
+                crate::frost::mark(p.bmp, row);
+                p.set_frost_key(Some(key));
+            });
+            let mut edge = 0;
+            for (x, y) in squares(scale) {
+                let (a, b) = (pixel(&keyed, x, y), pixel(&frosted, x, y));
+                if a[3] == crate::frost::MARK || a[3] == 255 {
+                    assert_eq!(a, b, "({x}, {y}) at {scale}");
+                } else {
+                    assert_eq!(b[3], crate::frost::MARK);
+                    edge += usize::from((32..224).contains(&a[3]));
+                }
+            }
+            assert!(edge > 0, "the curve has a smooth edge at {scale}");
+
+            // The tab's own sides are its fill down to the bar, with nothing showing through.
+            let d = |v: f32| (v * scale).round() as usize;
+            for y in d(32.0)..d(40.0) {
+                assert_eq!(pixel(&frosted, d(60.0), y), bar, "row {y} at {scale}");
+                assert_eq!(pixel(&frosted, d(180.0) - 1, y), bar, "row {y} at {scale}");
+            }
+
+            // Hovered neighbours, drawn before the active tab: their fill keeps its corners.
+            let hovered = |p: &mut Painter| {
+                let s = TabState {
+                    hovered: true,
+                    ..TabState::default()
+                };
+                draw_tab(p, &pal, 0.0, 60.0, 240.0, "", &s);
+                draw_tab(p, &pal, 180.0, 60.0, 240.0, "", &s);
+            };
+            let mut alone = Bitmap::new(flat.width, flat.height);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut alone, &mut gfx, scale);
+            p.fill(Rect::new(0.0, 0.0, 240.0, TITLE_H), pal.title);
+            hovered(&mut p);
+            let both = active_tab_over(&pal, scale, &TabStyle::DEFAULT, hovered);
+            let mut kept = 0;
+            for (x, y) in squares(scale) {
+                if pixel(&flat, x, y) == title {
+                    assert_eq!(
+                        pixel(&both, x, y),
+                        pixel(&alone, x, y),
+                        "({x}, {y}) at {scale}"
+                    );
+                    kept += usize::from(pixel(&alone, x, y) == hover);
+                }
+            }
+            assert!(
+                kept > 0,
+                "the hover fill reaches into the square at {scale}"
+            );
+        }
+    }
+}
+
 #[test]
 fn animated_with_matches_plain_with_at_rest_for_custom_metrics_and_style() {
     let m = Metrics::new()
