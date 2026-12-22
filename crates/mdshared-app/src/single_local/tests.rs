@@ -57,7 +57,9 @@ fn raw(socket: &Path, bytes: &[u8]) -> Option<u8> {
     let mut s = UnixStream::connect(socket).ok()?;
     s.set_read_timeout(Some(PATIENCE)).ok()?;
     s.write_all(bytes).ok()?;
-    s.shutdown(std::net::Shutdown::Write).ok()?;
+    // macOS refuses this (ENOTCONN) when the listener has already answered and closed; the answer
+    // still waits to be read.
+    let _ = s.shutdown(std::net::Shutdown::Write);
     let mut answer = [0];
     s.read_exact(&mut answer).ok().map(|()| answer[0])
 }
