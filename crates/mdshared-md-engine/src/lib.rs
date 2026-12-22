@@ -3,6 +3,10 @@
 //! the process exits. resvg draws SVG; RaTeX lays out TeX and hands the display list to the same
 //! resvg path. Syntax highlighting joins them in a later Phase 4 slice.
 
+use resvg::usvg::{Font, FontData, FontKey, FontResolver};
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 /// Straight-alpha RGBA, row-major, the shape the renderer's image cache takes. `baseline` is the
 /// distance from the top of the raster to the text baseline, in pixels.
 pub struct Image {
@@ -22,14 +26,50 @@ pub struct Options {
 
 impl Options {
     /// A document's SVG is not permission to read another file. The data resolver remains, for
-    /// images carried inside the bounded engine request.
-    fn resolvers(&self) -> resvg::usvg::Resolvers<'_> {
+    /// images carried inside the bounded engine request. `fonts` is the job's [`JobFonts`].
+    fn resolvers<'a>(fonts: &'a dyn FontResolver) -> resvg::usvg::Resolvers<'a> {
         let mut resolvers = resvg::usvg::Resolvers {
-            font: &self.fonts,
+            font: fonts,
             ..Default::default()
         };
         resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
         resolvers
+    }
+}
+
+/// The fonts of one job, each font file read once. usvg asks for a face's data again for every
+/// SVG picture nested in the document, and each answer is a copy of the whole file that lives as
+/// long as the picture: some dozens of nested pictures with emoji or Chinese text would pass the
+/// engine's memory limit. Here they share the first copy, which goes when the job ends.
+struct JobFonts<'a> {
+    fonts: &'a dyn FontResolver,
+    loaded: Mutex<HashMap<FontKey, Option<FontData>>>,
+}
+
+impl<'a> JobFonts<'a> {
+    fn new(fonts: &'a dyn FontResolver) -> Self {
+        Self {
+            fonts,
+            loaded: Mutex::default(),
+        }
+    }
+}
+
+impl FontResolver for JobFonts<'_> {
+    fn select_font(&self, font: &Font) -> Option<FontKey> {
+        self.fonts.select_font(font)
+    }
+
+    fn select_fallback(&self, c: char, font: &Font, used: &[FontKey]) -> Option<FontKey> {
+        self.fonts.select_fallback(c, font, used)
+    }
+
+    fn load(&self, key: FontKey) -> Option<FontData> {
+        let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+        loaded
+            .entry(key)
+            .or_insert_with(|| self.fonts.load(key))
+            .clone()
     }
 }
 
@@ -80,7 +120,7 @@ fn serif_or_sans(fonts: &mut resvg::usvg::fontdb::Database) {
 #[test]
 fn default_svg_options_refuse_external_images_but_keep_embedded_data() {
     let options = options();
-    let resolvers = options.resolvers();
+    let resolvers = Options::resolvers(&options.fonts);
     let resolver = &resolvers.image_href;
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/md/assets/badge.svg");
@@ -132,7 +172,8 @@ pub fn render_svg_at(
         return Err("bad render scale".to_string());
     }
     let requested_scale = f64::from(requested_scale.clamp(0.05, 8.0));
-    let tree = resvg::usvg::Tree::from_data(bytes, &options.svg, &options.resolvers())
+    let fonts = JobFonts::new(&options.fonts);
+    let tree = resvg::usvg::Tree::from_data(bytes, &options.svg, &Options::resolvers(&fonts))
         .map_err(|e| format!("invalid SVG: {e}"))?;
     let size = tree.size();
     let (width, height) = (settled(size.width()), settled(size.height()));
@@ -672,6 +713,42 @@ mod tests {
             .count();
         assert!(blue > 1000, "blue pixels: {blue}");
         assert!(image.rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+    }
+
+    #[test]
+    fn nested_pictures_share_one_copy_of_a_font() {
+        /// The system's fonts, counting how often each face's file is asked for.
+        struct Counted(Options, Mutex<HashMap<FontKey, usize>>);
+        impl FontResolver for Counted {
+            fn select_font(&self, font: &Font) -> Option<FontKey> {
+                self.0.fonts.select_font(font)
+            }
+            fn select_fallback(&self, c: char, font: &Font, used: &[FontKey]) -> Option<FontKey> {
+                self.0.fonts.select_fallback(c, font, used)
+            }
+            fn load(&self, key: FontKey) -> Option<FontData> {
+                *self.1.lock().unwrap().entry(key).or_default() += 1;
+                self.0.fonts.load(key)
+            }
+        }
+        let nested = "%3Csvg xmlns='http://www.w3.org/2000/svg' width='50' height='20'%3E\
+            %3Ctext y='15'%3Ehello%3C/text%3E%3C/svg%3E";
+        let pictures = format!("<image href=\"data:image/svg+xml,{nested}\"/>").repeat(5);
+        let svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='90' height='90'>{pictures}\
+             <text y='50'>hello</text></svg>"
+        );
+        let most = |fonts: &dyn FontResolver, counted: &Counted| {
+            let parsed =
+                resvg::usvg::Tree::from_str(&svg, &counted.0.svg, &Options::resolvers(fonts));
+            assert!(parsed.is_ok());
+            let most = counted.1.lock().unwrap().values().copied().max();
+            most.expect("the system has a font for Latin text")
+        };
+        let plain = Counted(options(), Mutex::default());
+        assert_eq!(most(&plain, &plain), 6, "usvg asks once for each picture");
+        let shared = Counted(options(), Mutex::default());
+        assert_eq!(most(&JobFonts::new(&shared), &shared), 1);
     }
 
     #[test]

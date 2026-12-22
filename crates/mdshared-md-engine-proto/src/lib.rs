@@ -37,7 +37,7 @@ pub const MAX_REPLY: u64 = 24_000_000 * 4;
 
 /// The engine's default limit on its own private (committed) memory: 1 GiB. Measured on Windows
 /// 11, a 43 KB document of every fixture (dozens of diagrams and formulas) peaked at 96 MB drawn
-/// at scale 2, and the largest raster the engine allows (24 M pixels, blurred) at 359 MB.
+/// at scale 2, and the largest raster the engine allows (24 M pixels, blurred) at 359 MB. Both were measured with resvg 0.47.
 pub const DEFAULT_MEMORY_LIMIT: u64 = 1 << 30;
 /// The least limit the engine takes; a smaller one given is raised to this.
 pub const MIN_MEMORY_LIMIT: u64 = 64 << 20;
