@@ -125,7 +125,7 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-22
 
-- `fix/settings-first-page-heading` **mdshared-ui** With `settings::Form::category_pages`, the first page no longer shows its group's heading above its rows. The category list names the page already, and the other pages never showed theirs. The heading had appeared with #312 (`feabf120`). A form whose first rows have no group keeps the heading, to part them from the group. **[behaviour change: one heading less on the first page; the rows under it move up]**
+- `0c39faaa` #420 **mdshared-ui** With `settings::Form::category_pages`, the first page no longer shows its group's heading above its rows. The category list names the page already, and the other pages never showed theirs. The heading had appeared with #312 (`feabf120`). A form whose first rows have no group keeps the heading, to part them from the group. **[behaviour change: one heading less on the first page; the rows under it move up]**
 
 - `db23f847` #419 **mdshared-app** builds on Windows in a crate that does not also depend on
   `mdshared-ui`. Since `volumes` (`ffb3d49a`, 2026-12-14) it failed there with unresolved
