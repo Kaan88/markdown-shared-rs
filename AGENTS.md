@@ -12,8 +12,9 @@ module and what it already does. Most "new" widgets are a few calls to things th
 `markdown-shared-rs` is a Rust workspace of libraries: a small GUI toolkit and the application
 plumbing that goes with it. It began as the code two applications share, the Markdown viewer
 `mdview` (markdown-viewer-rs) and the Markdown editor `mdedit` (markdown-editor-rs), and is
-growing into the toolkit for the owner's other applications: `mdmix` (a Sound Blaster G6 control
-panel), and next a music player, a file manager and a terminal emulator.
+now the toolkit for the owner's other applications too, among them `mdmix` (a Sound Blaster G6
+control panel), `mdmail`, Claude Switch and Purge. The
+[catalogue](docs/CATALOGUE.md#other-sibling-libraries) lists them with their pins.
 
 The toolkit draws everything itself. There is no native widget and no GPU: a software painter
 (`mdshared_ui::gfx::Painter`) draws a whole frame into a `Bitmap` of BGRA bytes, which the
@@ -33,6 +34,11 @@ these crates for geometry, state and drawing. An idle window does no work; keep 
 | `mdshared-ui` | The toolkit: painter, palettes, icons, widgets, list and layout models, animation, key parsing, and the OS glue (`platform`) | `mdshared-app`, `mdshared-text`, winit, zeno |
 | `mdshared-term` | A terminal emulator's model: VT parser, screen, selection, key and mouse encoding | nothing at all |
 | `mdshared-pty` | A pseudo-terminal: start a program in a terminal of its own, bytes out and in, resize, exit status | nothing of ours (`windows-sys`, `libc`) |
+| `mdshared-md-core` | The Markdown page's document model: parser, find, links, selection, task boxes | `mdshared-app` |
+| `mdshared-md-engine-proto` | The wire format between the renderer and the engine process | nothing of ours |
+| `mdshared-md-engine` | The rasterizers for SVG, TeX and Mermaid, run as a separate process | `mdshared-md-engine-proto`, resvg |
+| `mdshared-md-render` | Headless page layout and drawing, and HTML export | `mdshared-md-core`, `mdshared-md-engine-proto`, `mdshared-text`, `mdshared-highlight` |
+| `mdshared-md-preview` | The page drawn for another window: the wire format, and with `server` the loop that answers it | `mdshared-text`; with `server` also `mdshared-md-core`, `mdshared-md-render` |
 
 `mdshared-ui` depends on winit only for types (`Window`, key events); it never runs a loop.
 `mdshared-term`, `mdshared-pty` and `mdshared-fetch` depend on none of the other crates, on purpose.
