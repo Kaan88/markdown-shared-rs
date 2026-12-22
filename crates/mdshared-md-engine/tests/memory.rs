@@ -36,6 +36,14 @@ fn start(limit: Option<u64>) -> Engine {
     if let Some(limit) = limit {
         command.arg(format!("{MEMORY_LIMIT_ARG}{limit}"));
     }
+    // Without the error mode of whatever runs the test: one that turns crash reports off already
+    // would hide an engine that does not do so itself.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_DEFAULT_ERROR_MODE: u32 = 0x0400_0000;
+        command.creation_flags(CREATE_DEFAULT_ERROR_MODE);
+    }
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -116,6 +124,9 @@ fn a_job_beyond_the_memory_limit_fails_cleanly_and_the_same_job_fits_the_default
             Outcome::Closed => {
                 let status = engine.child.wait().unwrap();
                 assert!(!status.success(), "the engine ended with {status:?}");
+                // Windows Error Reporting, where it is on, would hold the pipe for about 3 s.
+                #[cfg(windows)]
+                assert!(took < Duration::from_secs(2), "held for {took:?}");
             }
         }
     }
@@ -143,6 +154,24 @@ fn a_job_beyond_the_memory_limit_fails_cleanly_and_the_same_job_fits_the_default
             panic!("the huge job ended the engine under the default limit after {took:?}")
         }
     }
+}
+
+/// Whether the stack ends before the parser's own limit on nesting depends on the build, so a
+/// failed reply is as good as an end; neither may keep the viewer waiting.
+#[cfg(windows)]
+#[test]
+fn a_picture_nested_too_deep_fails_at_once() {
+    let svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>{}<rect width='9' height='9'/>{}</svg>",
+        "<g opacity='.5'>".repeat(800),
+        "</g>".repeat(800)
+    );
+    let mut engine = start(None);
+    let began = Instant::now();
+    let outcome = engine.job(svg.as_bytes());
+    let took = began.elapsed();
+    eprintln!("800 deep: {:?} after {took:?}", describe(&outcome));
+    assert!(took < Duration::from_secs(2), "held for {took:?}");
 }
 
 fn describe(outcome: &Outcome) -> String {
