@@ -125,6 +125,8 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-22
 
+- `<merge>` **mdshared-term**, **mdshared-ui** The terminal keeps what joins a character: combining accents, vowel signs, variation selectors, skin tones and emoji joined by a zero-width joiner. They used to be dropped or shown as separate emoji. They are drawn on their character, copied with it and in `Line::text` and `Screen::row_text`; `Cell::ch` is still the first `char`, and the new `Line::marks(col)` gives the rest. Widths now come from the Unicode data (`unicode-width` 0.2.3, a new dependency) instead of a small table, so about 15,500 rarer characters take another number of cells, and a character asked for in its emoji form (`U+FE0F`) takes two. **[behaviour change: joined characters are kept, some widths differ]** **[action: code that builds text from `Cell::ch` cell by cell, a search for instance, appends `Line::marks(col)`]** [Feature note](features/t4-terminal-clusters.md).
+
 - `0c39faaa` #420 **mdshared-ui** With `settings::Form::category_pages`, the first page no longer shows its group's heading above its rows. The category list names the page already, and the other pages never showed theirs. The heading had appeared with #312 (`feabf120`). A form whose first rows have no group keeps the heading, to part them from the group. **[behaviour change: one heading less on the first page; the rows under it move up]**
 
 - `db23f847` #419 **mdshared-app** builds on Windows in a crate that does not also depend on

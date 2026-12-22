@@ -108,10 +108,7 @@ impl Screen {
                 let (row, col, blank) = (self.row, self.col, self.blank());
                 let n = n.min(self.cols - col);
                 let line = &mut self.grid[row];
-                line.clean_edges(col, col + n, blank);
-                line.cells[col..].rotate_left(n);
-                let cols = line.cells.len();
-                line.cells[cols - n..].fill(blank);
+                line.delete(col, n, blank);
                 line.wrapped = false;
                 self.dirty[row] = true;
                 self.pending = false;

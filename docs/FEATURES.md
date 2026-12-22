@@ -219,6 +219,7 @@ requests adding different features do not touch the same lines.
 - [submenu-escape-closes-submenu.md](features/submenu-escape-closes-submenu.md): Escape closes the submenu, not the menu (`submenu::Cascade`)
 - [t1-terminal-grid.md](features/t1-terminal-grid.md): Terminal grid (`termview`)
 - [t2-pty.md](features/t2-pty.md): A pseudo-terminal (`mdshared-pty`)
+- [t4-terminal-clusters.md](features/t4-terminal-clusters.md): Accents, skin tones and joined emoji in the terminal, and Unicode widths (`mdshared_term`)
 - [t6-selection-follows-text.md](features/t6-selection-follows-text.md): A selection that follows its text, and words across a soft wrap (`mdshared_term::select`)
 - [table-rows-and-check-column.md](features/table-rows-and-check-column.md): A table's row fill with a marked selection, and a check box column (`table`)
 - [taskbar-count-badge.md](features/taskbar-count-badge.md): A count on the taskbar button (`taskbar`)

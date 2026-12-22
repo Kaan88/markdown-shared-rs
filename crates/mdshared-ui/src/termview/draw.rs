@@ -482,6 +482,7 @@ impl Row<'_> {
             }
             let x = self.ax0 + (lead * cw as usize) as i32;
             let w = cw * cells as i32;
+            let marks = line.map_or("", |l| l.marks(lead));
             if is_box_char(cl.ch) {
                 draw_box(
                     p,
@@ -494,7 +495,7 @@ impl Row<'_> {
                     fg,
                     self.background.map(|_| clip),
                 );
-            } else if cl.ch != ' ' {
+            } else if cl.ch != ' ' || !marks.is_empty() {
                 let style = (
                     cl.attrs.contains(Attrs::BOLD),
                     cl.attrs.contains(Attrs::ITALIC),
@@ -508,7 +509,7 @@ impl Row<'_> {
                     } else {
                         clip
                     },
-                    cl.ch,
+                    (cl.ch, marks),
                     style,
                     self.metrics,
                     (x, w, y0 + self.metrics.baseline()),

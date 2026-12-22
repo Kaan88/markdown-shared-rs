@@ -32,7 +32,7 @@ these crates for geometry, state and drawing. An idle window does no work; keep 
 | `mdshared-fetch` | Downloads with strict limits: WinHTTP on Windows, the system libcurl loaded at run time elsewhere; the image cache | nothing of ours |
 | `mdshared-app` | Plumbing with no window system: paths, files, settings file layer, recents, single instance, watching, worker thread and pool, fuzzy match, formatting, updates, crash reports, the notes library | notify |
 | `mdshared-ui` | The toolkit: painter, palettes, icons, widgets, list and layout models, animation, key parsing, and the OS glue (`platform`) | `mdshared-app`, `mdshared-text`, winit, zeno |
-| `mdshared-term` | A terminal emulator's model: VT parser, screen, selection, key and mouse encoding | nothing at all |
+| `mdshared-term` | A terminal emulator's model: VT parser, screen, selection, key and mouse encoding | unicode-width; nothing of ours |
 | `mdshared-pty` | A pseudo-terminal: start a program in a terminal of its own, bytes out and in, resize, exit status | nothing of ours (`windows-sys`, `libc`) |
 | `mdshared-md-core` | The Markdown page's document model: parser, find, links, selection, task boxes | `mdshared-app` |
 | `mdshared-md-engine-proto` | The wire format between the renderer and the engine process | nothing of ours |

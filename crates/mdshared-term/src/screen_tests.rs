@@ -387,8 +387,6 @@ fn wide_characters_take_two_cells_and_are_never_left_as_halves() {
         assert_eq!(s.row_text(0), want, "{seq:?}");
         check(&s);
     }
-    // A mark that combines is dropped, and so is a variation selector.
-    assert_eq!(grid(&fed(6, 1, "e\u{301}x\u{fe0f}y\u{200d}")), "exy");
     // One column: a wide character is kept in the one cell there is.
     let s = fed(1, 2, "漢");
     assert_eq!((s.cell(0, 0).ch, s.cell(0, 0).width), ('漢', 1));
@@ -783,7 +781,16 @@ fn garbage_never_panics_and_never_leaves_the_grid_broken() {
         seed
     };
     let finals = b"@ABCDEFGHIJKLMPSTXZ`abcdefghlmnpqrsu";
-    let texts = ["a", "漢", "é", "😀", "\u{301}", " ", "~", "q"];
+    let texts = [
+        "a",
+        "漢",
+        "é",
+        "😀",
+        "\u{301}",
+        " ",
+        "~",
+        "\u{2764}\u{fe0f}",
+    ];
     let mut s = Screen::new(13, 7, 5);
     let mut bytes = Vec::new();
     for round in 0..60_000 {

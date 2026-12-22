@@ -1,7 +1,7 @@
 //! The model of a terminal emulator, with no window, no font and no process: bytes from a
 //! program go in, a grid of cells comes out, and keys and mouse events are turned into the bytes
 //! the program expects. An application puts a pseudo-terminal on one side and a painter on the
-//! other; neither is here, and this crate depends on nothing.
+//! other; neither is here, and this crate depends on none of the other shared crates.
 //!
 //! - [`parse`]: the byte-stream parser. UTF-8 text, control bytes and escape sequences, told
 //!   apart and handed to a [`Perform`].
@@ -12,7 +12,7 @@
 //!   line, as a stream or a block, its text, and whether the cells under it still hold that text
 //!   after the program wrote to them.
 //! - [`input`]: keys, pastes, mouse events and focus changes as bytes for the program.
-//! - [`width`]: how many cells a character takes.
+//! - [`width`]: how many cells a character takes, from the Unicode data.
 //!
 //! The loop an application runs:
 //!
@@ -38,10 +38,7 @@
 //! it). These are known to be missing, in rough order of how soon a user meets them:
 //!
 //! - **Reflow on resize.** [`Screen::resize`] cuts and pads lines; it does not re-wrap them.
-//! - **Combining marks and grapheme clusters.** A character of no width (an accent that
-//!   combines, a variation selector, a zero-width joiner) is dropped, so decomposed text loses
-//!   its accents and an emoji sequence shows as its separate emoji. Widths come from a small
-//!   hand-written table ([`width`]), not from the Unicode data.
+//! - **Flags as one character.** The two letters of a flag are two characters of one cell each.
 //! - **Hyperlinks (OSC 8), the clipboard (OSC 52), colour queries and palette changes
 //!   (OSC 4, 10, 11, 104).** Only the title (OSC 0 and 2) is read.
 //! - **Underline styles and colours** (`4:3`, SGR 58): any underline is the one underline.

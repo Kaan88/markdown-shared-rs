@@ -1,0 +1,130 @@
+//! Pixel tests of characters drawn with what joined them, and their sheet.
+
+use super::*;
+use crate::gfx::{Gfx, Painter, Rect, Rgb};
+use crate::theme::{DARK, LIGHT};
+use mdshared_term::Screen;
+use mdshared_text::Bitmap;
+
+const COLS: usize = 6;
+
+/// `text` on a row of six cells: the picture, and how many shapes the font keeps.
+fn drawn(font: &mut CellFont, text: &str) -> Bitmap {
+    let m = Metrics::fixed(14.0, 1.0, 9.0, 18.0);
+    let mut s = Screen::new(COLS, 1, 0);
+    s.feed(text.as_bytes());
+    let (mut bmp, mut gfx) = (Bitmap::new(54, 18), Gfx::new());
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    draw_screen(
+        &mut p,
+        font,
+        &Scheme::from_palette(&LIGHT),
+        &m,
+        Rect::new(0.0, 0.0, 54.0, 18.0),
+        &s,
+        None,
+        View::new().focused(false).cursor_shown(false),
+    );
+    bmp
+}
+
+/// The columns of cells with ink in them.
+fn inked(b: &Bitmap) -> Vec<usize> {
+    let back = Scheme::from_palette(&LIGHT).background;
+    let px = |x: usize, y: usize| -> Rgb {
+        let o = (y * b.width as usize + x) * 4;
+        [b.pixels[o + 2], b.pixels[o + 1], b.pixels[o]]
+    };
+    (0..COLS)
+        .filter(|c| (c * 9..c * 9 + 9).any(|x| (0..18).any(|y| px(x, y) != back)))
+        .collect()
+}
+
+#[test]
+fn a_mark_is_drawn_on_its_character_and_nowhere_else() {
+    let mut font = CellFont::new();
+    let (plain, marked) = (drawn(&mut font, "e"), drawn(&mut font, "e\u{301}"));
+    assert_ne!(plain.pixels, marked.pixels);
+    assert_eq!(inked(&marked), [0]);
+    // The letter after it is where it would be without the mark.
+    assert_eq!(inked(&drawn(&mut font, "e\u{301} x")), [0, 2]);
+    // Bold is another shape than regular, and the plain letter is still the plain letter.
+    let bold = drawn(&mut font, "\x1b[1me\u{301}");
+    assert_ne!(bold.pixels, marked.pixels);
+    assert_eq!(drawn(&mut font, "e").pixels, plain.pixels);
+}
+
+#[test]
+fn joined_emoji_stay_in_their_two_cells_whether_the_fonts_have_the_picture_or_not() {
+    let mut font = CellFont::new();
+    for text in [
+        "\u{1f44d}\u{1f3fd}",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+        // No font has a picture for this one.
+        "\u{1f697}\u{200d}\u{1f34e}\u{200d}\u{1f697}\u{200d}\u{1f34e}",
+    ] {
+        let b = drawn(&mut font, &format!("  {text}"));
+        let cells = inked(&b);
+        assert!(
+            cells.iter().all(|c| (1..=4).contains(c)),
+            "{text:?} in {cells:?}"
+        );
+    }
+}
+
+#[test]
+fn characters_with_marks_are_shaped_once_and_counted() {
+    let mut font = CellFont::new();
+    let before = font.shaped_len();
+    let first = drawn(&mut font, "e\u{301}e\u{301}");
+    let n = font.shaped_len();
+    assert_eq!(n, before + 1);
+    assert_eq!(drawn(&mut font, "e\u{301}e\u{301}").pixels, first.pixels);
+    assert_eq!(font.shaped_len(), n);
+}
+
+/// The sheet: accents, scripts whose signs join, and emoji, light and dark, each line with a bar
+/// that must stand in one column. `cargo test -p mdshared-ui --features term cluster_sheet --
+/// --ignored`, then open the PNGs under `target/specimen`.
+#[test]
+#[ignore]
+fn cluster_sheet() {
+    // Each text with the cells that fill it up to 24.
+    let lines = [
+        "cafe\u{301} n\u{303} o\u{308} a\u{323}\u{302}",
+        "\u{e01}\u{e34}\u{e19}\u{e02}\u{e49}\u{e32}\u{e27} \u{995}\u{9c1} \u{915}\u{94d}\u{937}",
+        "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af} \u{d55c}\u{ae00}",
+        "\u{1f44d}\u{1f44d}\u{1f3fd}\u{1f44d}\u{1f3ff}",
+        "\u{2764} \u{2764}\u{fe0f} \u{1f5a5} \u{1f5a5}\u{fe0f} 1\u{fe0f}\u{20e3}",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{2764}\u{fe0f}\u{200d}\u{1f525} \u{1f469}\u{1f3fd}\u{200d}\u{1f4bb}",
+    ];
+    for (scale, file) in [(1.0, "clusters.png"), (1.5, "clusters-150.png")] {
+        let mut font = CellFont::new();
+        let m = font.metrics(16.0, scale);
+        let (w, h) = (26.0 * m.cell_w(), lines.len() as f32 * m.cell_h());
+        let mut bmp = Bitmap::new((w * scale).ceil() as u32, (2.0 * h * scale).ceil() as u32);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+        for (i, pal) in [LIGHT, DARK].iter().enumerate() {
+            let mut s = Screen::new(26, lines.len(), 0);
+            for (row, text) in lines.iter().enumerate() {
+                s.feed(format!("\x1b[{};1H{text}", row + 1).as_bytes());
+                let pad = 24 - s.cursor().col;
+                s.feed(format!("{}|", " ".repeat(pad)).as_bytes());
+            }
+            draw_screen(
+                &mut p,
+                &mut font,
+                &Scheme::from_palette(pal),
+                &m,
+                Rect::new(0.0, i as f32 * h, w, h),
+                &s,
+                None,
+                View::new().cursor_shown(false),
+            );
+        }
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+        std::fs::create_dir_all(&out).unwrap();
+        bmp.write_png(&out.join(file)).unwrap();
+    }
+}

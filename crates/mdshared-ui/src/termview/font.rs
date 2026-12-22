@@ -46,6 +46,15 @@ struct ShapeKey {
     size: u32,
 }
 
+/// A character with what joined it, in one style and size.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ClusterKey {
+    text: String,
+    bold: bool,
+    italic: bool,
+    size: u32,
+}
+
 /// The multiply-rotate hash the glyph cache uses: the key is a few integers built here.
 #[derive(Default)]
 struct KeyHasher(u64);
@@ -89,6 +98,8 @@ pub struct CellFont {
     layouts: LayoutContext<Brush>,
     engine: TextEngine,
     shaped: HashMap<ShapeKey, Shaped, BuildHasherDefault<KeyHasher>>,
+    /// The few characters with marks, apart, so that looking up the others stays a few integers.
+    clusters: HashMap<ClusterKey, Shaped>,
     /// The most shapes kept: [`MAX_SHAPED`], less in a test.
     cap: usize,
 }
@@ -123,6 +134,7 @@ impl CellFont {
             layouts: LayoutContext::new(),
             engine,
             shaped: HashMap::default(),
+            clusters: HashMap::new(),
             cap: MAX_SHAPED,
         }
     }
@@ -190,9 +202,9 @@ impl CellFont {
         Metrics::from_device(font_size, scale, w, h, base)
     }
 
-    /// How many characters are shaped and kept.
+    /// How many characters are shaped and kept, those with marks included.
     pub fn shaped_len(&self) -> usize {
-        self.shaped.len()
+        self.shaped.len() + self.clusters.len()
     }
 
     /// The glyph cache's counts: hits, misses, bytes held.
@@ -209,18 +221,48 @@ impl CellFont {
             size: size.to_bits(),
         };
         if !self.shaped.contains_key(&key) {
-            if self.shaped.len() >= self.cap {
-                self.shaped.clear();
-            }
-            let shaped = self.shape(ch, bold, italic, size);
+            self.make_room();
+            let shaped = self.shape(ch.encode_utf8(&mut [0; 4]), bold, italic, size);
             self.shaped.insert(key, shaped);
         }
         &self.shaped[&key]
     }
 
-    fn shape(&mut self, ch: char, bold: bool, italic: bool, size: f32) -> Shaped {
-        let mut buf = [0u8; 4];
-        let text: &str = ch.encode_utf8(&mut buf);
+    /// Drops every shape when as many are kept as may be.
+    fn make_room(&mut self) {
+        if self.shaped_len() >= self.cap {
+            self.shaped.clear();
+            self.clusters.clear();
+        }
+    }
+
+    /// The key under which `ch` with its `marks` is kept, laid out now if it was not before.
+    fn cluster(
+        &mut self,
+        ch: char,
+        marks: &str,
+        bold: bool,
+        italic: bool,
+        size: f32,
+    ) -> ClusterKey {
+        let mut text = String::with_capacity(ch.len_utf8() + marks.len());
+        text.push(ch);
+        text.push_str(marks);
+        let key = ClusterKey {
+            text,
+            bold,
+            italic,
+            size: size.to_bits(),
+        };
+        if !self.clusters.contains_key(&key) {
+            self.make_room();
+            let shaped = self.shape(&key.text, bold, italic, size);
+            self.clusters.insert(key.clone(), shaped);
+        }
+        key
+    }
+
+    fn shape(&mut self, text: &str, bold: bool, italic: bool, size: f32) -> Shaped {
         let mut b = self
             .layouts
             .ranged_builder(&mut self.fonts, text, 1.0, true);
@@ -253,16 +295,17 @@ impl CellFont {
         }
     }
 
-    /// Draws `ch` into `bmp`, touching only `clip` (device px), in a span of `span_w` device px
+    /// Draws `ch`, with the `marks` that joined it, into `bmp`, touching only `clip` (device px), in a span of `span_w` device px
     /// from `x0` with its baseline at `baseline_y`: centred in the span by whole pixels (a glyph
     /// of the grid's own font fills its cell; one from a fallback font of another width is
-    /// centred on it), in `rgb`.
+    /// centred on it), in `rgb`. Joined emoji the fonts have no single picture for come out side by
+    /// side, over the neighbours; then the first one is drawn alone.
     #[allow(clippy::too_many_arguments)] // drawing call: a place plus a style
     pub(super) fn draw(
         &mut self,
         bmp: &mut Bitmap,
         clip: (i32, i32, i32, i32),
-        ch: char,
+        (ch, marks): (char, &str),
         (bold, italic): (bool, bool),
         metrics: &Metrics,
         (x0, span_w, baseline_y): (i32, i32, i32),
@@ -270,14 +313,24 @@ impl CellFont {
         premultiplied: bool,
     ) {
         let size = metrics.font_device();
-        self.shaped(ch, bold, italic, size);
-        let key = ShapeKey {
-            ch,
-            bold,
-            italic,
-            size: size.to_bits(),
+        let cluster = (!marks.is_empty())
+            .then(|| self.cluster(ch, marks, bold, italic, size))
+            .filter(|key| {
+                !marks.contains('\u{200D}') || self.clusters[key].advance <= span_w as f32 * 1.5
+            });
+        if cluster.is_none() {
+            self.shaped(ch, bold, italic, size);
+        }
+        let shaped = match &cluster {
+            Some(key) => self.clusters.get(key),
+            None => self.shaped.get(&ShapeKey {
+                ch,
+                bold,
+                italic,
+                size: size.to_bits(),
+            }),
         };
-        let Some(shaped) = self.shaped.get(&key) else {
+        let Some(shaped) = shaped else {
             return;
         };
         let ox = x0 + ((span_w as f32 - shaped.advance) / 2.0).round() as i32;
