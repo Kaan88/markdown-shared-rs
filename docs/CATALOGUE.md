@@ -609,8 +609,8 @@ them from toolkit `7613c96` (mdview#12, `6fabc5e`), one copy of each toolkit cra
 lockfile. Since that pin the toolkit refuses a document's image on this PC or the local network
 unless the app allows it, so mdview has a setting for it, "Load local network images", off by
 default (mdview#13, `ae68d2d`, labelled by #14, `10f0fbc`); an app that embeds the renderer decides
-the same for its own fetcher. mdview's `main` (`856e77e`, not released) uses toolkit `9d016e82`
-and takes its frosted menus (`menu::Glass`), `scroll::BarPointer`, the toast pieces,
+the same for its own fetcher. mdview's `main` (its pin is in
+[the table below](#other-sibling-libraries)) also takes the frosted menus (`menu::Glass`), `scroll::BarPointer`, the toast pieces,
 `updater::Guarded` (with `exchange-required` on macOS) and `press::let_go_all`. For a new
 dependency, use those packages, pinned to the same toolkit commit as your other toolkit crates.
 The table below is the last mdview revision with crates of its own,
@@ -655,59 +655,59 @@ editor pins (mdedit#20, which also calls `allow_engine_env` and `allow_manifest_
 `main`), so its lockfile has one copy of each toolkit crate. The exception is deliberate: a
 dev-dependency, `mdshared-app-106` (`mdshared-app` at `49de4ec`), with which the release
 manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to move. mdedit's
-`main` (`a48a045`, not released) pins `9d016e82`, with the 1.0.6 dev-dependency
-unchanged.
+present pin is in the table below.
 
 ### Other sibling libraries
 
-| Repository (`git`) | Repository `rev` |
-|---|---|
-| [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `a48a0456d7fbb08cb263e9ee34aedf8dbe5f8973` |
-| [markdown-viewer-rs](https://github.com/Kaan88/markdown-viewer-rs) (app; no reusable crates) | `856e77e290bdbb142c5a38644db1e8cdff7fe50f` |
-| [mdmix](https://github.com/Kaan88/mdmix) (the Rust workspace is in `rust/` on `main`) | `16050119e5a394ea40b10cf7855b0a4a5564e3c2` |
-| [purge](https://github.com/Kaan88/purge) (UI port on `ui/rust`, toolkit pin `34a3da2`) | `766f2e3` |
-| [claude-switch](https://github.com/Kaan88/claude-switch) | `617f2dd7` |
-| [mdhub](https://github.com/Kaan88/mdhub) | `1dcd99a1ea482d29f33f8536149d9f1f0818cdf1` |
+Read from each repository on 2026-12-22. **Head** is the commit of the branch named, and
+**Toolkit pin** is what its lockfile holds there; a released version can hold an older one.
+
+| Repository (`git`) | Head | Toolkit pin | Latest release |
+|---|---|---|---|
+| [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) (mdedit) | `2a5ebfe9300d07e30a38aebf00d697e9245642d4` | `0588e518` | v1.8.1 |
+| [markdown-viewer-rs](https://github.com/Kaan88/markdown-viewer-rs) (mdview) | `f8c7aba7caba0f76aa3d46abe106fd595ecda589` | `0588e518` | v1.4.1 |
+| [mdhub](https://github.com/Kaan88/mdhub) | `36d5b193f13a7b127dc539ad08f55fbd13dae1c4` | `72704f5e` | v0.1.10 |
+| [mdmix](https://github.com/Kaan88/mdmix) (the Rust workspace is in `rust/`) | `416efacb7a032f50e874a320ba8f96aff204081c` | `1641f1e3` | v0.8.0 |
+| [purge](https://github.com/Kaan88/purge) (branch `ui/rust`) | `afdd80d2a611fabf9d26db10d1ef8a728cb7f065` | `c7598085` | v1.1.3 |
+| [claude-switch](https://github.com/Kaan88/claude-switch) | `c7f4687309827c2fe46b8195965a501b19b276a5` | `1641f1e3` | v0.1.29 |
+| [mdmail](https://github.com/Kaan88/mdmail) (was Barbican) | `43e612366ac73e37f2ba2f755ab75dd94bcd91b0` | `1641f1e3` | v0.21.0 |
+| [tdk-sozluk-rs](https://github.com/Kaan88/tdk-sozluk-rs) (Sözlük) | `0bb1924a1c82332baf7afaf38bc39acdb35355c5` | `1641f1e3` | v0.13.1 |
+| [mdcap](https://github.com/Kaan88/mdcap) | `661b464a8074e496040e8a754c55829c7bbffb16` | `1e060a6a` | v0.5.0 |
+| [inbound](https://github.com/Kaan88/inbound) (`src/DownloadManager.Desktop.Rust`) | `8451a44fdd365af3833d8a68389b718ae582d709` | `32a97446` | v0.10.2 |
+| [sprawl](https://github.com/Kaan88/sprawl) | `3398f6c2337cddc1e15e43f78ac3baadce6b30da` | `1ed523c7` | v2.1.1 |
+| [mdplay](https://github.com/Kaan88/mdplay) (`ui-rs` and `mockup`) | `24e1302cf34401b463f635a83b4fa564127ec565` | `7d4b9d4d` | v1.0.0 |
+| [mdfile](https://github.com/Kaan88/mdfile) | `0712dd31765f164cf27e121a2b5ff961abcafaf9` | `c8e3eaee` | none |
+| [utilities](https://github.com/Kaan88/utilities) | `9fe03fb4b1ace8db1110e1a05b6de7250e810325` | `a2a20316` | none |
+
+The crates in them that another app could use:
 
 | Repository | Crate | Path | For | Toolkit pin |
 |---|---|---|---|---|
-| mdedit | `mdedit-core` | `crates/mdedit-core` | Headless editor: text buffer, editing and search | `9d016e82` (`mdshared-app`) |
-| mdedit | `mdedit-highlight` | `crates/mdedit-highlight` | Background syntax highlighting over rope snapshots | `9d016e82` (`mdshared-highlight`) |
+| mdedit | `mdedit-core` | `crates/mdedit-core` | Headless editor: text buffer, editing and search | `0588e518` (`mdshared-app`) |
+| mdedit | `mdedit-highlight` | `crates/mdedit-highlight` | Background syntax highlighting over rope snapshots | `0588e518` (`mdshared-highlight`) |
 | mdedit | `mdedit-outline` | `crates/mdedit-outline` | Find headings, functions and types for an outline | None |
 | mdmix | `g6-proto` | `rust/g6-proto` | Sound BlasterX G6 packet builders and status parsers, without I/O | None |
 | mdmix | `g6-device` | `rust/g6-device` | G6 device access over HID | None |
-| mdmix | `g6-osaudio` | `rust/g6-osaudio` | The G6's volumes, mutes, formats and default devices in the computer's sound settings (Windows and macOS Core Audio) and its output level on Windows | `1d01634` (`mdshared-app`, on Windows only) |
+| mdmix | `g6-osaudio` | `rust/g6-osaudio` | The G6's volumes, mutes, formats and default devices in the computer's sound settings (Windows and macOS Core Audio, Linux through `amixer`) and its output level on Windows | `1641f1e3` (`mdshared-app`, on Windows only) |
 | purge | `purge-model` | `crates/purge-model` | Shared engine data types and JSON schemas | None |
 | purge | `purge-rpc` | `crates/purge-rpc` | Engine JSON-RPC framing and message types | None |
 | purge | `purge-client` | `crates/purge-client` | Windows clients for the Purge engine and broker | None |
 | purge | `purge-ui-model` | `crates/purge-ui-model` | Purge-specific view state and requests, without I/O | None |
 | claude-switch | `claude-switch-core` | `crates/core` | Discover Claude Code sessions and accounts without a window | None |
-| mdhub | `hub-core` | `crates/hub-core` | Hub app catalogue, install detection and updates | `15f0138` (`mdshared-app` and `mdshared-fetch`) |
+| mdhub | `hub-core` | `crates/hub-core` | Hub app catalogue, install detection and updates | `72704f5e` (`mdshared-app` and `mdshared-fetch`) |
 
-The app pins are separate: mdmix's `g6-gui` pins `1d01634` (at `1605011` on `main`), Purge's UI pins `34a3da2` (at `766f2e3` on `ui/rust`; timeline `snap_to_columns` and `finish_wheel`, `InfoBar::set_action_enabled`, `StackLook::height` on History drive bars, and `StatusBadge` glyphs on History and Uninstall), and Claude Switch's UI pins
-`1641f1e3` with `host-shadow` and `client-margin` and the winit and softbuffer
-forks under `[patch.crates-io]`, and takes `mdshared-md-core`, `-render` and `-preview` from the same
-revision (claude-switch#130; it pinned `6aef65e` at `617f2dd7`, claude-switch#15). None of those pins is inherited by the libraries in the table. The bump of mdhub to `7613c96` is open (mdhub#13); its rows above stay as they are until it merges.
-mdmix's bump of `g6-gui` and `g6-osaudio` to `6aef65e` is open too (mdmix#19, which also adds a Linux
-`amixer` backend to `g6-osaudio`, and in `g6-gui`'s own winit loop the Linux window shadow through
-`shadow::Shadow` on the client margin: `client-margin` on Linux with the patched winit `89ace86` and
-softbuffer `dd18fec`, `prepare_corners`, `attach_corners`, `set_min_content_size`, `update`,
-`paint_frame` and `paint_corners` as the host calls them, rounded by its "Window corners" setting);
-mdmix's rows stay as they are until it merges. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
-toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-sozluk-rs), an app with
-no reusable crate, pins `1641f1e35dbfbe541d337f03bdef5a869335a8a6` on its `main`
-([`1e25d09`](https://github.com/Kaan88/tdk-sozluk-rs/commit/1e25d09075d079348f02857397b8404c5524cd8d)). Its speaker is `glyph::SPEAKER`.
-Its search, line check and name fields use `textfield::FieldInput` with Turkish or English edit
-labels, the Menu key and Shift+F10, and undo and redo. [mdplay](https://github.com/Kaan88/mdplay) pins `7d4b9d4d`
-(since `f8d7328`), in `ui-rs` and `mockup`, but `ui-rs` builds a static library for the
-foobar2000 C++ shim, not a Rust library for another toolkit app. It has moved its palette to the
-pointer routes (with the edit menu on the query box), its playlist rename field to `FieldInput`,
-and its Look dialog to the settings form's `pointer_press` route, so #71's colour hex field
-reaches it. It runs its own window loop rather than the toolkit's host, so a lost capture
-(`WM_CAPTURECHANGED`) calls each widget's `cancel` in place of `Event::PressLost`. mdedit
-(1.8.0) and mdview (1.4.0), released 2026-12-14, pin `6f5532b2` (#387: library lock and
-coordinated writes, checked run revisions, checked Move/Undo, plus #385 picture panics and #386);
-both have moved their palettes (and mdedit
-its plan screen) to the pointer routes, and mdedit puts the palette's and its parts review's edit
-menus in its damage by `edit_menu_bounds`; they call each widget's `cancel` on `Focus(false)`, and keep Settings on its old
-`press` route, so #71's colour hex field does not reach them.
+The newer repositories (mdcap, mdfile, inbound, sprawl, utilities) and the newer crates of the
+others were not searched for reusable pieces.
+
+How some of them use the toolkit, for an app that wants an example:
+
+- **mdmix:** its own winit loop, with `a11y`, `notify`, and `client-margin` on Linux.
+- **Claude Switch and mdmail:** the toolkit's `host` with `host-shadow` and `client-margin`, and
+  the `mdshared-md-*` crates from the same revision as the rest. mdmail also uses `layers`.
+- **Sözlük:** `textfield::FieldInput` for its search, line check and name fields, with Turkish or
+  English edit labels, the Menu key and Shift+F10, and undo and redo; `glyph::SPEAKER`.
+- **mdplay:** `ui-rs` is a static library for the foobar2000 C++ shim, not a Rust library for
+  another app. It runs its own window loop, so a lost capture (`WM_CAPTURECHANGED`) calls each
+  widget's `cancel` in place of `Event::PressLost`.
+- **mdedit and mdview:** palettes on the pointer routes, `cancel` on `Focus(false)`, Settings on
+  its older `press` route, so #71's colour hex field does not reach them.
