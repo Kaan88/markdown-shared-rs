@@ -1039,6 +1039,12 @@ mod tests {
         assert_eq!(signed.len() as u64, text.len() as u64 + SIGNATURE - 3);
         let (body, signature) = split(&signed).expect("a signature");
         assert_eq!(body, "{\n  \"version\": 1,\n  \"originals\": []");
+        // Worked out by another program (Python's `hmac`) from the key, `DOMAIN` and `body`. If
+        // it changes, no record saved before passes its check any more.
+        assert_eq!(
+            hex(&signature),
+            "2415f5d4f3fd57dd78756e9b3e6d805dd2867ac741b32d6fede2c222999acf0a"
+        );
         assert!(mac::verify(&key, &super::signed(body), &signature));
         assert!(!mac::verify(&[8u8; 32], &super::signed(body), &signature));
         let json = super::super::parse_json(&signed).expect("JSON");

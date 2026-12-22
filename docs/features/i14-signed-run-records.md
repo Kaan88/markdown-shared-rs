@@ -400,7 +400,8 @@ file's and not the record's.
 ## Files
 
 - `crates/mdshared-app/src/runs/seal.rs`: the signature, the fingerprints, the rule for
-  unsigned records, HMAC-SHA-256.
+  unsigned records.
+- `crates/mdshared-app/src/mac.rs`: HMAC-SHA-256, from the `hmac` and `sha2` crates.
 - `crates/mdshared-app/src/runs/key.rs`: the key's file on each system.
 - `crates/mdshared-app/src/runs/key/windows.rs`: `ProcessPrng`, `CryptProtectData`,
   `CryptUnprotectData`; `crates/mdshared-app/src/runs/key/unix.rs`: `geteuid`. Both use
