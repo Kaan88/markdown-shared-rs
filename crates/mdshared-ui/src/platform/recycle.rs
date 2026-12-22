@@ -1,11 +1,24 @@
-//! The Recycle Bin (D-046): one file put in the system's bin through the `trash` crate, and the
-//! question whether a file's drive has one. Built only with the feature `recycle`, so an
-//! application that leaves it off (mdview) never builds the crate.
+//! The Recycle Bin (D-046): one file put in the system's bin, and the question whether a file's
+//! drive has one. Built only with the feature `recycle`.
+//!
+//! Each system has its own way in: the shell on Windows (`shell`), the Finder on macOS
+//! (`finder`), the Trash folder of the home on Linux and the like (`freedesktop`). None of them
+//! ever deletes a file that the bin does not take.
+//!
+//! Deliberately not here: folders, several files at once, listing the bin, and taking a file out
+//! of it again.
 //!
 //! Nothing here runs at start: the question is asked when a plan offers the box, and the bin is
 //! used by a write the owner asked for.
 
 use std::path::Path;
+
+#[cfg(any(test, target_os = "macos"))]
+mod finder;
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+mod freedesktop;
+#[cfg(windows)]
+mod shell;
 
 /// Why a file cannot be put in the Recycle Bin, as the plan card says it (mdedit's plan 5.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,7 +54,8 @@ pub fn recycle_refusal(path: &Path) -> Option<BinRefusal> {
 }
 
 /// Puts the file at `path` in the Recycle Bin. `Err` says why it did not go; the file is then
-/// where it was. Only a regular file is taken, and only where [`recycle_refusal`] has nothing
+/// where it was. (On Linux a network drive may lose the answer to a move that took place: the
+/// text then says to look in the Trash.) Only a regular file is taken, and only where [`recycle_refusal`] has nothing
 /// against it. It returns once the file is no longer at `path`.
 pub fn recycle(path: &Path) -> Result<(), String> {
     if let Some(no) = recycle_refusal(path) {
@@ -55,12 +69,11 @@ pub fn recycle(path: &Path) -> Result<(), String> {
         return Err("it is not a file".to_string());
     }
     let owned = path.to_path_buf();
-    // A thread of its own, every time: on Windows the crate starts COM on the thread that calls
-    // it and panics when that thread has already started it another way, and a panic ends the
-    // program (the release build aborts). A new thread has not started it at all.
+    // A thread of its own, every time: on Windows the call needs COM started in one way, and the
+    // caller's thread may have started it in another. A new thread has not started it at all.
     let worker = std::thread::Builder::new()
         .name("recycle".to_string())
-        .spawn(move || trash::delete(&owned).map_err(|e| e.to_string()))
+        .spawn(move || imp::send(&owned))
         .map_err(|e| format!("the system could not be asked: {e}"))?;
     worker
         .join()
@@ -85,43 +98,6 @@ fn larger_than_bin(len: u64, max_mb: Option<u32>) -> Option<String> {
 /// so with false.
 pub fn open_recycle_bin() -> bool {
     imp::open_bin()
-}
-
-/// Whether every mount point, device and type in a `/proc/mounts` text is UTF-8 once its octal
-/// escapes are read: the `trash` crate's Linux back end reads them as UTF-8 and would panic on
-/// one that is not, so such a system is refused before the crate is called.
-#[cfg(any(test, all(unix, not(target_os = "macos"))))]
-pub(crate) fn mounts_are_text(bytes: &[u8]) -> bool {
-    bytes.split(|&b| b == b'\n').all(|line| {
-        line.split(|&b| b == b' ' || b == b'\t')
-            .filter(|f| !f.is_empty())
-            .take(3)
-            .all(|field| std::str::from_utf8(&unescape(field)).is_ok())
-    })
-}
-
-/// `\040` and the other three-digit octal escapes of a mounts file, read; anything else as it is.
-#[cfg(any(test, all(unix, not(target_os = "macos"))))]
-fn unescape(field: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(field.len());
-    let mut i = 0;
-    while i < field.len() {
-        let octal = field
-            .get(i + 1..i + 4)
-            .filter(|d| field[i] == b'\\' && d.iter().all(|c| (b'0'..=b'7').contains(c)));
-        match octal {
-            Some(d) => {
-                let v = d.iter().fold(0u32, |acc, c| acc * 8 + u32::from(c - b'0'));
-                out.push((v & 0xff) as u8);
-                i += 4;
-            }
-            None => {
-                out.push(field[i]);
-                i += 1;
-            }
-        }
-    }
-    out
 }
 
 #[cfg(windows)]
@@ -245,6 +221,10 @@ mod imp {
         None
     }
 
+    pub(super) fn send(path: &Path) -> Result<(), String> {
+        super::shell::send(path)
+    }
+
     pub(super) fn open_bin() -> bool {
         std::process::Command::new("explorer.exe")
             .arg("shell:RecycleBinFolder")
@@ -298,24 +278,24 @@ mod imp {
         if device(&bin) != Some(file) {
             return Some(BinRefusal::NoBin);
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let mounts = std::fs::read("/proc/mounts").or_else(|_| std::fs::read("/etc/mtab"));
-            match mounts {
-                Ok(bytes) if super::mounts_are_text(&bytes) => {}
-                Ok(_) => {
-                    return Some(BinRefusal::Unavailable(
-                        "a drive's name in the list of mounts is not UTF-8".to_string(),
-                    ));
-                }
-                Err(e) => {
-                    return Some(BinRefusal::Unavailable(format!(
-                        "the list of mounts could not be read: {e}"
-                    )));
-                }
-            }
-        }
         None
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn send(path: &Path) -> Result<(), String> {
+        super::finder::send(path)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn send(path: &Path) -> Result<(), String> {
+        let bin = home_bin().ok_or("the home folder is not known")?;
+        let name = path.file_name().ok_or("the file has no name")?;
+        let folder = path.parent().ok_or("the file has no folder")?;
+        // The folder without links in its name: what the Trash gives back must not depend on them.
+        let real = std::fs::canonicalize(folder)
+            .map_err(|e| e.to_string())?
+            .join(name);
+        super::freedesktop::send(&real, &bin).map_err(|e| e.to_string())
     }
 
     pub(super) fn open_bin() -> bool {
@@ -332,6 +312,10 @@ mod imp {
         Some(BinRefusal::Unavailable(
             "this system has none the program knows".to_string(),
         ))
+    }
+
+    pub(super) fn send(_path: &Path) -> Result<(), String> {
+        Err("this system has none the program knows".to_string())
     }
 
     pub(super) fn open_bin() -> bool {
@@ -390,18 +374,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn recycle_mounts_that_are_not_utf8_are_found_before_the_crate_reads_them() {
-        let good = b"/dev/sda1 / ext4 rw 0 0\n/dev/sdb1 /media/My\\040Disk vfat rw 0 0\n";
-        assert!(mounts_are_text(good));
-        // An escaped byte that is not UTF-8 on its own, and a raw one.
-        assert!(!mounts_are_text(b"/dev/sdb1 /media/\\377 vfat rw 0 0\n"));
-        assert!(!mounts_are_text(b"/dev/sdb1 /media/\xff vfat rw 0 0\n"));
-        // The options and the numbers are not read as names.
-        assert!(mounts_are_text(b"/dev/sda1 / ext4 \xff 0 0\n"));
-        assert!(mounts_are_text(b""));
-    }
-
     /// The real Recycle Bin, by hand: `cargo test -p mdshared-ui --features recycle -- --ignored
     /// recycle_puts_a_temporary_file`. It makes a file of its own in the temporary folder and puts
     /// it in the bin; nothing of the owner's is touched. The file stays in the bin.
@@ -419,5 +391,28 @@ mod tests {
         recycle(&file).expect("it goes to the bin");
         assert!(!file.exists(), "it is no longer where it was");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// By hand like the one above, and nothing reaches the bin when it passes: a file another
+    /// program holds open is refused in words and stays.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn recycle_leaves_a_file_that_is_open_elsewhere_where_it_is() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file =
+            std::env::temp_dir().join(format!("mdshared-recycle-open-{}.txt", std::process::id()));
+        std::fs::write(&file, b"open").expect("the file");
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .expect("held open");
+        let answer = recycle(&file);
+        drop(held);
+        let kept = std::fs::read(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(answer, Err("another program has the file open".to_string()));
+        assert_eq!(kept.expect("it is still there"), b"open");
     }
 }
