@@ -802,8 +802,10 @@ impl Form {
         if let Some(page) = self.page.filter(|_| self.paged) {
             let heads = self.header_rows();
             if let Some(&start) = heads.get(page) {
-                // Rows before the first header belong to the first page.
-                let first = if page == 0 { 0 } else { start + 1 };
+                // The category list names the page, so its heading is left out. Rows before the
+                // first header belong to the first page, and there the heading stays to part them
+                // from the group's own.
+                let first = if page == 0 && start > 0 { 0 } else { start + 1 };
                 self.visible_rows = first..heads.get(page + 1).copied().unwrap_or(self.rows.len());
             }
         }
@@ -3268,6 +3270,23 @@ mod tests {
         t.lay(860.0, 650.0);
         assert_eq!(t.f.rect_of_row(0), Rect::default());
         assert!(t.f.rect_of_row(5).h > 0.0);
+    }
+
+    #[test]
+    fn the_first_page_leaves_out_its_heading_as_the_other_pages_do() {
+        // The category list names the page already. `rows` begins with a header.
+        let mut t = T::new(rows(), 860.0, 650.0);
+        t.f = t.f.category_pages();
+        t.lay(860.0, 650.0);
+        let heads = t.f.header_rows();
+        assert_eq!(heads[0], 0);
+        assert_eq!(t.f.rect_of_row(0), Rect::default(), "no heading");
+        assert!(t.f.rect_of_row(1).h > 0.0, "its rows are placed");
+        let top = t.f.rect_of_row(1).y;
+        t.f.jump_to_category(1);
+        t.lay(860.0, 650.0);
+        assert_eq!(t.f.rect_of_row(heads[1]), Rect::default());
+        assert_eq!(t.f.rect_of_row(heads[1] + 1).y, top, "pages start level");
     }
 
     #[test]
