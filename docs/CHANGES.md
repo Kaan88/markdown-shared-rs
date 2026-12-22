@@ -125,6 +125,8 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-22
 
+- `fix/app-builds-alone` **mdshared-app** builds on Windows in a crate that does not also depend on`n  `mdshared-ui`. Since `volumes` (`ffb3d49a`, 2026-12-14) it failed there with unresolved`n  `windows-sys` imports. **[behaviour change: fix, build only]** **[platform: Windows]**
+
 - `4d3c24cf` #402 **mdshared-app** `fmt::natural_cmp` compares numbered names without allocating
   temporary strings and keeps the same sort order. **[behaviour change: faster name comparisons]**
 

@@ -286,6 +286,9 @@ jobs:
       - run: cargo clippy --release -p mdshared-md-preview --features server --all-targets -- -D warnings
       - run: cargo test --release -p mdshared-md-preview --features server
       - run: cargo clippy --release -p mdshared-app --no-default-features --all-targets -- -D warnings
+      # Alone and without its tests: mdshared-ui and the dev-dependencies turn on windows-sys features
+      # that would hide one missing from this crate's own list.
+      - run: cargo check --locked -p mdshared-app
       # A smoke run of the host: a real window, a few frames, closed on its timer.
       - run: cargo run --release -p mdshared-ui --features host,a11y --example host -- --seconds 2
       # The unit tests of the webview example's Win32 edge (examples are not tested by default).
