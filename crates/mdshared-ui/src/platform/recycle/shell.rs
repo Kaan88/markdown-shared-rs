@@ -21,19 +21,37 @@ use windows::core::{Error, HRESULT, PCWSTR};
 pub(super) fn send(path: &Path) -> Result<(), String> {
     // The name as the disk has it: links in the folders followed, short names written out.
     let real = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    // Had a link taken the file's place since the caller looked, `real` would be what it leads to.
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return Err("it is not a file".to_string());
+    }
     let name = plain(&real).ok_or("the system cannot be given this file's name")?;
+    with_com(|| {
+        let item = find(&name)?;
+        match move_to_bin(&item) {
+            // A success that names no item in the bin comes as an error with a success code. The
+            // caller looks whether the file is gone.
+            Err(e) if e.code().is_err() => Err(reason(&e)),
+            _ => Ok(()),
+        }
+    })
+}
+
+/// Runs `work` with COM started on this thread, and ends it again. `work` lets go of every COM
+/// object before it returns.
+fn with_com<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     // SAFETY: a call with no pointers; undone below on the same thread when it succeeded.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
         .ok()
         .map_err(|e| reason(&e))?;
-    // Every COM object is dropped inside `recycle_item`, before COM is ended.
-    let result = recycle_item(&name);
+    let result = work();
     // SAFETY: it pairs with the successful start above.
     unsafe { CoUninitialize() };
     result
 }
 
-fn recycle_item(name: &[u16]) -> Result<(), String> {
+/// The shell's item for the file `name`, and for no other.
+fn find(name: &[u16]) -> Result<IShellItem, String> {
     let mut wide = name.to_vec();
     wide.push(0);
     // SAFETY: `wide` ends with a NUL and outlives the call.
@@ -43,7 +61,7 @@ fn recycle_item(name: &[u16]) -> Result<(), String> {
     if !same_name(&path_of(&item).map_err(|e| reason(&e))?, name) {
         return Err("the system took this file's name for another".to_string());
     }
-    move_to_bin(&item).map_err(|e| reason(&e))
+    Ok(item)
 }
 
 fn move_to_bin(item: &IShellItem) -> windows::core::Result<()> {
@@ -107,6 +125,11 @@ fn plain(real: &Path) -> Option<Vec<u16>> {
 fn reason(e: &Error) -> String {
     match copy_reason(e.code()) {
         Some(why) => why.to_string(),
+        // The shell's other copy codes: the system has a text for some, about something else.
+        None if e.code().0 as u32 >> 16 == 0x8027 => format!(
+            "the system could not move it to the Recycle Bin ({:#010x})",
+            e.code().0
+        ),
         None => format!("the system answered: {e}"),
     }
 }
@@ -117,11 +140,23 @@ fn copy_reason(code: HRESULT) -> Option<&'static str> {
     Some(match code {
         f::COPYENGINE_E_SHARING_VIOLATION_SRC => "another program has the file open",
         f::COPYENGINE_E_ACCESS_DENIED_SRC => "access to the file is denied",
+        f::COPYENGINE_E_ACCESS_DENIED_DEST => "access to the Recycle Bin is denied",
+        f::COPYENGINE_E_ACCESSDENIED_READONLY => "the file is read-only",
         f::COPYENGINE_E_REQUIRES_ELEVATION => "it needs administrator rights",
-        f::COPYENGINE_E_PATH_NOT_FOUND_SRC => "the file is no longer there",
-        f::COPYENGINE_E_PATH_TOO_DEEP_SRC | f::COPYENGINE_E_RECYCLE_PATH_TOO_LONG => {
-            "its path is too long for the Recycle Bin"
+        f::COPYENGINE_E_USER_CANCELLED | f::COPYENGINE_E_CANCELLED => "it was cancelled",
+        f::COPYENGINE_E_DISK_FULL | f::COPYENGINE_E_DISK_FULL_CLEAN => "the drive is full",
+        f::COPYENGINE_E_INTERNET_ITEM_UNAVAILABLE
+        | f::COPYENGINE_E_INTERNET_ITEM_STORAGE_PROVIDER_ERROR
+        | f::COPYENGINE_E_INTERNET_ITEM_STORAGE_PROVIDER_PAUSED => {
+            "the cloud storage that keeps the file is not available"
         }
+        f::COPYENGINE_E_BLOCKED_BY_EDP_POLICY | f::COPYENGINE_E_BLOCKED_BY_DLP_POLICY => {
+            "a policy on this PC does not allow it"
+        }
+        f::COPYENGINE_E_PATH_NOT_FOUND_SRC => "the file is no longer there",
+        f::COPYENGINE_E_PATH_TOO_DEEP_SRC
+        | f::COPYENGINE_E_PATH_TOO_DEEP_DEST
+        | f::COPYENGINE_E_RECYCLE_PATH_TOO_LONG => "its path is too long for the Recycle Bin",
         f::COPYENGINE_E_RECYCLE_SIZE_TOO_BIG => "the file is too large for the Recycle Bin",
         f::COPYENGINE_E_RECYCLE_FORCE_NUKE | f::COPYENGINE_E_RECYCLE_BIN_NOT_FOUND => {
             "this drive's Recycle Bin is not available"
@@ -168,14 +203,51 @@ mod tests {
     #[test]
     fn the_shells_own_codes_are_told_in_words_and_others_by_the_system() {
         use windows::Win32::{
-            Foundation::E_ACCESSDENIED, UI::Shell::COPYENGINE_E_SHARING_VIOLATION_SRC,
+            Foundation::E_ACCESSDENIED,
+            UI::Shell::{
+                COPYENGINE_E_CANCELLED, COPYENGINE_E_DISK_FULL, COPYENGINE_E_PROPERTIES_LOSS,
+                COPYENGINE_E_SHARING_VIOLATION_SRC,
+            },
         };
         let say = |c: HRESULT| reason(&Error::from(c));
         assert_eq!(
             say(COPYENGINE_E_SHARING_VIOLATION_SRC),
             "another program has the file open"
         );
+        assert_eq!(say(COPYENGINE_E_DISK_FULL), "the drive is full");
+        assert_eq!(say(COPYENGINE_E_CANCELLED), "it was cancelled");
+        assert_eq!(
+            say(COPYENGINE_E_PROPERTIES_LOSS),
+            "the system could not move it to the Recycle Bin (0x80270030)"
+        );
         assert!(say(E_ACCESSDENIED).contains("0x80070005"));
+    }
+
+    /// The whole way but the move itself: COM, the shell's reading of the name, and its answer.
+    #[test]
+    fn the_shell_finds_the_very_file_and_nothing_is_moved() {
+        let file = std::env::temp_dir().join(format!(
+            "mdshared recycle ş [1] %41 {}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&file, b"x").unwrap();
+        let name = plain(&std::fs::canonicalize(&file).unwrap()).unwrap();
+        let mut other = name.clone();
+        other.push(u16::from(b'x'));
+        let asked = name.clone();
+        let (found, missing) = std::thread::spawn(move || {
+            (
+                with_com(|| path_of(&find(&asked)?).map_err(|e| reason(&e))),
+                with_com(|| find(&other).map(drop)),
+            )
+        })
+        .join()
+        .unwrap();
+        let kept = std::fs::read(&file);
+        let _ = std::fs::remove_file(&file);
+        assert!(same_name(&found.unwrap(), &name));
+        assert!(missing.is_err());
+        assert_eq!(kept.unwrap(), b"x");
     }
 
     #[test]

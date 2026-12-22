@@ -5,18 +5,42 @@
 //! Only the home's own Trash, and only by a rename: [`super::recycle_refusal`] has already refused
 //! a file on another drive. The time of the deletion is not written, as the toolkit has no local
 //! time; file managers then show none.
+//!
+//! On a network drive a rename can take place and still answer with an error, when the server's
+//! answer is lost. What is in the Trash by then is the only copy of the file, so nothing is
+//! removed from it unless the error shows that nothing moved. At worst an empty file stays there.
 
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 
 /// Names tried for a file whose name is taken in the Trash.
 const TRIES: u32 = 100_000;
 
+/// Why one name in the Trash did not do.
+enum Failed {
+    /// Another file has it.
+    Taken,
+    /// The file was not moved.
+    No(io::Error),
+    /// The system reported an error, and the file may have been moved all the same.
+    Unsure(io::Error),
+}
+
 /// Moves the regular file at `path`, whose folder has no links in its name, into the Trash folder
-/// `bin`, which is made when it is not there. On an error the file is where it was.
+/// `bin`, which is made when it is not there. On an error the file is where it was, or the error
+/// says to look in the Trash.
 pub(super) fn send(path: &Path, bin: &Path) -> io::Result<()> {
+    send_by(path, bin, |from, to| fs::rename(from, to))
+}
+
+/// [`send`] with the rename handed in, so that a test can have one that fails.
+fn send_by(
+    path: &Path,
+    bin: &Path,
+    rename: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "the file has no name"))?;
@@ -44,14 +68,24 @@ pub(super) fn send(path: &Path, bin: &Path) -> io::Result<()> {
         };
         let written = file.write_all(text.as_bytes());
         drop(file);
-        let moved = written.and_then(|()| move_new(path, &files.join(own)));
+        let moved = written
+            .map_err(Failed::No)
+            .and_then(|()| move_new(path, &files.join(own), &rename));
         match moved {
             Ok(()) => return Ok(()),
-            Err(e) => {
+            // The info file stays: it says where the file belongs, should it be in the Trash.
+            Err(Failed::Unsure(e)) => {
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!("{e}; if the file is gone, look for it in the Trash"),
+                ));
+            }
+            Err(Failed::Taken) => {
                 let _ = fs::remove_file(&info_path);
-                if e.kind() != ErrorKind::AlreadyExists {
-                    return Err(e);
-                }
+            }
+            Err(Failed::No(e)) => {
+                let _ = fs::remove_file(&info_path);
+                return Err(e);
             }
         }
     }
@@ -62,11 +96,46 @@ pub(super) fn send(path: &Path, bin: &Path) -> io::Result<()> {
 
 /// Renames `from` to `to`, which must not be there. A rename alone would write over a file there,
 /// so an empty one takes the place first.
-fn move_new(from: &Path, to: &Path) -> io::Result<()> {
-    drop(OpenOptions::new().write(true).create_new(true).open(to)?);
-    fs::rename(from, to).inspect_err(|_| {
-        let _ = fs::remove_file(to);
-    })
+fn move_new(
+    from: &Path,
+    to: &Path,
+    rename: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<(), Failed> {
+    let len = fs::symlink_metadata(from).map_err(Failed::No)?.len();
+    match OpenOptions::new().write(true).create_new(true).open(to) {
+        Ok(empty) => drop(empty),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(Failed::Taken),
+        Err(e) => return Err(Failed::No(e)),
+    }
+    let Err(e) = rename(from, to) else {
+        return Ok(());
+    };
+    // Errors that come before anything is moved: `to` is still the empty file made above. Any
+    // other says nothing about `to`, and a look at it does not settle it either, as a network
+    // drive may answer from memory.
+    match e.kind() {
+        ErrorKind::CrossesDevices => {
+            let _ = fs::remove_file(to);
+            return Err(Failed::No(io::Error::new(
+                e.kind(),
+                "the Trash is on another drive or mount than the file",
+            )));
+        }
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+            let _ = fs::remove_file(to);
+            return Err(Failed::No(e));
+        }
+        _ => {}
+    }
+    let gone = fs::symlink_metadata(from).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+    let arrived = File::open(to)
+        .and_then(|f| f.metadata())
+        .is_ok_and(|m| m.len() > 0 || len == 0);
+    if gone && arrived {
+        Ok(())
+    } else {
+        Err(Failed::Unsure(e))
+    }
 }
 
 /// The path as the info file has it: every byte but `/` and the characters a web address leaves
@@ -177,6 +246,51 @@ mod tests {
         let (path, not_a_folder) = (f.file("a.md", "x"), f.file("flat", ""));
         assert!(send(&path, &not_a_folder).is_err());
         assert!(path.exists());
+        // The system refuses before it moves anything.
+        for kind in [
+            ErrorKind::CrossesDevices,
+            ErrorKind::PermissionDenied,
+            ErrorKind::ReadOnlyFilesystem,
+        ] {
+            let e = send_by(&path, &bin, |_, _| Err(kind.into())).unwrap_err();
+            assert_eq!(e.kind(), kind);
+            assert!(f.names("files").is_empty() && f.names("info").is_empty());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "x");
+        }
+    }
+
+    #[test]
+    fn a_file_that_moved_in_spite_of_an_error_is_kept_and_counts_as_moved() {
+        for text in ["the only copy", ""] {
+            let f = Folder::new(&format!("moved{}", text.len()));
+            let (path, bin) = (f.file("a.md", text), f.0.join("bin"));
+            send_by(&path, &bin, |from, to| {
+                fs::rename(from, to)?;
+                Err(ErrorKind::NotFound.into())
+            })
+            .unwrap();
+            assert!(!path.exists());
+            assert_eq!(fs::read_to_string(bin.join("files/a.md")).unwrap(), text);
+            assert_eq!(f.names("info"), ["a.md.trashinfo"]);
+        }
+    }
+
+    #[test]
+    fn an_error_that_leaves_it_open_removes_nothing() {
+        let f = Folder::new("unsure");
+        let (path, bin) = (f.file("a.md", "x"), f.0.join("bin"));
+        let e = send_by(&path, &bin, |_, _| Err(ErrorKind::TimedOut.into())).unwrap_err();
+        assert!(e.to_string().ends_with("look for it in the Trash"), "{e}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "x");
+        assert_eq!(f.names("files"), ["a.md"]);
+        assert_eq!(f.names("info"), ["a.md.trashinfo"]);
+        // The file seems to be in both places: neither is touched.
+        let e = send_by(&path, &bin, |from, to| {
+            fs::copy(from, to)?;
+            Err(ErrorKind::TimedOut.into())
+        });
+        assert!(e.is_err() && path.exists());
+        assert_eq!(fs::read_to_string(bin.join("files/a.md.2")).unwrap(), "x");
     }
 
     #[test]

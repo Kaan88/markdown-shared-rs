@@ -54,7 +54,8 @@ pub fn recycle_refusal(path: &Path) -> Option<BinRefusal> {
 }
 
 /// Puts the file at `path` in the Recycle Bin. `Err` says why it did not go; the file is then
-/// where it was. Only a regular file is taken, and only where [`recycle_refusal`] has nothing
+/// where it was. (On Linux a network drive may lose the answer to a move that took place: the
+/// text then says to look in the Trash.) Only a regular file is taken, and only where [`recycle_refusal`] has nothing
 /// against it. It returns once the file is no longer at `path`.
 pub fn recycle(path: &Path) -> Result<(), String> {
     if let Some(no) = recycle_refusal(path) {
