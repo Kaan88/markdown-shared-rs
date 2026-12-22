@@ -262,7 +262,8 @@ pub struct Screen {
     col: usize,
     /// A character was written in the last column: the next one wraps first.
     pending: bool,
-    /// The same without autowrap: where the cursor stayed on the character it wrote.
+    /// The same when nothing is to wrap (without autowrap, or after a resize): where the cursor
+    /// stayed on the character it wrote. Any move of the cursor clears it.
     stuck: Option<(usize, usize)>,
     /// The last thing printed was a zero-width joiner: the next character may join too.
     joiner: bool,
@@ -564,6 +565,10 @@ impl Screen {
             return;
         }
         let alt = self.modes.alt_screen;
+        // The last cell of the character a mark would join.
+        let written = self
+            .before_cursor()
+            .map(|col| col + usize::from(self.grid[self.row].cell(col).width == 2));
         let mut row = self.row;
         let off = fit_rows(&mut self.grid, rows, cols, &mut row);
         self.row = row;
@@ -596,6 +601,7 @@ impl Screen {
         self.row = self.row.min(rows - 1);
         self.col = self.col.min(cols - 1);
         self.pending = false;
+        self.stuck = (written == Some(self.col)).then_some((self.row, self.col));
         self.dirty = vec![true; rows];
     }
 
@@ -669,10 +675,16 @@ impl Screen {
         }
     }
 
+    /// The cursor no longer stands on a character it wrote in the last column.
+    fn leave_edge(&mut self) {
+        self.pending = false;
+        self.stuck = None;
+    }
+
     fn goto(&mut self, row: usize, col: usize) {
         self.row = row.min(self.rows - 1);
         self.col = col.min(self.cols - 1);
-        self.pending = false;
+        self.leave_edge();
     }
 
     /// To the row a program calls `row` (from 1), which in origin mode counts from the region's
@@ -689,7 +701,7 @@ impl Screen {
     fn up(&mut self, n: usize) {
         let stop = if self.row >= self.top { self.top } else { 0 };
         self.row = self.row.saturating_sub(n).max(stop);
-        self.pending = false;
+        self.leave_edge();
     }
 
     fn down(&mut self, n: usize) {
@@ -699,7 +711,7 @@ impl Screen {
             self.rows - 1
         };
         self.row = self.row.saturating_add(n).min(stop);
-        self.pending = false;
+        self.leave_edge();
     }
 
     fn tab(&mut self) {
@@ -719,7 +731,7 @@ impl Screen {
             }
         }
         self.col = c;
-        self.pending = false;
+        self.leave_edge();
     }
 
     fn erase(&mut self, row: usize, a: usize, b: usize) {
@@ -740,7 +752,7 @@ impl Screen {
     fn wrap(&mut self) {
         self.grid[self.row].wrapped = true;
         self.col = 0;
-        self.pending = false;
+        self.leave_edge();
         self.index();
     }
 
@@ -773,7 +785,7 @@ impl Screen {
                 self.col = self.cols - 2;
             }
         }
-        self.pending = false;
+        self.leave_edge();
         let (row, col, blank) = (self.row, self.col, self.blank());
         let cell = Cell {
             ch: c,
@@ -820,11 +832,11 @@ impl Screen {
             0x07 => self.bell = true,
             0x08 => {
                 self.col = self.col.saturating_sub(1);
-                self.pending = false;
+                self.leave_edge();
             }
             0x09 => self.tab(),
             0x0A..=0x0C => {
-                self.pending = false;
+                self.leave_edge();
                 self.index();
                 if self.modes.newline {
                     self.col = 0;
@@ -832,7 +844,7 @@ impl Screen {
             }
             0x0D => {
                 self.col = 0;
-                self.pending = false;
+                self.leave_edge();
             }
             0x0E => self.shift = 1,
             0x0F => self.shift = 0,
@@ -886,7 +898,7 @@ impl Screen {
             self.grid = main;
         }
         self.modes.alt_screen = on;
-        self.pending = false;
+        self.leave_edge();
         self.dirty.fill(true);
     }
 }

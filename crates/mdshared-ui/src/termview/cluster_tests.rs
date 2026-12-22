@@ -8,7 +8,7 @@ use mdshared_text::Bitmap;
 
 const COLS: usize = 6;
 
-/// `text` on a row of six cells: the picture, and how many shapes the font keeps.
+/// The picture of `text` on a row of six cells.
 fn drawn(font: &mut CellFont, text: &str) -> Bitmap {
     let m = Metrics::fixed(14.0, 1.0, 9.0, 18.0);
     let mut s = Screen::new(COLS, 1, 0);
@@ -73,6 +73,30 @@ fn joined_emoji_stay_in_their_two_cells_whether_the_fonts_have_the_picture_or_no
 }
 
 #[test]
+fn a_letter_with_a_sign_beside_it_is_drawn_smaller_and_not_over_its_neighbours() {
+    let mut font = CellFont::new();
+    // Tamil and Bengali `kaa`, two and nearly three cells wide, in the third cell of nine pixels.
+    for text in ["\u{b95}\u{bbe}", "\u{995}\u{9be}"] {
+        let b = drawn(&mut font, &format!("  {text}"));
+        let back = drawn(&mut font, "");
+        let columns: Vec<usize> = (0..54)
+            .filter(|x| {
+                (0..18).any(|y| {
+                    let o = (y * 54 + x) * 4;
+                    b.pixels[o..o + 3] != back.pixels[o..o + 3]
+                })
+            })
+            .collect();
+        assert!(!columns.is_empty());
+        // Not half a cell over on either side.
+        assert!(
+            columns.iter().all(|x| (18 - 4..27 + 4).contains(x)),
+            "{text:?} in {columns:?}"
+        );
+    }
+}
+
+#[test]
 fn characters_with_marks_are_shaped_once_and_counted() {
     let mut font = CellFont::new();
     let before = font.shaped_len();
@@ -89,7 +113,7 @@ fn characters_with_marks_are_shaped_once_and_counted() {
 #[test]
 #[ignore]
 fn cluster_sheet() {
-    // Each text with the cells that fill it up to 24.
+    // Each is filled up to 24 cells.
     let lines = [
         "cafe\u{301} n\u{303} o\u{308} a\u{323}\u{302}",
         "\u{e01}\u{e34}\u{e19}\u{e02}\u{e49}\u{e32}\u{e27} \u{995}\u{9c1} \u{915}\u{94d}\u{937}",
@@ -97,6 +121,8 @@ fn cluster_sheet() {
         "\u{1f44d}\u{1f44d}\u{1f3fd}\u{1f44d}\u{1f3ff}",
         "\u{2764} \u{2764}\u{fe0f} \u{1f5a5} \u{1f5a5}\u{fe0f} 1\u{fe0f}\u{20e3}",
         "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{2764}\u{fe0f}\u{200d}\u{1f525} \u{1f469}\u{1f3fd}\u{200d}\u{1f4bb}",
+        "\u{1f937}\u{200d}\u{2642}\u{fe0f}\u{1f468}\u{200d}\u{2695}\u{fe0f}\u{1f3f4}\u{200d}\u{2620}\u{fe0f}\u{1f3f3}\u{fe0f}\u{200d}\u{26a7}\u{fe0f}\u{1f441}\u{fe0f}\u{200d}\u{1f5e8}\u{fe0f}",
+        "a\u{1ab0}b a\u{20dd}b \u{995}\u{9be} \u{b95}\u{bbe} \u{995}\u{995} \u{b95}\u{b95}",
     ];
     for (scale, file) in [(1.0, "clusters.png"), (1.5, "clusters-150.png")] {
         let mut font = CellFont::new();

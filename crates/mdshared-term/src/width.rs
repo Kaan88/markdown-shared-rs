@@ -18,6 +18,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 pub(crate) const ZWJ: char = '\u{200D}';
 /// Asks for the emoji form of the character before it.
 const VS16: char = '\u{FE0F}';
+/// The most bytes that join one character. A family of four with skin tones takes 37.
+pub(crate) const MAX_MARKS: usize = 64;
 
 /// The cells `c` takes on a terminal when it stands by itself: 0, 1 or 2. ASCII is answered
 /// without a search, its controls as 1 (a screen never prints them); the other controls are 0.
@@ -30,17 +32,35 @@ pub fn char_width(c: char) -> u8 {
 
 /// The cells a string takes: the sum over its characters, where a character that joins the one
 /// before it (a combining mark, a skin tone, the next emoji after a zero-width joiner) adds
-/// nothing, and one asked for in its emoji form takes two.
+/// nothing, and one asked for in its emoji form takes two. It goes by the rules of the
+/// [`Screen`](crate::Screen), one character at a time, also in what a character keeps of a long
+/// run of marks, so its time grows with the length of the string only.
 pub fn str_width(s: &str) -> usize {
-    let (mut total, mut start, mut width) = (0, 0, 0u8);
-    for (i, c) in s.char_indices() {
-        match joined(&s[start..i], width, c) {
-            Some(w) => width = w,
-            None => {
-                total += width as usize;
-                (start, width) = (i, char_width(c));
-            }
+    let (mut total, mut width, mut joiner) = (0, 0u8, false);
+    let (mut cluster, mut first) = (String::new(), 0);
+    for c in s.chars() {
+        let own = char_width(c);
+        let after_joiner = std::mem::take(&mut joiner);
+        if own == 0 && cluster.is_empty() {
+            continue;
         }
+        if (own == 0 || after_joiner || is_skin_tone(c))
+            && let Some(w) = joined(&cluster, width, c)
+        {
+            if own == 0 && !is_kept(&cluster, c) {
+                continue;
+            }
+            joiner = c == ZWJ;
+            if cluster.len() - first + c.len_utf8() <= MAX_MARKS {
+                cluster.push(c);
+            }
+            width = w;
+            continue;
+        }
+        total += width as usize;
+        cluster.clear();
+        cluster.push(c);
+        (width, first) = (own, c.len_utf8());
     }
     total + width as usize
 }
@@ -57,14 +77,8 @@ pub(crate) fn joined(cluster: &str, width: u8, c: char) -> Option<u8> {
         return None;
     }
     let own = char_width(c);
-    let together = || {
-        let mut s = String::with_capacity(cluster.len() + 4);
-        s.push_str(cluster);
-        s.push(c);
-        s.width()
-    };
     if own == 0 {
-        return Some(if c == VS16 && width == 1 && together() == 2 {
+        return Some(if c == VS16 && width == 1 && emoji_form(cluster, c) == 2 {
             2
         } else {
             width
@@ -72,11 +86,36 @@ pub(crate) fn joined(cluster: &str, width: u8, c: char) -> Option<u8> {
     }
     // Only an emoji sequence makes one of two characters that each take room; the crate also
     // counts some letters together (Arabic lam and alef), which programs do not.
-    if !is_skin_tone(c) && !cluster.ends_with(ZWJ) {
-        return None;
+    let Some(before) = cluster.strip_suffix(ZWJ) else {
+        return (is_skin_tone(c) && emoji_form(cluster, c) < cluster.width() + own as usize)
+            .then_some(2);
+    };
+    // The emoji before the joiner decides, not all that came before it. A symbol of one cell (the
+    // signs for man and woman, the arrows, the heart) is an emoji there only by the selector that
+    // follows it, which has not come yet or was left out: it is counted as if it were there.
+    let last = before.rsplit(ZWJ).next().unwrap_or_default();
+    let mut pair = String::with_capacity(last.len() + 12);
+    pair.push_str(last);
+    if last.width() == 1 && !last.is_ascii() {
+        pair.push(VS16);
     }
-    let both = together();
-    (both < cluster.width() + own as usize).then(|| width.max(both.min(2) as u8))
+    pair.push(ZWJ);
+    pair.push(c);
+    if own == 1 {
+        if c.is_ascii() {
+            return None;
+        }
+        pair.push(VS16);
+    }
+    (pair.width() == 2).then_some(2)
+}
+
+/// The cells the crate counts for `cluster` and `c` after it.
+fn emoji_form(cluster: &str, c: char) -> usize {
+    let mut s = String::with_capacity(cluster.len() + 4);
+    s.push_str(cluster);
+    s.push(c);
+    s.width()
 }
 
 /// Whether a character of no width is worth keeping on the cluster it joins. Direction marks,
@@ -178,9 +217,58 @@ mod tests {
             ("a\u{200d}b", 2),     // a joiner between letters
             ("\u{301}a", 1),       // a mark with nothing before it
             ("\u{1f3fd}", 2),
+            ("\u{1f467}\u{200d}1", 3), // a joiner before a digit, a letter, a wide letter
+            ("\u{1f467}\u{200d}\u{e9}", 3),
+            ("\u{1f467}\u{200d}\u{6f22}", 4),
+            ("a\u{200d}\u{2642}\u{fe0f}", 3), // and a sign joined to a letter
+            ("\u{6f22}\u{200d}\u{2642}", 3),
         ] {
             assert_eq!(str_width(s), want, "{s:?} {}", s.escape_unicode());
         }
+    }
+
+    /// One or more of every kind in Unicode's list of joined emoji, by the part that is a symbol
+    /// of one cell by itself. Each takes two cells, with its selectors and without.
+    #[test]
+    fn joined_emoji_with_signs_for_parts_are_one_character() {
+        for s in [
+            "\u{1f937}\u{200d}\u{2642}\u{fe0f}",          // man shrugging
+            "\u{1f937}\u{1f3fd}\u{200d}\u{2640}\u{fe0f}", // woman, with a skin tone
+            "\u{1f468}\u{200d}\u{2695}\u{fe0f}",          // health worker
+            "\u{1f469}\u{200d}\u{2696}\u{fe0f}",          // judge
+            "\u{1f9d1}\u{200d}\u{2708}\u{fe0f}",          // pilot
+            "\u{1f3f4}\u{200d}\u{2620}\u{fe0f}",          // pirate flag
+            "\u{1f3f3}\u{fe0f}\u{200d}\u{26a7}\u{fe0f}",  // transgender flag
+            "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}",         // rainbow flag
+            "\u{1f43b}\u{200d}\u{2744}\u{fe0f}",          // polar bear
+            "\u{1f636}\u{200d}\u{1f32b}\u{fe0f}",         // face in clouds
+            "\u{1f441}\u{fe0f}\u{200d}\u{1f5e8}\u{fe0f}", // eye in a speech bubble
+            "\u{1f575}\u{fe0f}\u{200d}\u{2642}\u{fe0f}",  // detective
+            "\u{26f9}\u{1f3fe}\u{200d}\u{2640}\u{fe0f}",  // a ball, a skin tone, a sign
+            "\u{1f642}\u{200d}\u{2194}\u{fe0f}",          // shaking head
+            "\u{1f3c3}\u{1f3fd}\u{200d}\u{2640}\u{fe0f}\u{200d}\u{27a1}\u{fe0f}", // runner, right
+            "\u{26d3}\u{fe0f}\u{200d}\u{1f4a5}",          // broken chain
+            "\u{1f469}\u{200d}\u{2764}\u{fe0f}\u{200d}\u{1f48b}\u{200d}\u{1f468}", // kiss
+            "\u{1f9d1}\u{1f3fb}\u{200d}\u{1f91d}\u{200d}\u{1f9d1}\u{1f3ff}", // holding hands
+        ] {
+            assert_eq!(str_width(s), 2, "{s:?} {}", s.escape_unicode());
+            let bare = s.replace(VS16, "");
+            assert_eq!(str_width(&bare), 2, "{}", bare.escape_unicode());
+            // What comes after it is a character of its own.
+            assert_eq!(str_width(&format!("{s}{s}a")), 5, "{}", s.escape_unicode());
+        }
+    }
+
+    #[test]
+    fn a_long_run_of_marks_is_counted_in_the_time_its_length_asks() {
+        // Millions of steps; were each to read all before it, this would take hours.
+        for unit in ["\u{fe0f}", "\u{301}"] {
+            let s = format!("\u{1f469}{}", unit.repeat(1_000_000));
+            assert_eq!(str_width(&s), 2, "{}", unit.escape_unicode());
+        }
+        // Past the most one character keeps, the next emoji starts another.
+        let s = format!("\u{1f469}{}", "\u{200d}\u{1f469}".repeat(1_000_000));
+        assert!((4..2_000_000).contains(&str_width(&s)));
     }
 
     #[test]

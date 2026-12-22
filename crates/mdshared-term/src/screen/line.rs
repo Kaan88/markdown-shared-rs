@@ -5,6 +5,7 @@
 //! cells, by column, and every change of the cells goes through here so that the two agree.
 
 use super::Cell;
+use crate::width::MAX_MARKS;
 
 /// One line of the grid or of the scrollback.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -15,9 +16,6 @@ pub struct Line {
     /// no column twice, none of a spacer, no text empty. Most lines have none.
     marks: Vec<(usize, String)>,
 }
-
-/// The most bytes that join one character. A family of four with skin tones takes 37.
-const MAX_MARKS: usize = 64;
 
 impl Line {
     pub(super) fn blank(cols: usize, fill: Cell) -> Line {
@@ -104,9 +102,9 @@ impl Line {
 
     /// Forgets what joined the characters of the columns `a..b`, which are written over.
     pub(super) fn drop_marks(&mut self, a: usize, b: usize) {
-        if !self.marks.is_empty() {
-            self.marks.retain(|m| !(a..b).contains(&m.0));
-        }
+        let from = self.marks.partition_point(|m| m.0 < a);
+        let to = from + self.marks[from..].partition_point(|m| m.0 < b);
+        self.marks.drain(from..to);
     }
 
     /// Opens `n` cells of `blank` at `col`; the rest moves right and what passes the edge is

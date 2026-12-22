@@ -18,7 +18,7 @@ already used).
 | `mdshared_ui::slider` | `Scale::Db` is for a gain: the track is linear in decibels over 60 dB, with the minimum of the slider (silence) at the bottom. The marks without an end ask the animator for a value that never arrives, so they move while drawn and the window sleeps when they are not |
 | `mdshared_ui::commands` | Ids are `u32` (as in `palette::Entry`), names are the stable keys of the settings file (`key.<name>=<shortcuts>`), only overrides are written, unknown names in the file are kept and written back |
 | `mdshared_app::pool` | Work is replaced by key while queued, ordered by priority, and dropped or discarded by generation. A panic loses one result and is counted. Dropping the pool does not wait for running work |
-| `mdshared-term` | Parser and screen are apart (`Perform`). No reflow on resize; zero-width characters are dropped; widths come from a small hand-written table. The crate doc lists the gaps |
+| `mdshared-term` | Parser and screen are apart (`Perform`). No reflow on resize; zero-width characters were dropped and widths came from a small hand-written table until [T4](t4-terminal-clusters.md). The crate doc lists the gaps |
 
 Run on Windows: the unit tests of every crate, clippy with warnings as errors, and those of
 the `recycle` feature. Sheets were rendered and looked at once at scale 1:

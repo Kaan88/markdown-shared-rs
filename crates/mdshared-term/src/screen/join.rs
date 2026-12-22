@@ -8,7 +8,7 @@ use crate::width::{ZWJ, is_kept, joined};
 impl Screen {
     /// The column of the character just before the cursor, on the cursor's row: the one written
     /// last, when the cursor has not moved. `None` at the start of a row.
-    fn before_cursor(&self) -> Option<usize> {
+    pub(super) fn before_cursor(&self) -> Option<usize> {
         // In the last column the cursor stays on the character it wrote.
         let on_it = self.pending || self.stuck == Some((self.row, self.col));
         let col = if on_it {
@@ -135,9 +135,45 @@ mod tests {
         assert_eq!(fed(3, 2, "a漢\u{e0100}").row_text(0), "a漢\u{e0100}");
         let s = fed(3, 2, "\x1b[?7labe\u{301}");
         assert_eq!((s.row_text(0).as_str(), at(&s)), ("abe\u{301}", (0, 2)));
-        // A cursor put on the last column stands behind the one before.
+        // A cursor put on the last column stands behind the one before, also when the one on
+        // it was written last.
         let s = fed(3, 2, "ab\x1b[1;3H\u{301}");
         assert_eq!(s.row_text(0), "ab\u{301}");
+        for wrap in ["\x1b[?7h", "\x1b[?7l"] {
+            for back in ["\r\x1b[1;4H", "\x1b[1;4H", "\x1b[A", "\x08\x1b[C"] {
+                let s = fed(4, 1, &format!("{wrap}wxyz{back}\u{301}"));
+                assert_eq!(s.row_text(0), "wxy\u{301}z", "{wrap:?} {back:?}");
+            }
+        }
+        // Switching autowrap does not move it.
+        for modes in ["\x1b[?7l", "\x1b[?7l\x1b[?7h"] {
+            assert_eq!(
+                fed(4, 1, &format!("wxyz{modes}\u{301}")).row_text(0),
+                "wxyz\u{301}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mark_finds_its_character_after_a_resize() {
+        for (from, to, text) in [
+            (3, 6, "abc"),
+            (6, 3, "abc"),
+            (3, 6, "a漢"),
+            (6, 3, "a漢"),
+            (6, 5, "abc"),
+        ] {
+            let mut s = fed(from, 1, text);
+            s.resize(to, 1);
+            s.feed("\u{301}".as_bytes());
+            assert_eq!(s.row_text(0), format!("{text}\u{301}"), "{from} to {to}");
+            check(&s);
+        }
+        // Once the cursor has moved, it stands where it stands.
+        let mut s = fed(3, 1, "abc");
+        s.resize(6, 1);
+        s.feed("\x1b[1;3H\u{301}".as_bytes());
+        assert_eq!(s.row_text(0), "ab\u{301}c");
     }
 
     #[test]
@@ -149,6 +185,10 @@ mod tests {
             "\u{2764}\u{fe0f}\u{200d}\u{1f525}",
             "1\u{fe0f}\u{20e3}",
             "\u{1f3f4}\u{e0067}\u{e0062}\u{e007f}",
+            "\u{1f937}\u{200d}\u{2642}\u{fe0f}",
+            "\u{1f937}\u{200d}\u{2642}",
+            "\u{1f3f3}\u{fe0f}\u{200d}\u{26a7}\u{fe0f}",
+            "\u{1f3f3}\u{200d}\u{26a7}",
         ] {
             let s = fed(8, 1, &format!("{text}|"));
             assert_eq!(s.row_text(0), format!("{text}|"));
@@ -239,6 +279,15 @@ mod tests {
         let s = fed(10, 1, &format!("a{}b", "\u{301}".repeat(10_000)));
         assert_eq!(s.line(0).unwrap().marks(0).len(), 64);
         assert_eq!(at(&s), (0, 2));
+        // The screen and `str_width` start the next character at the same place.
+        for unit in [
+            "\u{200d}\u{1f469}",
+            "\u{301}\u{200d}\u{1f467}",
+            "\u{1f469}\u{200d}",
+        ] {
+            let text = format!("\u{1f469}{}", unit.repeat(50));
+            assert_eq!(at(&fed(300, 1, &text)), (0, str_width(&text)), "{unit:?}");
+        }
     }
 
     /// The screen joins one character at a time; `str_width` counts the whole string. On rows
@@ -262,6 +311,11 @@ mod tests {
             "\u{995}\u{9bf}",
             "\u{644}\u{627}",
             "7\u{fe0f}\u{20e3}",
+            "\u{2642}",
+            "\u{fe0f}",
+            "\u{1f937}\u{200d}\u{2642}\u{fe0f}",
+            "\u{200e}",
+            "\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}\u{200d}",
         ];
         let mut seed = 0x2545_f491u32;
         for round in 0..4000 {
@@ -272,7 +326,16 @@ mod tests {
             }
             let s = fed(200, 1, &text);
             assert_eq!(at(&s), (0, str_width(&text)), "{}", text.escape_unicode());
-            assert_eq!(s.row_text(0), text.trim_end_matches(' '));
+            // The text comes back but for what is dropped: a selector after a selector, direction
+            // marks, and what is past the most a character keeps.
+            let rest = |s: &str| {
+                s.replace(['\u{fe0f}', '\u{200e}'], "")
+                    .trim_end()
+                    .to_string()
+            };
+            if text.split([' ', 'a', '漢']).all(|run| run.len() < 64) {
+                assert_eq!(rest(&s.row_text(0)), rest(&text));
+            }
             check(&s);
         }
     }
