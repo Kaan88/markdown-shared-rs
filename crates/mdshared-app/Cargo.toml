@@ -31,12 +31,13 @@ libc = "=0.2.191"
 # Windows: the unhandled-exception filter of the crash reports; the named mutex, its record (a
 # file mapping), the windows and WM_COPYDATA of `single_mutex`; `NtCreateFile` with a root
 # directory for `runs/confined`; WNet and Shell change notifications for `volumes` (more of the
-# same `windows-sys` crate, no new one).
+# same `windows-sys` crate, no new one), whose window class needs GDI's types.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.59.0", optional = true, features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_WNet",
     "Win32_Security",
     "Win32_Security_Authorization",
