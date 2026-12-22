@@ -195,6 +195,22 @@ mod tests {
             assert_eq!((s.cell(0, 0).width, at(&s)), (2, (0, 3)), "{text:?}");
             check(&s);
         }
+        // Letters with a joiner between them (Sinhala `sri`, Hindi `kssa`) take a cell each, also
+        // when the second one goes to the next line.
+        for (first, second) in [
+            ("\u{dc1}\u{dca}\u{200d}", "\u{dbb}"),
+            ("\u{915}\u{94d}\u{200d}", "\u{937}"),
+        ] {
+            let s = fed(8, 1, &format!("{first}{second}|"));
+            assert_eq!(
+                (s.row_text(0), at(&s)),
+                (format!("{first}{second}|"), (0, 3))
+            );
+            let s = fed(3, 2, &format!("ab{first}{second}"));
+            assert_eq!(s.row_text(0), format!("ab{first}"));
+            assert_eq!((s.row_text(1).as_str(), at(&s)), (second, (1, 1)));
+            check(&s);
+        }
         // A skin tone on what is no emoji, and an emoji after a letter and a joiner, are
         // characters of their own.
         assert_eq!(at(&fed(8, 1, "a\u{1f3fd}")), (0, 3));

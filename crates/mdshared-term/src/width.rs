@@ -90,24 +90,23 @@ pub(crate) fn joined(cluster: &str, width: u8, c: char) -> Option<u8> {
         return (is_skin_tone(c) && emoji_form(cluster, c) < cluster.width() + own as usize)
             .then_some(2);
     };
-    // The emoji before the joiner decides, not all that came before it. A symbol of one cell (the
-    // signs for man and woman, the arrows, the heart) is an emoji there only by the selector that
-    // follows it, which has not come yet or was left out: it is counted as if it were there.
-    let last = before.rsplit(ZWJ).next().unwrap_or_default();
-    let mut pair = String::with_capacity(last.len() + 12);
-    pair.push_str(last);
-    if last.width() == 1 && !last.is_ascii() {
-        pair.push(VS16);
+    // The emoji before the joiner decides, not all that came before it. Both sides have to be
+    // emoji: two letters of one cell also make two, and some scripts put a joiner between letters.
+    let last = as_emoji(before.rsplit(ZWJ).next().unwrap_or_default())?;
+    let next = as_emoji(c.encode_utf8(&mut [0; 4]))?;
+    (format!("{last}{ZWJ}{next}").width() == 2).then_some(2)
+}
+
+/// `s` as an emoji of two cells, or `None` when it is none. A symbol of one cell (the signs for man
+/// and woman, the arrows, the heart) is one only by the selector that follows it, which may not
+/// have come yet or was left out: it is given one. ASCII, of which the digits have such a form for
+/// the keycaps, is none.
+fn as_emoji(s: &str) -> Option<String> {
+    let mut emoji = s.to_string();
+    if s.width() == 1 && !s.is_ascii() {
+        emoji.push(VS16);
     }
-    pair.push(ZWJ);
-    pair.push(c);
-    if own == 1 {
-        if c.is_ascii() {
-            return None;
-        }
-        pair.push(VS16);
-    }
-    (pair.width() == 2).then_some(2)
+    (emoji.width() == 2).then_some(emoji)
 }
 
 /// The cells the crate counts for `cluster` and `c` after it.
@@ -256,6 +255,32 @@ mod tests {
             assert_eq!(str_width(&bare), 2, "{}", bare.escape_unicode());
             // What comes after it is a character of its own.
             assert_eq!(str_width(&format!("{s}{s}a")), 5, "{}", s.escape_unicode());
+        }
+    }
+
+    /// Sinhala and Hindi put the joiner between letters in everyday words.
+    #[test]
+    fn letters_around_a_joiner_stay_characters_of_their_own() {
+        for (s, want) in [
+            (
+                "\u{dbd}\u{d9a}\u{dca}\u{200d}\u{dc2}\u{dca}\u{200d}\u{dba}\u{dba}",
+                5,
+            ),
+            ("\u{dc1}\u{dca}\u{200d}\u{dbb}", 2),
+            ("\u{915}\u{94d}\u{200d}\u{937}\u{94d}\u{200d}\u{92f}", 3),
+            ("\u{e9}\u{200d}\u{e9}\u{200d}\u{e9}", 3),
+            ("\u{2500}\u{200d}\u{2500}", 2),
+            ("a\u{200d}\u{e9}", 2),
+        ] {
+            assert_eq!(str_width(s), want, "{}", s.escape_unicode());
+        }
+        // No character at all joins a letter behind a joiner.
+        for c in (0..=0x10_ffffu32).filter_map(char::from_u32) {
+            if char_width(c) > 0 {
+                for before in ["\u{e9}\u{200d}", "\u{915}\u{94d}\u{200d}"] {
+                    assert_eq!(joined(before, 1, c), None, "{:x}", c as u32);
+                }
+            }
         }
     }
 

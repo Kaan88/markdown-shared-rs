@@ -18,15 +18,17 @@ Decisions:
 - **Signs joined to an emoji.** In a shrugging man, a health worker or a pirate flag the part after
   the joiner is a symbol of one cell (the sign for man, for instance), made an emoji only by the
   `U+FE0F` after it. It joins when it arrives, without waiting for the selector, so the forms
-  written without one take two cells as well. ASCII never joins.
+  written without one take two cells as well. Only emoji join: letters with a joiner between them,
+  as in Sinhala and Hindi, stay characters of their own.
 - **The last column.** A mark joins the character the cursor stands on only while the cursor has
   not moved since writing it. A resize keeps that; any cursor move ends it.
 - **What is dropped.** Direction marks, zero-width spaces, stray tags and repeated variation
   selectors, which a copy would carry along unseen. A character keeps at most 64 bytes of marks.
 - **Drawing.** The cluster is shaped as a whole and kept like a single character. Joined emoji
   the fonts have no single picture for would run over the neighbours, so only the first is drawn.
-  A mark that is in no font is left out. Any other cluster over 1.6 times its cells wide (a letter
-  with a vowel sign beside it) is drawn smaller.
+  A mark that is in no font is left out. Any other cluster that its marks make wider than 1.6
+  times its cells (a letter with a vowel sign beside it) is drawn smaller; a letter that is that
+  wide by itself keeps its size.
 
 Known limits:
 

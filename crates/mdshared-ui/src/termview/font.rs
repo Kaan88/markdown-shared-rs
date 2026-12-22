@@ -29,7 +29,7 @@ pub const MAX_SHAPED: usize = 4096;
 const GLYPH_CACHE: usize = 4 << 20;
 
 /// How many times its cells wide a character with marks may be drawn. The letters of some
-/// scripts are half as wide again as a cell by themselves, and are left so.
+/// scripts are half as wide again as a cell by themselves, or more, and are left so.
 const MAX_SPAN: f32 = 1.6;
 
 /// One character laid out by itself, with what placing it in a cell needs.
@@ -314,8 +314,8 @@ impl CellFont {
     ///
     /// Marks must not cost the neighbours their place. Joined emoji the fonts have no single
     /// picture for come out side by side; then the first one is drawn alone, as is a character
-    /// whose mark no font has. Any other that is too wide with its marks (a letter with a vowel
-    /// sign beside it) is drawn smaller.
+    /// whose mark no font has. Any other that its marks make too wide (a letter with a vowel sign
+    /// beside it) is drawn smaller.
     #[allow(clippy::too_many_arguments)] // drawing call: a place plus a style
     pub(super) fn draw(
         &mut self,
@@ -333,15 +333,25 @@ impl CellFont {
             None
         } else {
             let key = self.cluster(ch, marks, bold, italic, size);
-            let (advance, most) = (self.clusters[&key].advance, span_w as f32 * MAX_SPAN);
-            if self.clusters[&key].missing {
+            let (advance, missing) = (self.clusters[&key].advance, self.clusters[&key].missing);
+            let room = span_w as f32 * MAX_SPAN;
+            // A joiner at the end, or before a mark, is part of how some letters are written.
+            let emoji = marks
+                .split('\u{200D}')
+                .skip(1)
+                .any(|part| part.chars().any(|c| mdshared_term::char_width(c) > 0));
+            if missing {
                 None
-            } else if advance <= most {
+            } else if advance <= room {
                 Some(key)
-            } else if marks.contains('\u{200D}') {
+            } else if emoji {
                 None
             } else {
-                Some(self.cluster(ch, marks, bold, italic, size * most / advance))
+                // A letter that is wide by itself is not made smaller for a mark over or under it.
+                let own = self.shaped(ch, bold, italic, size).advance;
+                let most = room.max(own * 1.1);
+                let size = size * (most / advance).min(1.0);
+                Some(self.cluster(ch, marks, bold, italic, size))
             }
         };
         if cluster.is_none() {

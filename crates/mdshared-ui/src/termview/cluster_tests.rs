@@ -97,6 +97,31 @@ fn a_letter_with_a_sign_beside_it_is_drawn_smaller_and_not_over_its_neighbours()
 }
 
 #[test]
+fn a_mark_that_takes_no_room_does_not_make_a_wide_letter_smaller() {
+    let mut font = CellFont::new();
+    let height = |b: &Bitmap, from: usize| {
+        let ink = |y: usize| {
+            (from * 9..54).any(|x| {
+                let o = (y * 54 + x) * 4;
+                b.pixels[o..o + 3] != b.pixels[(17 * 54 + 53) * 4..][..3]
+            })
+        };
+        (0..18).filter(|y| ink(*y)).count()
+    };
+    // Malayalam and Tamil `nna` with the sign that takes the vowel away, above the letter; and
+    // a letter that ends in a joiner.
+    for (letter, mark) in [
+        ("\u{d23}", "\u{d4d}"),
+        ("\u{ba3}", "\u{bcd}"),
+        ("\u{dc1}", "\u{dca}\u{200d}"),
+    ] {
+        let plain = height(&drawn(&mut font, &format!("  {letter}")), 0);
+        let marked = height(&drawn(&mut font, &format!("  {letter}{mark}")), 0);
+        assert!(marked >= plain, "{letter:?}: {marked} against {plain}");
+    }
+}
+
+#[test]
 fn characters_with_marks_are_shaped_once_and_counted() {
     let mut font = CellFont::new();
     let before = font.shaped_len();
@@ -123,6 +148,7 @@ fn cluster_sheet() {
         "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{2764}\u{fe0f}\u{200d}\u{1f525} \u{1f469}\u{1f3fd}\u{200d}\u{1f4bb}",
         "\u{1f937}\u{200d}\u{2642}\u{fe0f}\u{1f468}\u{200d}\u{2695}\u{fe0f}\u{1f3f4}\u{200d}\u{2620}\u{fe0f}\u{1f3f3}\u{fe0f}\u{200d}\u{26a7}\u{fe0f}\u{1f441}\u{fe0f}\u{200d}\u{1f5e8}\u{fe0f}",
         "a\u{1ab0}b a\u{20dd}b \u{995}\u{9be} \u{b95}\u{bbe} \u{995}\u{995} \u{b95}\u{b95}",
+        "\u{dbd}\u{d9a}\u{dca}\u{200d}\u{dc2}\u{dca}\u{200d}\u{dba}\u{dba} \u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3} \u{915}\u{94d}\u{200d}\u{937} \u{d23}\u{d4d}\u{d23} \u{ba3}\u{bcd}\u{ba3}",
     ];
     for (scale, file) in [(1.0, "clusters.png"), (1.5, "clusters-150.png")] {
         let mut font = CellFont::new();
