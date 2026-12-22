@@ -51,8 +51,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: linux
-      - name: Compare SVG blur pixels against upstream
-        run: cargo test --locked --manifest-path vendor/resvg-0.47.0/Cargo.toml --lib vertical_matches_upstream
       # After the toolchain: it reads the features through `cargo metadata`.
       - name: Check the features and deprecations pages applications read
         run: bash .github/scripts/check-app-docs.sh

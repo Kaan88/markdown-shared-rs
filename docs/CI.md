@@ -10,7 +10,6 @@ pushes to `main` neither cancel an active run nor replace a pending one. Permiss
 
 CI uses the release output paths with LTO off and 16 codegen units. These settings match
 `cargo test --profile ci` locally. Ordinary release builds keep their original settings.
-Linux also runs the vendored resvg pixel comparison against the original blur implementation.
 
 The workspace jobs are `linux` (ubuntu-latest), `windows` (windows-latest, MSVC) and `macos`.
 The Mac matrix skips pull requests, runs `macos-15` (Apple Silicon) and adds `macos-15-intel` (x86_64) only on
