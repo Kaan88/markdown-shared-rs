@@ -12,54 +12,89 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
-/// The options every job shares: system fonts, so SVG text is not blank. Loading fontconfig is the
-/// expensive part of an engine start, so the engine does it once, not once per job.
-pub fn options() -> resvg::usvg::Options<'static> {
-    let mut options = resvg::usvg::Options::default();
-    // A document's SVG is not permission to read another file. The data resolver
-    // remains available for images carried inside the bounded engine request.
-    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    options.fontdb_mut().load_system_fonts();
-    // usvg's default selector falls back to a serif family, which a minimal Linux install may not
-    // have. The viewer's own stack is sans, so retry a missing family with a sans face.
-    options.font_resolver.select_font = Box::new(|font, database| {
-        let default = resvg::usvg::FontResolver::default_font_selector();
-        if let Some(id) = default(font, database) {
-            return Some(id);
-        }
-        let families = [
-            resvg::usvg::fontdb::Family::Name("Noto Sans"),
-            resvg::usvg::fontdb::Family::Name("DejaVu Sans"),
-            resvg::usvg::fontdb::Family::Name("Cantarell"),
-            resvg::usvg::fontdb::Family::Name("Liberation Sans"),
-            resvg::usvg::fontdb::Family::SansSerif,
-        ];
-        let query = resvg::usvg::fontdb::Query {
-            families: &families,
-            weight: resvg::usvg::fontdb::Weight(font.weight()),
-            stretch: resvg::usvg::fontdb::Stretch::Normal,
-            style: resvg::usvg::fontdb::Style::Normal,
+/// What every job shares: the parser's options and the fonts of SVG text. The default has no fonts,
+/// so text is left out; [`options`] has the system's.
+#[derive(Default)]
+pub struct Options {
+    svg: resvg::usvg::Options,
+    fonts: resvg::usvg::FontdbResolver,
+}
+
+impl Options {
+    /// A document's SVG is not permission to read another file. The data resolver remains, for
+    /// images carried inside the bounded engine request.
+    fn resolvers(&self) -> resvg::usvg::Resolvers<'_> {
+        let mut resolvers = resvg::usvg::Resolvers {
+            font: &self.fonts,
+            ..Default::default()
         };
-        database.query(&query)
-    });
-    options
+        resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
+        resolvers
+    }
+}
+
+/// The options with the system's fonts, so SVG text is not blank. Reading the list of fonts is the
+/// expensive part of an engine's work, so it is done once, when the first text asks for a font.
+pub fn options() -> Options {
+    Options {
+        fonts: resvg::usvg::FontdbResolver::new(system_fonts),
+        ..Options::default()
+    }
+}
+
+fn system_fonts() -> resvg::usvg::fontdb::Database {
+    let mut fonts = resvg::usvg::fontdb::Database::new();
+    fonts.load_system_fonts();
+    serif_or_sans(&mut fonts);
+    fonts
+}
+
+/// Text whose family is missing falls back to the serif one, which a minimal Linux install may
+/// not have either. The viewer's own stack is sans, so a sans family stands in for it then.
+fn serif_or_sans(fonts: &mut resvg::usvg::fontdb::Database) {
+    use resvg::usvg::fontdb::{Family, Query};
+    let has = |family| {
+        let query = Query {
+            families: &[family],
+            ..Query::default()
+        };
+        fonts.query(&query).is_some()
+    };
+    if has(Family::Serif) {
+        return;
+    }
+    let sans = fonts.family_name(&Family::SansSerif).to_string();
+    let names = [
+        "Noto Sans",
+        "DejaVu Sans",
+        "Cantarell",
+        "Liberation Sans",
+        &sans,
+    ];
+    if let Some(name) = names.into_iter().find(|name| has(Family::Name(name))) {
+        fonts.set_serif_family(name);
+    }
 }
 
 #[cfg(test)]
 #[test]
 fn default_svg_options_refuse_external_images_but_keep_embedded_data() {
     let options = options();
-    let resolver = &options.image_href_resolver;
+    let resolvers = options.resolvers();
+    let resolver = &resolvers.image_href;
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/md/assets/badge.svg");
     assert!(fixture.is_file());
-    assert!((resolver.resolve_string)(fixture.to_str().unwrap(), &options).is_none());
+    assert!(
+        (resolver.resolve_string)(fixture.to_str().unwrap(), &options.svg, &resolvers).is_none()
+    );
     let badge = include_bytes!("../../../fixtures/md/assets/badge.svg");
     assert!(
         (resolver.resolve_data)(
             "image/svg+xml",
             std::sync::Arc::new(badge.to_vec()),
-            &options
+            &options.svg,
+            &resolvers
         )
         .is_some()
     );
@@ -68,12 +103,21 @@ fn default_svg_options_refuse_external_images_but_keep_embedded_data() {
 /// Renders SVG bytes at their natural size, shrinking to stay under `max_pixels`. A document's
 /// `width`/`height` attributes are honoured by usvg; a viewBox-only document gets its default.
 /// `options` carries the font database, which the engine loads once per process.
-pub fn render_svg(
-    bytes: &[u8],
-    max_pixels: u64,
-    options: &resvg::usvg::Options,
-) -> Result<Image, String> {
+pub fn render_svg(bytes: &[u8], max_pixels: u64, options: &Options) -> Result<Image, String> {
     render_svg_at(bytes, 1.0, max_pixels, options)
+}
+
+/// A length without the last-digit error of usvg's arithmetic. With only a `width` given, usvg
+/// works the height out as `height * width / width`, and 237 can come back as 236.99998, which
+/// rounded down to whole pixels would cost the picture a row. A length within a few steps of an
+/// eighth is taken as that eighth; any other is left as it is.
+fn settled(length: f32) -> f32 {
+    let near = (length * 8.0).round() / 8.0;
+    if (length - near).abs() <= length.abs() * 4.0 * f32::EPSILON {
+        near
+    } else {
+        length
+    }
 }
 
 /// The same rasterizer at a requested scale, for diagrams that should stay crisp when the viewer
@@ -82,16 +126,16 @@ pub fn render_svg_at(
     bytes: &[u8],
     requested_scale: f32,
     max_pixels: u64,
-    options: &resvg::usvg::Options,
+    options: &Options,
 ) -> Result<Image, String> {
     if !requested_scale.is_finite() || requested_scale <= 0.0 {
         return Err("bad render scale".to_string());
     }
     let requested_scale = f64::from(requested_scale.clamp(0.05, 8.0));
-    let tree =
-        resvg::usvg::Tree::from_data(bytes, options).map_err(|e| format!("invalid SVG: {e}"))?;
+    let tree = resvg::usvg::Tree::from_data(bytes, &options.svg, &options.resolvers())
+        .map_err(|e| format!("invalid SVG: {e}"))?;
     let size = tree.size();
-    let (width, height) = (size.width(), size.height());
+    let (width, height) = (settled(size.width()), settled(size.height()));
     if !(width.is_finite() && height.is_finite()) || width <= 0.0 || height <= 0.0 {
         return Err("SVG has no size".to_string());
     }
@@ -135,7 +179,7 @@ pub fn render_mermaid(
     scale: f32,
     dark: bool,
     max_pixels: u64,
-    options: &resvg::usvg::Options,
+    options: &Options,
 ) -> Result<Image, String> {
     let svg = mermaid_page_svg(source, dark)?;
     render_svg_at(svg.as_bytes(), scale, max_pixels, options)
@@ -524,7 +568,7 @@ pub fn render_math(
     font_size: f32,
     color: [u8; 3],
     max_pixels: u64,
-    options: &resvg::usvg::Options,
+    options: &Options,
 ) -> Result<Image, String> {
     use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
     use ratex_types::color::Color;
@@ -614,12 +658,8 @@ mod tests {
 
     #[test]
     fn the_badge_renders_at_its_natural_size() {
-        let image = render_svg(
-            BADGE.as_bytes(),
-            24_000_000,
-            &resvg::usvg::Options::default(),
-        )
-        .expect("the badge renders");
+        let image = render_svg(BADGE.as_bytes(), 24_000_000, &Options::default())
+            .expect("the badge renders");
         assert_eq!((image.width, image.height), (180, 28));
         assert_eq!(image.rgba.len(), 180 * 28 * 4);
         // #0369a1, the bar's fill, somewhere inside the left edge.
@@ -635,14 +675,30 @@ mod tests {
     }
 
     #[test]
+    fn a_height_worked_out_from_the_width_loses_no_row_to_rounding() {
+        for step in 1..400 {
+            let width = 20.0 + step as f32 * 0.37;
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='{width}' viewBox='0 0 {width} 237'/>"
+            );
+            for scale in [1.0, 2.0] {
+                let image =
+                    render_svg_at(svg.as_bytes(), scale, 24_000_000, &Options::default()).unwrap();
+                assert_eq!(image.height, 237 * scale as u32, "width {width}");
+            }
+        }
+        assert_eq!(settled(236.99998), 237.0);
+        assert_eq!(settled(236.9), 236.9);
+        assert_eq!(settled(0.0), 0.0);
+        assert!(settled(f32::NAN).is_nan());
+        assert_eq!(settled(f32::INFINITY), f32::INFINITY);
+    }
+
+    #[test]
     fn an_oversize_svg_is_scaled_under_the_pixel_cap() {
         let source = r##"<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="4000"><rect width="4000" height="4000" fill="#000"/></svg>"##;
-        let image = render_svg(
-            source.as_bytes(),
-            1_000_000,
-            &resvg::usvg::Options::default(),
-        )
-        .expect("it renders smaller");
+        let image = render_svg(source.as_bytes(), 1_000_000, &Options::default())
+            .expect("it renders smaller");
         assert!(image.width as u64 * image.height as u64 <= 1_000_000);
         assert!(image.width >= 900 && image.width <= 1001, "{}", image.width);
     }
@@ -911,6 +967,25 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_serif_family_is_stood_in_for_by_a_sans_one() {
+        use resvg::usvg::fontdb::{Database, Family, Query};
+        let serif = Query {
+            families: &[Family::Serif],
+            ..Query::default()
+        };
+        let mut fonts = Database::new();
+        fonts.load_system_fonts();
+        fonts.set_serif_family("No Such Family");
+        assert!(fonts.query(&serif).is_none());
+        serif_or_sans(&mut fonts);
+        assert!(fonts.query(&serif).is_some());
+        // No fonts at all: nothing to stand in, and no crash.
+        let mut none = Database::new();
+        serif_or_sans(&mut none);
+        assert!(none.query(&serif).is_none());
+    }
+
+    #[test]
     fn malformed_tex_is_an_error_not_a_crash() {
         let options = options();
         assert!(render_math("\\frac{1", false, 32.0, [0, 0, 0], 24_000_000, &options).is_err());
@@ -919,15 +994,8 @@ mod tests {
 
     #[test]
     fn malformed_input_is_an_error_not_a_crash() {
-        assert!(render_svg(b"<svg", 24_000_000, &resvg::usvg::Options::default()).is_err());
-        assert!(
-            render_svg(
-                b"not an svg at all",
-                24_000_000,
-                &resvg::usvg::Options::default()
-            )
-            .is_err()
-        );
+        assert!(render_svg(b"<svg", 24_000_000, &Options::default()).is_err());
+        assert!(render_svg(b"not an svg at all", 24_000_000, &Options::default()).is_err());
     }
 
     #[test]

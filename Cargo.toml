@@ -1,5 +1,4 @@
 [workspace]
-exclude = ["vendor/resvg-0.47.0"]
 resolver = "3"
 members = [
     "crates/mdshared-app",

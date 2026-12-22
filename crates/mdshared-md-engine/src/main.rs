@@ -96,7 +96,7 @@ fn main() {
     }
 }
 
-fn handle(request: &Request, options: &resvg::usvg::Options) -> Reply {
+fn handle(request: &Request, options: &mdshared_md_engine::Options) -> Reply {
     match request.kind {
         KIND_SVG => match mdshared_md_engine::render_svg(&request.payload, MAX_PIXELS, options) {
             Ok(image) => Reply::ok(image.width, image.height, image.rgba),

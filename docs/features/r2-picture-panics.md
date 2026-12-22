@@ -116,7 +116,7 @@ The pinned in-process codecs are `png` 0.18.1, `zune-jpeg` 0.5.17, `gif` 0.14.2 
 `image-webp` 0.2.5. An internal panic or allocation failure in one of those codecs can still
 end an abort build. Bounds checks and fuzz coverage reduce the risk for tested inputs.
 There is no measured failure rate for arbitrary pictures. The SVG helper uses `resvg` and
-`usvg` 0.47.0.
+`usvg` 0.51.0.
 
 PNG, GIF and WebP publish fuzz harnesses. Zune runs JPEG fuzzing in CI. Image-rs also
 exercises these formats through OSS-Fuzz. No dedicated upstream resvg fuzz run was verified.
