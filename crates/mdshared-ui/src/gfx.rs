@@ -872,6 +872,27 @@ impl<'a> Painter<'a> {
         self.rbox_a(r, radius, c, 1.0);
     }
 
+    /// Fills the part of `r` that lies outside the rounded box `hole` of corner radius `radius`,
+    /// and draws nothing inside it, so whatever is there stays (frosted chrome keeps its mark).
+    /// Over one flat colour the pixels are those of filling `r` and then laying `hole` over it in
+    /// that colour with [`rbox`](Self::rbox): the hole's cover is `rbox`'s own, cut to the 256
+    /// steps a blend has before it is turned round. A pixel of frosted chrome the hole covers in
+    /// part is mixed as [`rbox_a_over_chrome`](Self::rbox_a_over_chrome) does it, so the edge is
+    /// smooth there too. For the curve at the foot of a tab.
+    pub(crate) fn fill_outside(&mut self, r: Rect, hole: Rect, radius: f32, c: Rgb) {
+        let (x0, y0, x1, y1) = self.dev_rect(r);
+        let (hx0, hy0, hx1, hy1) = self.dev_rect(hole);
+        let hole = DevBox::new(hx0, hy0, hx1, hy1, radius * self.scale);
+        let was = std::mem::replace(&mut self.over_chrome, true);
+        for y in y0.max(self.clip.1)..y1.min(self.clip.3) {
+            for x in x0.max(self.clip.0)..x1.min(self.clip.2) {
+                let inside = (hole.cover(x, y) * 256.0).floor() / 256.0;
+                self.span(y, x, x + 1, c, 1.0 - inside);
+            }
+        }
+        self.over_chrome = was;
+    }
+
     /// A rounded rectangle with antialiased corners, blended at `alpha`.
     pub fn rbox_a(&mut self, r: Rect, radius: f32, c: Rgb, alpha: f32) {
         let (x0, y0, x1, y1) = (

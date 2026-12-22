@@ -462,8 +462,10 @@ impl<'a> TabStyle<'a> {
         self
     }
 
-    /// Uses `fill` instead of `pal.title` for the outward corner cutouts behind an active tab,
-    /// when the tab strip sits on another background colour.
+    /// Paints the outward corner cutouts beside an active tab with `fill`. Without it nothing is
+    /// drawn there and the row shows as it is, whatever its colour, so a tab strip on another
+    /// background does not need this. The paint is opaque: over frosted chrome or a hovered
+    /// neighbour it shows as a small square beside the tab.
     pub fn with_row_fill(mut self, fill: Rgb) -> Self {
         self.row_fill = Some(fill);
         self

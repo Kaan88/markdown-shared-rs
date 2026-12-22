@@ -123,6 +123,10 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-22
+
+- `<merge>` **mdshared-ui** No small square beside the active tab any more. `chrome::draw_tab` (and `_with`, `_animated`) used to paint the title row's flat colour, opaque, into the 8 px corner on each side of the active tab. It showed as a square between two tabs on a title row marked with `Cx::frost` before its tabs are drawn (Mica on Windows), and cut a notch out of the hover fill of the tab to its left. Now only the curve itself is drawn and the row stays as it is inside it. The lowest pixels of the active tab's sides are the tab's full colour too. On a flat row with no tab hovered nothing else changes with the default `Metrics`; a `tab_radius` above half of `title_h` is no longer cut down for the top corners, and with a small `tab_top_inset` the tab's bottom is square at any radius. **[behaviour change: fix, pixels beside the active tab]** **[action: an application that passes `TabStyle::with_row_fill` only because its strip has another background can drop the call; with it the corner is still painted]**
+
 ### 2026-12-17
 
 - `<merge>` **mdshared-md-render** A list item with nothing in it (`3.` alone, or `2.` at the end of a list being typed) takes the line its number or bullet is drawn on. It used to add no height, so the list ended above the foot of its last marker and whatever was sized by the page or the block (a bubble, a clip) cut the marker off. Items with text lay out as before. **[behaviour change: an empty list item is one line taller]**
