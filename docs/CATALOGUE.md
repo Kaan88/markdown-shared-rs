@@ -670,7 +670,7 @@ Read from each repository on 2026-12-22. **Head** is the commit of the branch na
 | [mdhub](https://github.com/Kaan88/mdhub) | `36d5b193f13a7b127dc539ad08f55fbd13dae1c4` | `72704f5e` | v0.1.10 |
 | [mdmix](https://github.com/Kaan88/mdmix) (the Rust workspace is in `rust/`) | `416efacb7a032f50e874a320ba8f96aff204081c` | `1641f1e3` | v0.8.0 |
 | [purge](https://github.com/Kaan88/purge) | `68b2210ab3e7358ce4d190b8342dfd61dc299cf0` | `c7598085` | v1.1.3 |
-| [claude-switch](https://github.com/Kaan88/claude-switch) | `c7f4687309827c2fe46b8195965a501b19b276a5` | `1641f1e3` | v0.1.29 |
+| [claude-switch](https://github.com/Kaan88/claude-switch) | `477cc2129cbc3f4d479bf9747d7d3aa4942f73cd` | `480d3c9b` | v0.1.29 |
 | [mdmail](https://github.com/Kaan88/mdmail) (was Barbican) | `43e612366ac73e37f2ba2f755ab75dd94bcd91b0` | `1641f1e3` | v0.21.0 |
 | [tdk-sozluk-rs](https://github.com/Kaan88/tdk-sozluk-rs) (Sözlük) | `0bb1924a1c82332baf7afaf38bc39acdb35355c5` | `1641f1e3` | v0.13.1 |
 | [mdcap](https://github.com/Kaan88/mdcap) | `661b464a8074e496040e8a754c55829c7bbffb16` | `1e060a6a` | v0.5.0 |
