@@ -501,6 +501,9 @@ pub struct Menu<T> {
     /// The mouse on the scrollbar ([`bar_press`](Self::bar_press)); idle unless the application
     /// gives the menu those events.
     bar: scroll::BarPointer,
+    /// The scrollbar had the pointer, or paged, since the keyboard last lit a row: Enter then
+    /// chooses no row that is not lit and in view (`menu_scrollbar.rs`).
+    bar_used: bool,
     /// A row the keyboard moved to, brought into view by the next `place`.
     reveal: Option<usize>,
     /// Labels are read for access keys ([`parse_access`]).
@@ -594,6 +597,7 @@ impl<T: Clone> Menu<T> {
             scroll: 0.0,
             content: 0.0,
             bar: scroll::BarPointer::new().timer_name(BAR_TIMER),
+            bar_used: false,
             reveal: None,
             access: false,
             submenu_hints: false,
@@ -1085,7 +1089,10 @@ impl<T: Clone> Menu<T> {
     ) {
         use crate::submenu::picker::ScrollAfterRows;
         self.items = items;
+        let bar_used = self.bar_used;
         self.set_keyboard_hover(selected);
+        // A branch opened by a click leaves the rows where the bar put them.
+        self.bar_used = bar_used && scroll == ScrollAfterRows::Clamp;
         self.reveal = if scroll == ScrollAfterRows::Reveal {
             selected
         } else {
@@ -1553,6 +1560,7 @@ impl<T: Clone> Menu<T> {
     pub(crate) fn set_keyboard_hover(&mut self, hit: Option<usize>) {
         self.hover = hit;
         self.pointer_hover = None;
+        self.bar_used &= hit.is_none();
     }
 
     fn reveal_highlight(&mut self, index: usize) {
@@ -1610,6 +1618,15 @@ impl<T: Clone> Menu<T> {
             self.layout_rows(self.first_shown());
         }
         moved
+    }
+
+    /// Scrolls to `to` logical px from the top at the next placement, as far as the rows go: for
+    /// a menu built again in place of an open one, which starts at the top otherwise. Give it the
+    /// old menu's [`scroll`](Self::scroll), and set [`hover`](Self::hover) for a row to stay lit;
+    /// [`highlight`](Self::highlight) would bring that row into view. Not a number is the top.
+    pub fn scroll_to(&mut self, to: f32) {
+        self.scroll = to.max(0.0);
+        self.reveal = None;
     }
 
     /// Scrolls to the end of the rows at the next placement (for a menu opened already scrolled,

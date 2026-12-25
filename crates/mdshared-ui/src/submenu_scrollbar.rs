@@ -142,8 +142,13 @@ impl<T: Clone> Cascade<T> {
     /// too.
     pub fn bar_tick(&mut self, now: Instant) -> BarOutcome {
         let mut out = BarOutcome::default();
-        for menu in &mut self.menus {
-            merge(&mut out, menu.bar_tick(now));
+        for k in 0..self.menus.len() {
+            let paged = self.menus[k].bar_tick_only(now);
+            merge(&mut out, paged);
+            // A row the keys lit meanwhile is let go of, one whose submenu is open is not.
+            if paged.scrolled && !self.menus[k].bar_used() {
+                out.changed |= self.rest_on_bar(Some(k), (f32::NAN, f32::NAN));
+            }
         }
         out
     }

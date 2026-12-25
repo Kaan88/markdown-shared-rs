@@ -1651,6 +1651,14 @@ impl Form {
         changed
     }
 
+    /// The pointer left the window (the host's `Event::PointerLeave`): the scrollbar of an open list
+    /// is no longer drawn hovered. One that is held stays held, as the drag goes on outside the
+    /// window. Without this call the bar stays wide until the pointer comes back. True when there
+    /// is something to draw.
+    pub fn pointer_leave(&mut self) -> bool {
+        self.menu.as_mut().is_some_and(|(_, m)| m.bar_leave())
+    }
+
     /// A mouse button went down; `clicks` is 1, or 2 for a double click. Controls act when the
     /// button comes up over the same control; a text box places its caret at once; a press
     /// outside the card closes the dialog (with a dropdown open, only the dropdown).

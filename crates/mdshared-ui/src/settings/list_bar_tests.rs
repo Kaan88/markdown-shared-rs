@@ -42,10 +42,15 @@ macro_rules! list_bar {
             };
             let (track, thumb, start): (Rect, Rect, f32) = bar(&f);
             let (x, y) = (thumb.cx(), thumb.cy());
+            // Out of the window the bar is not hovered any more; held, it stays held.
+            f.pointer_motion((x, y), none, now, &mut gfx);
+            assert!(f.pointer_leave());
+            assert!(!f.pointer_leave());
             assert_eq!(
                 f.pointer_press((x, y), none, 1, now, &mut gfx, 1.0),
                 Outcome::Redraw
             );
+            f.pointer_leave();
             // Off the list too: the thumb follows, and the release chooses nothing.
             assert_eq!(
                 f.pointer_motion((x - 300.0, y + 50.0), none, now, &mut gfx),
@@ -196,3 +201,17 @@ list_bar!(
         }
     )
 );
+
+#[test]
+fn the_forms_own_scrollbar_is_not_hovered_once_the_pointer_left_the_window() {
+    let rows = (0..60).map(|i| Row::toggle(i, "Row", false)).collect();
+    let mut f = Form::new("Settings", rows);
+    let mut gfx = Gfx::new();
+    let mut bmp = Bitmap::new(WINDOW.w as u32, WINDOW.h as u32);
+    draw_form(&mut f, &mut Painter::new(&mut bmp, &mut gfx, 1.0));
+    let (track, _) = f.bar().expect("60 rows scroll");
+    assert!(f.pointer_move(track.cx(), track.cy()));
+    assert!(f.bar_hover);
+    assert!(f.pointer_leave());
+    assert!(!f.bar_hover && !f.pointer_leave());
+}

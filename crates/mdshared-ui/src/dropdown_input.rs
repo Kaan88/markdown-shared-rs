@@ -18,6 +18,8 @@
 //! [`combo`](crate::combo)), and the wheel turning the choice of a closed field.
 
 use super::{Dropdown, Outcome};
+use std::time::Instant;
+
 use crate::gfx::Rect;
 use crate::host::{Button, Cx, Event};
 
@@ -128,7 +130,7 @@ impl<T> Dropdown<T> {
         focused: bool,
         event: &Event,
     ) -> InputOutcome<usize> {
-        let (outcome, redraw) = self.route(field, focused, event);
+        let (outcome, redraw) = self.route(field, focused, cx.now(), event);
         self.apply_bar_timer(cx);
         if redraw || outcome.redraw() {
             cx.request_redraw_all();
@@ -141,13 +143,21 @@ impl<T> Dropdown<T> {
     /// [`InputOutcome::Unused`] for a timer of another name and when no track of this list is
     /// held, so several drop-downs in a window may each be asked.
     pub fn on_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>, name: &str) -> InputOutcome<usize> {
-        if name != crate::menu::BAR_TIMER || self.bar_deadline().is_none() {
-            return InputOutcome::Unused;
+        let outcome = self.route_timer(name, cx.now());
+        if outcome.taken() {
+            self.apply_bar_timer(cx);
         }
-        let redraw = self.bar_tick(cx.now());
-        self.apply_bar_timer(cx);
-        if redraw {
+        if outcome.redraw() {
             cx.request_redraw_all();
+        }
+        outcome
+    }
+
+    /// [`on_timer`](Self::on_timer) without a window.
+    pub(crate) fn route_timer(&mut self, name: &str, now: Instant) -> InputOutcome<usize> {
+        if name != crate::menu::BAR_TIMER || self.bar_deadline().is_none() {
+            InputOutcome::Unused
+        } else if self.bar_tick(now) {
             InputOutcome::Redraw
         } else {
             InputOutcome::Taken
@@ -160,12 +170,13 @@ impl<T> Dropdown<T> {
         }
     }
 
-    /// The route without a window. The flag is a redraw for an event that was not taken (a
+    /// The route without a window, at the event's time `now`. The flag is a redraw for an event that was not taken (a
     /// dropped press or a closed list).
     pub(crate) fn route(
         &mut self,
         field: Rect,
         focused: bool,
+        now: Instant,
         event: &Event,
     ) -> (InputOutcome<usize>, bool) {
         let open = self.is_open();
@@ -188,7 +199,7 @@ impl<T> Dropdown<T> {
                 y,
                 button: Button::Left,
                 ..
-            } => match self.press(field, *x, *y) {
+            } => match self.press_at(field, *x, *y, now) {
                 Outcome::Unused => (InputOutcome::Unused, false),
                 Outcome::Redraw if !open => (InputOutcome::Focus, false),
                 _ => (InputOutcome::Redraw, false),

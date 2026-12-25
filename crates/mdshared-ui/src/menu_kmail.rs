@@ -352,7 +352,7 @@ impl<T: Clone> Menu<T> {
     }
 
     /// Whether a query hides rows, so separators go too.
-    pub(super) fn filtering(&self) -> bool {
+    pub(crate) fn filtering(&self) -> bool {
         !self.query().trim().is_empty()
     }
 
@@ -395,7 +395,9 @@ impl<T: Clone> Menu<T> {
     /// * In the field (no row lit), text and editing keys edit the query
     ///   ([`FilterKey::Edited`] when it changed) and Down lights the first row. Enter lights the
     ///   first row on show and is [`FilterKey::Unused`]: the application's own Enter then
-    ///   chooses it ([`activate`](Self::activate)).
+    ///   chooses it ([`activate`](Self::activate)). After the scrollbar was used
+    ///   ([`bar_press`](Self::bar_press), [`bar_pointer`](Self::bar_pointer)) it lights nothing
+    ///   while the query is empty, until a row is lit again.
     /// * In the list, Up and Down move the lit row, Up from the first returning to the field;
     ///   text goes to the field and lets the row go; Space, Enter, Tab and the rest are `Unused`.
     /// * Escape empties a query ([`FilterKey::Cleared`], one of only spaces included); with nothing to empty it is `Unused`,
@@ -415,6 +417,10 @@ impl<T: Clone> Menu<T> {
             return FilterKey::Unused;
         }
         let plain = !mods.ctrl && !mods.alt && !mods.control;
+        // A row the scrollbar took out of view is not chosen unseen.
+        if matches!(key, KeyName::Enter | KeyName::Space) && self.lit_out_of_view() {
+            return FilterKey::Moved;
+        }
         match key {
             KeyName::Escape if plain => {
                 // The raw query decides, not the trimmed one: a query of only spaces shows
@@ -456,7 +462,7 @@ impl<T: Clone> Menu<T> {
                 };
             }
             KeyName::Enter | KeyName::Tab if self.hover.is_none() => {
-                if *key == KeyName::Enter && plain {
+                if *key == KeyName::Enter && plain && (!self.bar_used() || self.filtering()) {
                     // A row the keyboard lit and the pointer then left for no row is still the
                     // one Enter means; otherwise the first on show.
                     let parked = self
@@ -485,6 +491,11 @@ impl<T: Clone> Menu<T> {
             field::Outcome::Used(false) => FilterKey::Moved,
             _ => FilterKey::Unused,
         }
+    }
+
+    /// The row the keyboard lit is no longer the one Enter means.
+    pub(super) fn forget_key_row(&mut self) {
+        self.mark_key_lit(false);
     }
 
     /// Notes whether the row now lit was lit from the keyboard, and forgets a parked one.

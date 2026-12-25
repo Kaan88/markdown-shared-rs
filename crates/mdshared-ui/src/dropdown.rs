@@ -487,6 +487,11 @@ impl<T> Dropdown<T> {
         let alt_arrow = mods.alt && !mods.ctrl && matches!(key, KeyName::Up | KeyName::Down);
         let swing = alt_arrow || (*key == KeyName::F(4) && !mods.alt && !mods.ctrl);
         if let Some(hover) = self.menu.as_ref().map(|m| m.hover) {
+            // With no row lit the arrows start at the chosen option, or after the scrollbar was
+            // used where the list is now, so that it does not jump.
+            let chosen = self.chosen.then_some(self.selected);
+            let start = self.menu.as_ref().and_then(|m| m.row_after_bar(chosen));
+            let start = Some(start.unwrap_or(self.selected));
             let to = match key {
                 KeyName::Escape | KeyName::Tab => {
                     self.close();
@@ -495,9 +500,9 @@ impl<T> Dropdown<T> {
                 _ if swing => return self.commit(),
                 KeyName::Enter | KeyName::Space => return self.commit(),
                 // The highlight stops at the ends, as WinUI's ComboBox does.
-                KeyName::Up => hover.map_or(Some(self.selected), |k| k.checked_sub(1)),
+                KeyName::Up => hover.map_or(start, |k| k.checked_sub(1)),
                 KeyName::Down => match hover {
-                    None => Some(self.selected),
+                    None => start,
                     Some(k) if k + 1 < self.options.len() => Some(k + 1),
                     Some(_) => None,
                 },

@@ -26,7 +26,11 @@
 //! deadline than [`bar_deadline`](Menu::bar_deadline).
 //!
 //! While the bar has the pointer no row is lit by it, so Enter does not choose the row the
-//! pointer came from.
+//! pointer came from. In a menu with a filter field, where Enter with no row lit chooses the
+//! first, it chooses nothing from then on until the pointer or the keys light a row again: the
+//! first row may be far out of view. A row that is lit all the same (a folder picker's selection,
+//! or one the application keeps in [`Menu::hover`]) is chosen by Enter or Space only while it is
+//! in view. A typed query is still answered with its first match.
 //!
 //! The bar is drawn wide while it is hovered or held. A menu that is given none of these calls
 //! behaves as before: the bar is drawn thin and taken by nobody. Nothing here changes the wheel
@@ -124,13 +128,45 @@ impl<T: Clone> Menu<T> {
     /// none) and says whether that changed what is drawn. A folder picker's selection is not
     /// the pointer's, so there only the hover goes.
     pub(crate) fn leave_rows(&mut self, to: Option<usize>) -> bool {
+        self.bar_used = true;
         if let Some(level) = &mut self.picker {
             return level.pointer.take().is_some();
         }
-        if self.hover != to {
-            self.pointer_moved(self.hover, to);
-        }
+        // The keyboard's row is not parked for Enter either: the bar may take it out of view.
+        self.forget_key_row();
         self.set_pointer_hover(to)
+    }
+
+    /// Whether the scrollbar was used since the keyboard last lit a row.
+    pub(crate) fn bar_used(&self) -> bool {
+        self.bar_used
+    }
+
+    /// Whether row `index` is on show and in view: its middle is between the filter field or a
+    /// pinned heading and the bottom of the menu, as last placed.
+    fn row_in_view(&self, index: usize) -> bool {
+        let view = self.option_viewport();
+        let y = self.row_rect(index).cy();
+        self.is_shown(index) && y >= view.y && y <= view.bottom()
+    }
+
+    /// Whether the lit row is one the scrollbar took out of view, which Enter does not choose.
+    pub(crate) fn lit_out_of_view(&self) -> bool {
+        self.bar_used && self.hover.is_some_and(|row| !self.row_in_view(row))
+    }
+
+    /// Where the arrow keys go on in a list that has no row lit because the scrollbar was used:
+    /// `chosen` while it is in view, else the first row in view. `None` when the bar was not used.
+    pub(crate) fn row_after_bar(&self, chosen: Option<usize>) -> Option<usize> {
+        if !self.bar_used {
+            return None;
+        }
+        let top = self.option_viewport().y;
+        chosen.filter(|&row| self.row_in_view(row)).or_else(|| {
+            (0..self.items.len()).find(|&row| {
+                self.items[row].enabled && self.row_in_view(row) && self.row_rect(row).y >= top
+            })
+        })
     }
 
     /// Takes over the held bar of the menu this one replaces, with the place it was scrolled
@@ -138,6 +174,7 @@ impl<T: Clone> Menu<T> {
     pub(crate) fn keep_held_bar(&mut self, old: &Menu<T>) {
         if old.bar_held() {
             self.bar = old.bar;
+            self.bar_used = old.bar_used;
             self.scroll = old.scroll;
             self.content = old.content;
             self.rect = old.rect;
@@ -224,8 +261,18 @@ impl<T: Clone> Menu<T> {
         self.bar.deadline()
     }
 
-    /// Pages again if the held track's repeat is due at `now`.
+    /// Pages again if the held track's repeat is due at `now`. A row the keys lit meanwhile is let
+    /// go of.
     pub fn bar_tick(&mut self, now: Instant) -> BarOutcome {
+        let mut out = self.bar_tick_only(now);
+        if out.scrolled && !self.bar_used {
+            out.changed |= self.leave_rows(None);
+        }
+        out
+    }
+
+    /// [`bar_tick`](Self::bar_tick) without the lit row, which a cascade minds itself.
+    pub(crate) fn bar_tick_only(&mut self, now: Instant) -> BarOutcome {
         self.with_bar(|bar, vp, bars| bar.tick(vp, bars, now))
     }
 

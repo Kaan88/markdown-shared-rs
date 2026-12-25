@@ -2,6 +2,7 @@
 //! [`Dropdown::route`], the same path `input_event` takes without a window.
 
 use super::*;
+use crate::anim::{Clock, ManualClock};
 use crate::dropdown::Look;
 use crate::gfx::{Gfx, Painter};
 use crate::host::KeyPress;
@@ -44,7 +45,7 @@ fn place<T>(d: &mut Dropdown<T>) {
 }
 
 fn send<T>(d: &mut Dropdown<T>, focused: bool, e: Event) -> (InputOutcome<usize>, bool) {
-    let out = d.route(FIELD, focused, &e);
+    let out = d.route(FIELD, focused, Instant::now(), &e);
     place(d);
     out
 }
@@ -247,22 +248,31 @@ fn keys_when_not_focused_are_not_ours_and_an_open_list_takes_them_all() {
         })
     };
     assert_eq!(
-        d.route(FIELD, false, &k(Some(KeyName::Down))).0,
+        d.route(FIELD, false, Instant::now(), &k(Some(KeyName::Down)))
+            .0,
         InputOutcome::Unused
     );
     assert_eq!(d.selected(), Some(1));
     open(&mut d);
-    assert_eq!(d.route(FIELD, false, &k(None)).0, InputOutcome::Taken);
     assert_eq!(
-        d.route(FIELD, false, &k(Some(KeyName::F(7)))).0,
+        d.route(FIELD, false, Instant::now(), &k(None)).0,
         InputOutcome::Taken
     );
     assert_eq!(
-        d.route(FIELD, false, &k(Some(KeyName::Escape))).0,
+        d.route(FIELD, false, Instant::now(), &k(Some(KeyName::F(7))))
+            .0,
+        InputOutcome::Taken
+    );
+    assert_eq!(
+        d.route(FIELD, false, Instant::now(), &k(Some(KeyName::Escape)))
+            .0,
         InputOutcome::Redraw
     );
     assert!(!d.is_open());
-    assert_eq!(d.route(FIELD, true, &k(None)).0, InputOutcome::Unused);
+    assert_eq!(
+        d.route(FIELD, true, Instant::now(), &k(None)).0,
+        InputOutcome::Unused
+    );
 }
 
 #[test]
@@ -412,7 +422,11 @@ fn nonsense_in_is_taken_or_unused_and_never_panics() {
         Event::Focus(true),
     ];
     for e in &events {
-        assert_eq!(d.route(FIELD, true, e).0, InputOutcome::Unused, "{e:?}");
+        assert_eq!(
+            d.route(FIELD, true, Instant::now(), e).0,
+            InputOutcome::Unused,
+            "{e:?}"
+        );
     }
     let key = Event::Key(KeyPress {
         name: Some(KeyName::Enter),
@@ -420,7 +434,10 @@ fn nonsense_in_is_taken_or_unused_and_never_panics() {
         text: None,
         repeat: false,
     });
-    assert_eq!(d.route(FIELD, true, &key).0, InputOutcome::Unused);
+    assert_eq!(
+        d.route(FIELD, true, Instant::now(), &key).0,
+        InputOutcome::Unused
+    );
     // With options but a field that has no area, a click does not open and a press stays ours.
     let mut d = sizes();
     let none = Rect::new(0.0, 0.0, 0.0, 0.0);
@@ -430,7 +447,10 @@ fn nonsense_in_is_taken_or_unused_and_never_panics() {
         button: Button::Left,
         clicks: 1,
     };
-    assert_eq!(d.route(none, true, &p).0, InputOutcome::Unused);
+    assert_eq!(
+        d.route(none, true, Instant::now(), &p).0,
+        InputOutcome::Unused
+    );
 }
 
 /// A long run of pseudo-random events: the choice stays inside the options, an index reported
@@ -727,4 +747,49 @@ fn a_list_hidden_by_theme_motion_lets_go_of_its_thumb_on_the_release() {
     super::super::draw_dropdown_menu_styled(&mut p, &LIGHT, &mut d, AREA, 0.0, 0.0);
     assert_eq!(d.release(FIELD, x, y), Outcome::Redraw);
     assert!(!d.menu().unwrap().bar_held());
+}
+
+#[test]
+fn a_held_track_repeats_by_the_time_of_the_events() {
+    let clock = ManualClock::new();
+    // Not the system's time: far from it, so that a route that reads the system's clock fails.
+    clock.advance(std::time::Duration::from_secs(3600));
+    let mut d = Dropdown::new((0..60).map(|i| (i, format!("Option {i}"))), 0);
+    d.open_menu(FIELD);
+    place(&mut d);
+    let (track, _) = d.menu().unwrap().scrollbar().expect("60 rows scroll");
+    let (x, y) = (track.cx(), track.bottom() - 2.0);
+    let button = Button::Left;
+    let down = Event::Press {
+        x,
+        y,
+        button,
+        clicks: 1,
+    };
+    assert_eq!(
+        d.route(FIELD, true, clock.now(), &down).0,
+        InputOutcome::Redraw
+    );
+    let paged = d.menu().unwrap().scroll();
+    assert!(paged > 0.0);
+    assert_eq!(
+        d.bar_deadline(),
+        Some(clock.now() + crate::scroll::REPEAT_DELAY)
+    );
+    let fire = |d: &mut Dropdown<_>, name| d.route_timer(name, clock.now());
+    let bar = crate::menu::BAR_TIMER;
+    assert_eq!(fire(&mut d, bar), InputOutcome::Taken, "too early");
+    assert_eq!(d.menu().unwrap().scroll(), paged);
+    clock.advance(crate::scroll::REPEAT_DELAY);
+    assert_eq!(fire(&mut d, "another"), InputOutcome::Unused);
+    assert_eq!(fire(&mut d, bar), InputOutcome::Redraw);
+    assert!(d.menu().unwrap().scroll() > paged);
+    let up = Event::Release { x, y, button };
+    assert_eq!(
+        d.route(FIELD, true, clock.now(), &up).0,
+        InputOutcome::Redraw
+    );
+    clock.advance(crate::scroll::REPEAT_DELAY);
+    assert_eq!(fire(&mut d, bar), InputOutcome::Unused, "let go of");
+    assert!(d.is_open());
 }

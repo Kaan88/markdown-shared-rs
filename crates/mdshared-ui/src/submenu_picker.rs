@@ -549,6 +549,8 @@ impl<T: Clone> Cascade<T> {
                 refilter(menu);
                 Outcome::Changed
             }
+            // Not a folder the scrollbar took out of view, unless it is a query's first match.
+            PickerKey::Enter if !menu.filtering() && menu.lit_out_of_view() => Outcome::Nothing,
             PickerKey::Enter => {
                 let selected = menu.picker.as_ref().and_then(|p| p.selected());
                 selected.map_or(Outcome::Nothing, |i| self.picker_choose(k, i))

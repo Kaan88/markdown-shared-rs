@@ -1929,6 +1929,16 @@ impl Form {
         }
     }
 
+    /// The pointer left the window (the host's `Event::PointerLeave`): the scrollbar of the form and of an
+    /// open list
+    /// is no longer drawn hovered. One that is held stays held, as the drag goes on outside the
+    /// window. Without this call the bar stays wide until the pointer comes back. True when there
+    /// is something to draw.
+    pub fn pointer_leave(&mut self) -> bool {
+        let list = self.menu.as_mut().is_some_and(|(_, m)| m.bar_leave());
+        std::mem::take(&mut self.bar_hover) | list
+    }
+
     fn set_scroll(&mut self, to: f32) -> bool {
         // A NaN (from a NaN wheel delta) would stay in the offset for good.
         if to.is_nan() {

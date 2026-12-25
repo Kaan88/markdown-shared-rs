@@ -516,7 +516,7 @@ mod host_routing {
     use crate::host::{Button, Event, KeyPress};
 
     fn send<T>(d: &mut Dropdown<T>, focused: bool, e: Event) -> InputOutcome<usize> {
-        let out = d.route(FIELD, focused, &e).0;
+        let out = d.route(FIELD, focused, std::time::Instant::now(), &e).0;
         place(d);
         out
     }

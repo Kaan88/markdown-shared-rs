@@ -391,6 +391,11 @@ impl<T: Clone> Cascade<T> {
         if *key == KeyName::Left && self.menus[k].query().is_empty() {
             return None;
         }
+        if matches!(key, KeyName::Enter | KeyName::Space) && self.menus[k].lit_out_of_view() {
+            // The row of an open submenu may be out of view: the submenu itself is not.
+            let opener = self.path.get(k) == self.menus[k].hover.as_ref();
+            return (!opener).then_some(Outcome::Nothing);
+        }
         let letter;
         let typed = match (typed, key) {
             (None, KeyName::Char(c)) if !mods.ctrl && !mods.alt && !mods.control => {

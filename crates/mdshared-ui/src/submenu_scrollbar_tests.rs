@@ -251,3 +251,48 @@ fn letting_go_ends_the_drag_and_a_point_that_is_not_a_number_does_no_harm() {
     assert!(c.bar_release(f32::NAN, f32::NAN).over);
     assert!(!c.menu(0).unwrap().bar_held());
 }
+
+#[test]
+fn enter_after_the_bar_of_a_filtered_cascade_chooses_only_a_row_lit_again() {
+    let many: Vec<Node<u8>> = (0..40)
+        .map(|i| Item::new(i, format!("Item {i}")).into())
+        .collect();
+    let mut c = Cascade::at(many, 100.0, 100.0).root_filter("Find");
+    place(&mut c, AREA);
+    let (x, y) = thumb(&c, 0);
+    assert!(c.bar_press(x, y, Instant::now()).over);
+    assert!(c.bar_pointer(x, y + 90.0).scrolled);
+    assert!(c.bar_release(x, y + 90.0).over);
+    c.pointer_with_bar(2.0, 2.0, Instant::now());
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Nothing);
+    // One the application keeps lit out of view neither, and its menu stays.
+    c.menu_mut(0).unwrap().hover = Some(1);
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Nothing);
+    assert_eq!(c.key(&KeyName::Space), Outcome::Nothing);
+    let row = (0..40)
+        .find(|&i| c.menu(0).unwrap().row_rect(i).y > 300.0)
+        .unwrap();
+    let (x, y) = on(&c, 0, row);
+    c.pointer_with_bar(x, y, Instant::now());
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(row as u8));
+}
+
+#[test]
+fn enter_goes_into_an_open_submenu_whose_row_the_bar_scrolled_away() {
+    let mut c = nested().root_filter("Find");
+    place(&mut c, AREA);
+    let (x, y) = on(&c, 0, 2);
+    let now = Instant::now();
+    c.pointer_with_bar(x, y, now);
+    let due = c.deadline().expect("the submenu waits");
+    assert!(c.tick(due));
+    place(&mut c, AREA);
+    let (x, y) = thumb(&c, 0);
+    assert!(c.bar_press(x, y, now).over);
+    assert!(c.bar_pointer(x, y + 90.0).scrolled);
+    assert!(c.bar_release(x, y + 90.0).over);
+    place(&mut c, AREA);
+    assert_eq!((c.path(), c.focus()), (&[2][..], 0));
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Changed);
+    assert_eq!((c.path(), c.focus()), (&[2][..], 1));
+}

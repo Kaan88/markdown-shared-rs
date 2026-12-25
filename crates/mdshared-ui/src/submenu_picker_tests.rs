@@ -838,3 +838,33 @@ fn folder_picker_specimen() {
         }
     }
 }
+
+#[test]
+fn enter_chooses_no_folder_the_scrollbar_took_out_of_view() {
+    let mut c = many();
+    open(&mut c);
+    place(&mut c, AREA);
+    let drag = |c: &mut Cascade<usize>| {
+        let (_, thumb) = c.menu(1).unwrap().scrollbar().expect("36 folders scroll");
+        let (x, y) = (thumb.cx(), thumb.cy());
+        let now = std::time::Instant::now();
+        assert!(c.bar_press(x, y, now).over);
+        assert!(c.bar_pointer(x, y + 120.0).scrolled);
+        assert!(c.bar_release(x, y + 120.0).over);
+    };
+    drag(&mut c);
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Nothing);
+    assert_eq!(c.key(&KeyName::Down), Outcome::Changed);
+    place(&mut c, AREA);
+    assert!(
+        matches!(c.key(&KeyName::Enter), Outcome::Chosen(_)),
+        "a folder lit by the keys is chosen"
+    );
+    // A typed query chooses its first match, wherever the bar is.
+    let mut c = many();
+    open(&mut c);
+    query(&mut c, "Folder");
+    place(&mut c, AREA);
+    drag(&mut c);
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(0));
+}

@@ -1175,6 +1175,58 @@ fn the_scrollbar_of_an_open_list_is_the_bars_and_chooses_no_row() {
         Outcome::Redraw
     );
     assert!(d.is_open());
+    let (k, r) = shown_row(&d);
+    assert!(k > 0);
+    assert_eq!(d.press(FIELD, r.x + 20.0, r.cy()), Outcome::Redraw);
+    assert_eq!(
+        d.release(FIELD, r.x + 20.0, r.cy()),
+        Outcome::Changed(k),
+        "a click on a row still chooses it"
+    );
+    assert!(!d.is_open());
+}
+
+/// The first row of the open list that is wholly in view, and where it is.
+fn shown_row(d: &Dropdown<usize>) -> (usize, Rect) {
+    let menu = d.menu().expect("the list is open");
+    let view = menu.rect();
+    (0..menu.items.len())
+        .map(|k| (k, menu.row_rect(k)))
+        .find(|(_, r)| r.y >= view.y && r.bottom() <= view.bottom())
+        .expect("a row shows")
+}
+
+#[test]
+fn after_the_bar_the_arrow_keys_go_on_where_the_list_is() {
+    let none = || long().with_placeholder("Pick one");
+    for key in [KeyName::Down, KeyName::Up] {
+        for mut d in [long(), none()] {
+            d.open_menu(FIELD);
+            place(&mut d, AREA);
+            let (_, thumb) = d.menu().unwrap().scrollbar().unwrap();
+            let (x, y) = (thumb.cx(), thumb.cy());
+            d.press(FIELD, x, y);
+            d.pointer(x, y + 60.0);
+            d.release(FIELD, x, y + 60.0);
+            d.pointer(2.0, 2.0);
+            let (first, at) = (shown_row(&d).0, d.menu().unwrap().scroll());
+            assert!(first > 0 && d.menu().unwrap().hover.is_none());
+            assert_eq!(d.key(FIELD, &key, Mods::default()), Outcome::Redraw);
+            place(&mut d, AREA);
+            assert_eq!(d.menu().unwrap().hover, Some(first), "{key:?}");
+            assert_eq!(d.menu().unwrap().scroll(), at, "the list does not jump");
+        }
+    }
+    // The chosen option, while it is in view.
+    let mut d = long();
+    d.select(30);
+    d.open_menu(FIELD);
+    place(&mut d, AREA);
+    let (_, thumb) = d.menu().unwrap().scrollbar().unwrap();
+    d.pointer(thumb.cx(), thumb.cy());
+    assert_eq!(d.menu().unwrap().hover, None);
+    d.key(FIELD, &KeyName::Down, Mods::default());
+    assert_eq!(d.menu().unwrap().hover, Some(30));
 }
 
 #[test]

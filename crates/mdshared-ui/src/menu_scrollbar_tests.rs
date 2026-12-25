@@ -1,6 +1,7 @@
 use super::*;
 use crate::gfx::{Gfx, Painter};
-use crate::menu::Item;
+use crate::keys::{KeyName, Mods};
+use crate::menu::{FilterKey, Item};
 use mdshared_text::Bitmap;
 use std::time::Instant;
 
@@ -248,4 +249,131 @@ fn a_page_in_a_list_with_named_blocks_skips_no_row_under_the_pinned_heading() {
         let _ = menu.bar_tick(due);
     }
     assert!(pages > 2 && !menu.scroll_by(100.0), "it reached the end");
+}
+
+// ---- Enter after the bar --------------------------------------------------------------------
+
+/// Forty rows below a filter field.
+fn filtered() -> Menu<u8> {
+    let items = (0..40).map(|i| Item::new(i, format!("Item {i}"))).collect();
+    let mut menu = Menu::new(items, 100.0, 40.0, true).with_filter("Find");
+    place(&mut menu, Rect::new(0.0, 0.0, 800.0, 400.0));
+    menu
+}
+
+/// A key as an application gives it: the filter first, and what it leaves is the menu's. The
+/// row it chose.
+fn choose(menu: &mut Menu<u8>, key: KeyName) -> Option<u8> {
+    match menu.filter_key(&key, Mods::default(), None, false) {
+        FilterKey::Unused => menu.chosen(),
+        _ => None,
+    }
+}
+
+fn down(menu: &mut Menu<u8>) {
+    menu.filter_key(&KeyName::Down, Mods::default(), None, false);
+    place(menu, Rect::new(0.0, 0.0, 800.0, 400.0));
+}
+
+/// Drags the thumb down by `by` and takes the pointer off the menu.
+fn drag_and_leave(menu: &mut Menu<u8>, by: f32) {
+    let (x, y) = on_thumb(menu);
+    assert!(menu.bar_press(x, y, Instant::now()).over);
+    assert!(menu.bar_pointer(x, y + by).scrolled);
+    assert!(menu.bar_release(x, y + by).over);
+    menu.pointer_with_bar(2.0, 2.0);
+}
+
+/// A row that is wholly in view.
+fn row_in_the_middle(menu: &Menu<u8>) -> usize {
+    let mid = menu.rect().cy();
+    (0..40)
+        .find(|&i| menu.row_rect(i).contains(menu.rect().x + 20.0, mid))
+        .expect("a row in the middle")
+}
+
+#[test]
+fn enter_after_the_bar_chooses_no_row_until_one_is_lit_again() {
+    assert_eq!(choose(&mut filtered(), KeyName::Enter), Some(0), "no bar");
+    for by_keys in [false, true] {
+        let mut menu = filtered();
+        if by_keys {
+            down(&mut menu);
+            down(&mut menu);
+            assert_eq!(menu.hover, Some(1));
+        }
+        drag_and_leave(&mut menu, 90.0);
+        assert!(menu.row_rect(1).bottom() < menu.filter_rect().bottom());
+        assert_eq!(choose(&mut menu, KeyName::Enter), None, "keys {by_keys}");
+        // Lit by the pointer it is chosen, and left again it is not.
+        let k = row_in_the_middle(&menu);
+        let r = menu.row_rect(k);
+        menu.pointer_with_bar(r.x + 20.0, r.cy());
+        assert_eq!(choose(&mut menu, KeyName::Enter), Some(k as u8));
+        menu.pointer_with_bar(2.0, 2.0);
+        assert_eq!(choose(&mut menu, KeyName::Enter), None);
+        // Lit by the keys, it is chosen also when the pointer has left it.
+        down(&mut menu);
+        let lit = menu.hover.expect("Down lights a row");
+        assert_eq!(choose(&mut menu, KeyName::Enter), Some(lit as u8));
+    }
+    // The bar only had the pointer; nothing scrolled.
+    let mut menu = filtered();
+    let (x, y) = on_thumb(&menu);
+    assert!(menu.pointer_with_bar(x, y));
+    assert_eq!(choose(&mut menu, KeyName::Enter), None);
+}
+
+#[test]
+fn a_typed_query_still_chooses_its_first_match_after_the_bar() {
+    let mut menu = filtered();
+    drag_and_leave(&mut menu, 90.0);
+    let typed = menu.filter_key(&KeyName::Char('3'), Mods::default(), Some("3"), false);
+    assert_eq!(typed, FilterKey::Edited);
+    place(&mut menu, Rect::new(0.0, 0.0, 800.0, 400.0));
+    assert_eq!(choose(&mut menu, KeyName::Enter), Some(3));
+}
+
+#[test]
+fn a_row_an_application_keeps_lit_is_chosen_only_while_it_is_in_view() {
+    for key in [KeyName::Enter, KeyName::Space] {
+        let mut menu = filtered();
+        drag_and_leave(&mut menu, 90.0);
+        // As Claude Switch keeps the session last pointed at.
+        menu.hover = Some(1);
+        assert_eq!(choose(&mut menu, key.clone()), None, "{key:?}");
+        menu.scroll_by(-5000.0);
+        assert_eq!(choose(&mut menu, key), Some(1));
+    }
+}
+
+#[test]
+fn a_repeat_that_scrolls_the_row_the_keys_lit_away_lets_it_go() {
+    let mut menu = filtered();
+    let (track, _) = menu.scrollbar().unwrap();
+    let _ = menu.bar_press(track.cx(), track.bottom() - 1.0, Instant::now());
+    down(&mut menu);
+    assert_eq!((menu.hover, menu.scroll()), (Some(0), 0.0));
+    let due = menu.bar_deadline().expect("still held");
+    assert!(menu.bar_tick(due).scrolled);
+    assert_eq!(choose(&mut menu, KeyName::Enter), None);
+}
+
+#[test]
+fn a_menu_built_again_goes_back_to_where_the_old_one_was() {
+    let mut old = tall();
+    old.scroll_by(300.0);
+    let area = Rect::new(0.0, 0.0, 800.0, 400.0);
+    let again = |to: f32| {
+        let items = (0..41).map(|i| Item::new(i, format!("Item {i}"))).collect();
+        let mut menu = Menu::new(items, 100.0, 40.0, true);
+        menu.scroll_to(to);
+        menu.hover = Some(1);
+        place(&mut menu, area);
+        menu
+    };
+    let menu = again(old.scroll());
+    assert_eq!((menu.scroll(), menu.hover), (old.scroll(), Some(1)));
+    assert!(!again(1.0e9).scroll_by(100.0), "no further than the end");
+    assert_eq!((again(-5.0).scroll(), again(f32::NAN).scroll()), (0.0, 0.0));
 }
