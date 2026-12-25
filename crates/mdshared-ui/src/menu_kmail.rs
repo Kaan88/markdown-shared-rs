@@ -462,7 +462,7 @@ impl<T: Clone> Menu<T> {
                 };
             }
             KeyName::Enter | KeyName::Tab if self.hover.is_none() => {
-                if *key == KeyName::Enter && plain && (!self.bar_used() || self.filtering()) {
+                if *key == KeyName::Enter && plain {
                     // A row the keyboard lit and the pointer then left for no row is still the
                     // one Enter means; otherwise the first on show.
                     let parked = self
@@ -470,7 +470,8 @@ impl<T: Clone> Menu<T> {
                         .as_mut()
                         .and_then(|f| f.parked.take())
                         .filter(|&i| self.is_shown(i) && self.items[i].enabled);
-                    self.light(parked.or_else(|| self.first_lightable()));
+                    let row = parked.or_else(|| self.first_lightable());
+                    self.light(row.filter(|&i| self.enter_may_choose(i)));
                 }
                 return FilterKey::Unused;
             }

@@ -1217,6 +1217,17 @@ fn after_the_bar_the_arrow_keys_go_on_where_the_list_is() {
             assert_eq!(d.menu().unwrap().scroll(), at, "the list does not jump");
         }
     }
+    // Also when the wheel moved the list and the pointer is only on the bar.
+    let mut d = none();
+    d.open_menu(FIELD);
+    place(&mut d, AREA);
+    let (_, thumb) = d.menu().unwrap().scrollbar().unwrap();
+    d.wheel(thumb.cx(), thumb.cy(), 300.0);
+    let (_, thumb) = d.menu().unwrap().scrollbar().unwrap();
+    d.pointer(thumb.cx(), thumb.cy());
+    let first = shown_row(&d).0;
+    d.key(FIELD, &KeyName::Down, Mods::default());
+    assert!(first > 0 && d.menu().unwrap().hover == Some(first));
     // The chosen option, while it is in view.
     let mut d = long();
     d.select(30);

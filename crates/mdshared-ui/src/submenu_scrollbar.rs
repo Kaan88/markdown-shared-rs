@@ -27,6 +27,7 @@ use std::time::Instant;
 
 use super::Cascade;
 use crate::menu::Menu;
+use crate::menu::scrollbar::BarUse;
 use crate::press::LetGo;
 use crate::scroll::BarOutcome;
 
@@ -62,7 +63,7 @@ impl<T: Clone> Cascade<T> {
         }
         self.bar_down = out.over;
         if out.over {
-            out.changed |= self.rest_on_bar(under, (x, y));
+            out.changed |= self.rest_on_bar(under, (x, y), BarUse::Used);
         }
         out
     }
@@ -83,7 +84,8 @@ impl<T: Clone> Cascade<T> {
         }
         out.over |= self.bar_down;
         if out.over {
-            out.changed |= self.rest_on_bar(under, (x, y));
+            let how = under.map_or(BarUse::Crossed, |k| self.menus[k].bar_use_of(out));
+            out.changed |= self.rest_on_bar(under, (x, y), how);
         }
         out
     }
@@ -147,7 +149,7 @@ impl<T: Clone> Cascade<T> {
             merge(&mut out, paged);
             // A row the keys lit meanwhile is let go of, one whose submenu is open is not.
             if paged.scrolled && !self.menus[k].bar_used() {
-                out.changed |= self.rest_on_bar(Some(k), (f32::NAN, f32::NAN));
+                out.changed |= self.rest_on_bar(Some(k), (f32::NAN, f32::NAN), BarUse::Used);
             }
         }
         out
@@ -156,7 +158,7 @@ impl<T: Clone> Cascade<T> {
     /// The pointer is a bar's, of the menu at `level`: what waited to open or close does not,
     /// and of the rows only those whose submenus are open stay lit. True if that changed what is
     /// drawn.
-    fn rest_on_bar(&mut self, level: Option<usize>, at: (f32, f32)) -> bool {
+    fn rest_on_bar(&mut self, level: Option<usize>, at: (f32, f32), how: BarUse) -> bool {
         self.pending = None;
         if at.0.is_finite() && at.1.is_finite() {
             self.last = Some(at);
@@ -166,7 +168,7 @@ impl<T: Clone> Cascade<T> {
         };
         let before = self.lit();
         let open = self.path.get(k).copied();
-        let picker = self.menus[k].leave_rows(open);
+        let picker = self.menus[k].leave_rows(open, how);
         self.hold_path(k);
         picker || before != self.lit()
     }

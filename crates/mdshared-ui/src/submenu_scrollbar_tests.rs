@@ -278,6 +278,18 @@ fn enter_after_the_bar_of_a_filtered_cascade_chooses_only_a_row_lit_again() {
 }
 
 #[test]
+fn a_pointer_that_only_crosses_the_bar_of_a_filtered_cascade_leaves_enter_as_it_was() {
+    let many: Vec<Node<u8>> = (0..40)
+        .map(|i| Item::new(i, format!("Item {i}")).into())
+        .collect();
+    let mut c = Cascade::at(many, 100.0, 100.0).root_filter("Find");
+    place(&mut c, AREA);
+    let (x, y) = thumb(&c, 0);
+    c.pointer_with_bar(x, y, Instant::now());
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(0));
+}
+
+#[test]
 fn enter_goes_into_an_open_submenu_whose_row_the_bar_scrolled_away() {
     let mut c = nested().root_filter("Find");
     place(&mut c, AREA);

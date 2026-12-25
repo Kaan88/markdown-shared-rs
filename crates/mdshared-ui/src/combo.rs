@@ -622,6 +622,7 @@ impl ComboBox {
             mods.alt && !mods.ctrl && !mods.control && matches!(key, KeyName::Up | KeyName::Down);
         let f4 = *key == KeyName::F(4) && !mods.alt && !mods.ctrl && !mods.control;
         if self.is_open() {
+            let after_bar = self.row_after_bar();
             match key {
                 _ if alt_arrow || f4 => {
                     return if self.highlighted().is_some() {
@@ -662,9 +663,9 @@ impl ComboBox {
                         return Outcome::None;
                     };
                     let to = match (key, menu.hover) {
-                        (KeyName::Down, None) => 0,
+                        (KeyName::Down, None) => after_bar.unwrap_or(0),
                         (KeyName::Down, Some(k)) => (k + 1).min(n.saturating_sub(1)),
-                        (_, None) => n.saturating_sub(1),
+                        (_, None) => after_bar.unwrap_or(n.saturating_sub(1)),
                         (_, Some(k)) => k.saturating_sub(1),
                     };
                     return if menu.hover != Some(to) && menu.highlight(to) {
@@ -699,7 +700,17 @@ impl ComboBox {
         }
     }
 
+    /// Where Up and Down go on in a list whose scrollbar had the pointer: the row of the text,
+    /// or the first row in view when that one is not.
+    fn row_after_bar(&self) -> Option<usize> {
+        let text = self.field.text().to_lowercase();
+        let is_text = |k: usize| self.value(k).is_some_and(|v| v.to_lowercase() == text);
+        let menu = self.menu.as_ref()?;
+        menu.row_after_bar(self.shown.iter().position(|&k| is_text(k)))
+    }
+
     fn grouped_key(&mut self, key: &KeyName) -> Outcome {
+        let after_bar = self.row_after_bar();
         let Some(menu) = &mut self.menu else {
             return Outcome::None;
         };
@@ -707,8 +718,12 @@ impl ComboBox {
         let to = match key {
             KeyName::Home => 0,
             KeyName::End => last,
-            KeyName::Up => menu.hover.map_or(last, |i| i.saturating_sub(1)),
-            KeyName::Down => menu.hover.map_or(0, |i| i.saturating_add(1).min(last)),
+            KeyName::Up => menu
+                .hover
+                .map_or(after_bar.unwrap_or(last), |i| i.saturating_sub(1)),
+            KeyName::Down => menu
+                .hover
+                .map_or(after_bar.unwrap_or(0), |i| i.saturating_add(1).min(last)),
             KeyName::PageUp => menu
                 .hover
                 .map_or(last, |i| i.saturating_sub(menu.exposed_page())),

@@ -317,11 +317,53 @@ fn enter_after_the_bar_chooses_no_row_until_one_is_lit_again() {
         let lit = menu.hover.expect("Down lights a row");
         assert_eq!(choose(&mut menu, KeyName::Enter), Some(lit as u8));
     }
-    // The bar only had the pointer; nothing scrolled.
+    // A press on the thumb that moved nothing counts too.
     let mut menu = filtered();
     let (x, y) = on_thumb(&menu);
-    assert!(menu.pointer_with_bar(x, y));
-    assert_eq!(choose(&mut menu, KeyName::Enter), None);
+    assert!(menu.bar_press(x, y, Instant::now()).over);
+    assert!(menu.bar_release(x, y).over);
+    assert_eq!(
+        (menu.scroll(), choose(&mut menu, KeyName::Enter)),
+        (0.0, None)
+    );
+}
+
+#[test]
+fn a_pointer_that_only_crosses_the_bar_leaves_enter_as_it_was() {
+    let cross = |menu: &mut Menu<u8>| {
+        let (x, y) = on_thumb(menu);
+        assert!(menu.pointer_with_bar(x, y));
+        assert_eq!(menu.hover, None, "no row is lit on the bar");
+    };
+    for leave in [false, true] {
+        let mut menu = filtered();
+        cross(&mut menu);
+        if leave {
+            menu.pointer_with_bar(2.0, 2.0);
+        }
+        assert_eq!(choose(&mut menu, KeyName::Enter), Some(0), "left {leave}");
+        // The row the keys lit is still the one meant, as when the pointer leaves the menu.
+        let mut menu = filtered();
+        down(&mut menu);
+        down(&mut menu);
+        cross(&mut menu);
+        if leave {
+            menu.pointer_with_bar(2.0, 2.0);
+        }
+        assert_eq!(choose(&mut menu, KeyName::Enter), Some(1), "left {leave}");
+    }
+}
+
+#[test]
+fn enter_with_the_pointer_on_the_bar_chooses_no_row_the_wheel_took_out_of_view() {
+    for keys in [0, 2] {
+        let mut menu = filtered();
+        (0..keys).for_each(|_| down(&mut menu));
+        let (x, y) = on_thumb(&menu);
+        menu.pointer_with_bar(x, y);
+        assert!(menu.scroll_by(300.0));
+        assert_eq!(choose(&mut menu, KeyName::Enter), None, "keys {keys}");
+    }
 }
 
 #[test]

@@ -4,7 +4,7 @@
 use super::pages::{self, Item, Page};
 use super::{Form, Outcome, Row, Value};
 use crate::gfx::{Gfx, Painter, Rect};
-use crate::keys::Mods;
+use crate::keys::{KeyName, Mods};
 use crate::theme::LIGHT;
 use mdshared_text::Bitmap;
 use std::time::Instant;
@@ -214,4 +214,120 @@ fn the_forms_own_scrollbar_is_not_hovered_once_the_pointer_left_the_window() {
     assert!(f.bar_hover);
     assert!(f.pointer_leave());
     assert!(!f.bar_hover && !f.pointer_leave());
+}
+
+/// After the bar was used the arrow keys go on where the list is, in each form.
+macro_rules! list_keys {
+    ($name:ident, $form:expr, $open:expr, $draw:expr, $menu:expr) => {
+        #[test]
+        fn $name() {
+            for (key, drag) in [
+                (KeyName::Down, true),
+                (KeyName::Up, true),
+                (KeyName::Down, false),
+            ] {
+                let mut f = $form;
+                let mut gfx = Gfx::new();
+                let mut bmp = Bitmap::new(WINDOW.w as u32, WINDOW.h as u32);
+                let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+                $draw(&mut f, &mut p);
+                $open(&mut f);
+                $draw(&mut f, &mut p);
+                let (_, thumb) = $menu(&f).scrollbar().expect("it scrolls");
+                let (x, y) = (thumb.cx(), thumb.cy());
+                f.pointer_move(x, y);
+                if drag {
+                    f.press(x, y, Mods::default(), 1);
+                    f.pointer_move(x, y + 50.0);
+                    f.release(x, y + 50.0);
+                }
+                // Dragged, the chosen option (the first) is out of view.
+                let (_, first) = shown_row($menu(&f));
+                let at = $menu(&f).scroll();
+                assert_eq!(first > 0, drag);
+                assert_eq!($menu(&f).hover, None);
+                assert_eq!(f.key(&key, Mods::default(), None), Outcome::Redraw);
+                $draw(&mut f, &mut p);
+                assert_eq!($menu(&f).hover, Some(first), "{key:?}, drag {drag}");
+                assert_eq!($menu(&f).scroll(), at, "the list does not jump");
+            }
+        }
+    };
+}
+
+fn form_menu(f: &Form) -> &crate::menu::Menu<usize> {
+    &f.menu.as_ref().expect("the list is open").1
+}
+
+list_keys!(
+    after_the_bar_the_arrow_keys_go_on_in_a_forms_drop_down,
+    choice_form(),
+    |f: &mut Form| f.open_menu(0),
+    draw_form,
+    form_menu
+);
+
+list_keys!(
+    after_the_bar_the_arrow_keys_go_on_in_a_combo_rows_list,
+    combo_form(),
+    |f: &mut Form| f.combo_list(0, true),
+    draw_form,
+    form_menu
+);
+
+list_keys!(
+    after_the_bar_the_arrow_keys_go_on_in_a_paged_forms_drop_down,
+    paged_form(),
+    pages::Form::open_list_for_test,
+    |f: &mut pages::Form, p: &mut Painter| f.draw(p, &LIGHT, WINDOW, false),
+    pages::Form::list_for_test
+);
+
+macro_rules! list_scrollbar {
+    ($form:expr, $short:expr, $open:expr, $draw:expr, $menu:expr) => {
+        for (mut f, long) in [($form, true), ($short, false)] {
+            let mut gfx = Gfx::new();
+            let mut bmp = Bitmap::new(WINDOW.w as u32, WINDOW.h as u32);
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            $draw(&mut f, &mut p);
+            assert_eq!(f.list_scrollbar(), None, "no list is open");
+            $open(&mut f);
+            assert_eq!(f.list_scrollbar(), None, "not drawn yet");
+            $draw(&mut f, &mut p);
+            assert_eq!(f.list_scrollbar().is_some(), long);
+            assert_eq!(f.list_scrollbar(), $menu(&f).scrollbar());
+            if let Some((track, thumb)) = f.list_scrollbar() {
+                assert!(track.y <= thumb.y && thumb.bottom() < track.bottom());
+                f.press(thumb.cx(), thumb.cy(), Mods::default(), 1);
+                f.pointer_move(thumb.cx(), thumb.cy() + 40.0);
+                assert_eq!(
+                    f.list_scrollbar().unwrap().1.y,
+                    $menu(&f).scrollbar().unwrap().1.y
+                );
+                assert!(
+                    f.list_scrollbar().unwrap().1.y > thumb.y,
+                    "it follows the drag"
+                );
+            }
+        }
+    };
+}
+
+#[test]
+fn both_forms_say_where_the_scrollbar_of_the_open_list_is() {
+    let short = Row::choice(LONG, "Short", &["One", "Two", "Three", "Four", "Five"], 0);
+    list_scrollbar!(
+        choice_form(),
+        Form::new("Settings", vec![short.clone()]),
+        |f: &mut Form| f.open_menu(0),
+        draw_form,
+        form_menu
+    );
+    list_scrollbar!(
+        paged_form(),
+        pages::Form::new("Settings", vec![Page::new("One", vec![Item::new(short)])]),
+        pages::Form::open_list_for_test,
+        |f: &mut pages::Form, p: &mut Painter| f.draw(p, &LIGHT, WINDOW, false),
+        pages::Form::list_for_test
+    );
 }

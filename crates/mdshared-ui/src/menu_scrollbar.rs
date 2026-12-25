@@ -27,10 +27,16 @@
 //!
 //! While the bar has the pointer no row is lit by it, so Enter does not choose the row the
 //! pointer came from. In a menu with a filter field, where Enter with no row lit chooses the
-//! first, it chooses nothing from then on until the pointer or the keys light a row again: the
-//! first row may be far out of view. A row that is lit all the same (a folder picker's selection,
-//! or one the application keeps in [`Menu::hover`]) is chosen by Enter or Space only while it is
-//! in view. A typed query is still answered with its first match.
+//! first, it chooses nothing once the bar was pressed or scrolled the rows, until the pointer or
+//! the keys light a row again: the first row may be far out of view. A pointer that only crosses
+//! the bar leaves Enter as it was, as long as the row it means is in view. A row that is lit all
+//! the same (a folder picker's selection, or one the application keeps in [`Menu::hover`]) is
+//! chosen by Enter or Space only while it is in view. A typed query is still answered with its
+//! first match.
+//!
+//! That is [`filter_key`](Menu::filter_key)'s and a cascade's work. A menu without a filter whose
+//! application calls [`chosen`](Menu::chosen) or [`activate`](Menu::activate) on Enter is not
+//! gated: they answer with the lit row wherever it is.
 //!
 //! The bar is drawn wide while it is hovered or held. A menu that is given none of these calls
 //! behaves as before: the bar is drawn thin and taken by nobody. Nothing here changes the wheel
@@ -49,6 +55,17 @@ use crate::viewport::Viewport;
 /// One list is open at a time, so they share it. It is not
 /// [`scroll::BAR_TIMER`], which the page under the list may be using.
 pub const BAR_TIMER: &str = "mdshared-ui.menu.bar";
+
+/// What the scrollbar did since the keyboard last lit a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum BarUse {
+    /// Nothing.
+    No,
+    /// It had the pointer, which took the light off the rows.
+    Crossed,
+    /// It was pressed, or it scrolled the rows.
+    Used,
+}
 
 /// Lets go of a scrollbar press the window lost: [`bar_cancel`](Menu::bar_cancel). A menu holds
 /// no other press.
@@ -127,19 +144,44 @@ impl<T: Clone> Menu<T> {
     /// The pointer is on the bar, not on a row: lights `to` (the row whose submenu is open, or
     /// none) and says whether that changed what is drawn. A folder picker's selection is not
     /// the pointer's, so there only the hover goes.
-    pub(crate) fn leave_rows(&mut self, to: Option<usize>) -> bool {
-        self.bar_used = true;
+    pub(crate) fn leave_rows(&mut self, to: Option<usize>, how: BarUse) -> bool {
+        self.bar_use = self.bar_use.max(how);
         if let Some(level) = &mut self.picker {
             return level.pointer.take().is_some();
         }
-        // The keyboard's row is not parked for Enter either: the bar may take it out of view.
-        self.forget_key_row();
+        if how == BarUse::Used {
+            // The keyboard's row is not parked for Enter: the bar may take it out of view.
+            self.forget_key_row();
+        } else if to != self.hover {
+            self.pointer_moved(self.hover, to);
+        }
         self.set_pointer_hover(to)
     }
 
-    /// Whether the scrollbar was used since the keyboard last lit a row.
+    /// What a move of the pointer that the bar took did to it.
+    pub(crate) fn bar_use_of(&self, out: BarOutcome) -> BarUse {
+        if out.scrolled || self.bar_held() {
+            BarUse::Used
+        } else {
+            BarUse::Crossed
+        }
+    }
+
+    /// Whether the scrollbar was pressed or scrolled the rows since the keyboard last lit one.
     pub(crate) fn bar_used(&self) -> bool {
-        self.bar_used
+        self.bar_use == BarUse::Used
+    }
+
+    /// Whether Enter in the filter field may choose `row`, which is not lit: any row until the
+    /// pointer was on the bar, then one in view, and none once the bar was used. The first
+    /// match of a typed query always.
+    pub(super) fn enter_may_choose(&self, row: usize) -> bool {
+        self.filtering()
+            || match self.bar_use {
+                BarUse::No => true,
+                BarUse::Crossed => self.row_in_view(row),
+                BarUse::Used => false,
+            }
     }
 
     /// Whether row `index` is on show and in view: its middle is between the filter field or a
@@ -150,15 +192,26 @@ impl<T: Clone> Menu<T> {
         self.is_shown(index) && y >= view.y && y <= view.bottom()
     }
 
-    /// Whether the lit row is one the scrollbar took out of view, which Enter does not choose.
+    /// Whether the lit row is out of view after the pointer was on the scrollbar, where Enter
+    /// does not choose it.
     pub(crate) fn lit_out_of_view(&self) -> bool {
-        self.bar_used && self.hover.is_some_and(|row| !self.row_in_view(row))
+        self.bar_use != BarUse::No && self.hover.is_some_and(|row| !self.row_in_view(row))
     }
 
-    /// Where the arrow keys go on in a list that has no row lit because the scrollbar was used:
-    /// `chosen` while it is in view, else the first row in view. `None` when the bar was not used.
+    /// [`step`](Self::step) in a list of options, of which the checked one is chosen: with no row
+    /// lit because the scrollbar had the pointer it goes on where the list is.
+    pub(crate) fn step_options(&mut self, forward: bool) {
+        let chosen = self.items.iter().position(|item| item.checked);
+        match self.row_after_bar(chosen) {
+            Some(row) if self.hover.is_none() && self.highlight(row) => {}
+            _ => self.step(forward),
+        }
+    }
+
+    /// Where the arrow keys go on in a list that has no row lit because the scrollbar had the
+    /// pointer: `chosen` while it is in view, else the first row in view. `None` when it had not.
     pub(crate) fn row_after_bar(&self, chosen: Option<usize>) -> Option<usize> {
-        if !self.bar_used {
+        if self.bar_use == BarUse::No {
             return None;
         }
         let top = self.option_viewport().y;
@@ -174,7 +227,7 @@ impl<T: Clone> Menu<T> {
     pub(crate) fn keep_held_bar(&mut self, old: &Menu<T>) {
         if old.bar_held() {
             self.bar = old.bar;
-            self.bar_used = old.bar_used;
+            self.bar_use = old.bar_use;
             self.scroll = old.scroll;
             self.content = old.content;
             self.rect = old.rect;
@@ -189,7 +242,7 @@ impl<T: Clone> Menu<T> {
     pub fn bar_press(&mut self, x: f32, y: f32, now: Instant) -> BarOutcome {
         let mut out = self.bar_press_only(x, y, now);
         if out.over {
-            out.changed |= self.leave_rows(None);
+            out.changed |= self.leave_rows(None, BarUse::Used);
         }
         out
     }
@@ -207,7 +260,7 @@ impl<T: Clone> Menu<T> {
     pub fn bar_pointer(&mut self, x: f32, y: f32) -> BarOutcome {
         let mut out = self.bar_pointer_only(x, y);
         if out.over {
-            out.changed |= self.leave_rows(None);
+            out.changed |= self.leave_rows(None, self.bar_use_of(out));
         }
         out
     }
@@ -265,8 +318,8 @@ impl<T: Clone> Menu<T> {
     /// go of.
     pub fn bar_tick(&mut self, now: Instant) -> BarOutcome {
         let mut out = self.bar_tick_only(now);
-        if out.scrolled && !self.bar_used {
-            out.changed |= self.leave_rows(None);
+        if out.scrolled && !self.bar_used() {
+            out.changed |= self.leave_rows(None, BarUse::Used);
         }
         out
     }

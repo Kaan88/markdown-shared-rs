@@ -693,3 +693,50 @@ fn the_scrollbar_of_an_open_list_is_the_bars_and_commits_no_row() {
     assert!(c.cancel());
     assert!(!c.menu().unwrap().bar_held());
 }
+
+#[test]
+fn after_the_bar_the_arrow_keys_go_on_where_the_list_is() {
+    let names = |from: usize, to: usize| (from..to).map(|i| (format!("Font {i}"), String::new()));
+    let plain = || ComboBox::new((0..60).map(|i| format!("Font {i}")));
+    let grouped = || {
+        ComboBox::default().with_groups([
+            ("One", names(0, 30).collect::<Vec<_>>()),
+            ("Two", names(30, 60).collect::<Vec<_>>()),
+        ])
+    };
+    for (what, make) in [
+        ("plain", &plain as &dyn Fn() -> ComboBox),
+        ("grouped", &grouped),
+    ] {
+        for k in [KeyName::Down, KeyName::Up] {
+            let mut c = make();
+            c.open(R);
+            place(&mut c);
+            let (_, thumb) = c.menu().unwrap().scrollbar().unwrap();
+            let (x, y) = (thumb.cx(), thumb.cy());
+            c.press(R, x, y);
+            c.pointer(x, y + 60.0);
+            c.release(x, y + 60.0);
+            c.pointer(2.0, 2.0);
+            let menu = c.menu().unwrap();
+            let (view, at) = (menu.option_viewport(), menu.scroll());
+            let first = (0..60).find(|&i| menu.row_rect(i).y >= view.y).unwrap();
+            assert!(first > 0 && menu.hover.is_none());
+            assert_eq!(key(&mut c, k.clone()), Outcome::Redraw);
+            place(&mut c);
+            let menu = c.menu().unwrap();
+            assert_eq!(menu.hover, Some(first), "{what} {k:?}");
+            assert_eq!(menu.scroll(), at, "{what} {k:?}: the list does not jump");
+        }
+        // The row of the text in the field, while it is in view.
+        let mut c = make();
+        c.set_text("font 3");
+        c.open(R);
+        place(&mut c);
+        let (_, thumb) = c.menu().unwrap().scrollbar().unwrap();
+        c.pointer(thumb.cx(), thumb.cy());
+        assert_eq!(c.highlighted(), None);
+        key(&mut c, KeyName::Down);
+        assert_eq!(c.highlighted(), Some(3), "{what}");
+    }
+}

@@ -42,7 +42,7 @@ mod kmail;
 pub use kmail::{ChipTone, FILTER_H, FilterKey};
 
 #[path = "menu_scrollbar.rs"]
-mod scrollbar;
+pub(crate) mod scrollbar;
 pub use scrollbar::BAR_TIMER;
 
 #[derive(Clone, Debug)]
@@ -501,9 +501,9 @@ pub struct Menu<T> {
     /// The mouse on the scrollbar ([`bar_press`](Self::bar_press)); idle unless the application
     /// gives the menu those events.
     bar: scroll::BarPointer,
-    /// The scrollbar had the pointer, or paged, since the keyboard last lit a row: Enter then
-    /// chooses no row that is not lit and in view (`menu_scrollbar.rs`).
-    bar_used: bool,
+    /// What the scrollbar did since the keyboard last lit a row, which decides what Enter and
+    /// the arrow keys do with no row lit (`menu_scrollbar.rs`).
+    bar_use: scrollbar::BarUse,
     /// A row the keyboard moved to, brought into view by the next `place`.
     reveal: Option<usize>,
     /// Labels are read for access keys ([`parse_access`]).
@@ -597,7 +597,7 @@ impl<T: Clone> Menu<T> {
             scroll: 0.0,
             content: 0.0,
             bar: scroll::BarPointer::new().timer_name(BAR_TIMER),
-            bar_used: false,
+            bar_use: scrollbar::BarUse::No,
             reveal: None,
             access: false,
             submenu_hints: false,
@@ -1089,10 +1089,14 @@ impl<T: Clone> Menu<T> {
     ) {
         use crate::submenu::picker::ScrollAfterRows;
         self.items = items;
-        let bar_used = self.bar_used;
+        let bar_use = self.bar_use;
         self.set_keyboard_hover(selected);
         // A branch opened by a click leaves the rows where the bar put them.
-        self.bar_used = bar_used && scroll == ScrollAfterRows::Clamp;
+        self.bar_use = if scroll == ScrollAfterRows::Clamp {
+            bar_use
+        } else {
+            scrollbar::BarUse::No
+        };
         self.reveal = if scroll == ScrollAfterRows::Reveal {
             selected
         } else {
@@ -1560,7 +1564,9 @@ impl<T: Clone> Menu<T> {
     pub(crate) fn set_keyboard_hover(&mut self, hit: Option<usize>) {
         self.hover = hit;
         self.pointer_hover = None;
-        self.bar_used &= hit.is_none();
+        if hit.is_some() {
+            self.bar_use = scrollbar::BarUse::No;
+        }
     }
 
     fn reveal_highlight(&mut self, index: usize) {

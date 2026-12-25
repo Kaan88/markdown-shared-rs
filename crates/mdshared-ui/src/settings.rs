@@ -1733,11 +1733,11 @@ impl Form {
                     Outcome::Redraw
                 }
                 KeyName::Up => {
-                    menu.step(false);
+                    menu.step_options(false);
                     Outcome::Redraw
                 }
                 KeyName::Down => {
-                    menu.step(true);
+                    menu.step_options(true);
                     Outcome::Redraw
                 }
                 KeyName::Enter | KeyName::Space => {
@@ -1929,11 +1929,17 @@ impl Form {
         }
     }
 
-    /// The pointer left the window (the host's `Event::PointerLeave`): the scrollbar of the form and of an
-    /// open list
-    /// is no longer drawn hovered. One that is held stays held, as the drag goes on outside the
-    /// window. Without this call the bar stays wide until the pointer comes back. True when there
-    /// is something to draw.
+    /// The track and thumb of the scrollbar of the open list (a choice's drop-down, a combo row's
+    /// list, a row's menu), as last drawn. `None` with no list open, before it is drawn, and when
+    /// its rows fit.
+    pub fn list_scrollbar(&self) -> Option<(Rect, Rect)> {
+        self.menu.as_ref()?.1.scrollbar()
+    }
+
+    /// The pointer left the window (the host's `Event::PointerLeave`): the scrollbar of the form
+    /// and of an open list is no longer drawn hovered. One that is held stays held, as the drag
+    /// goes on outside the window. Without this call the bar stays wide until the pointer comes
+    /// back. True when there is something to draw.
     pub fn pointer_leave(&mut self) -> bool {
         let list = self.menu.as_mut().is_some_and(|(_, m)| m.bar_leave());
         std::mem::take(&mut self.bar_hover) | list

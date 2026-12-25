@@ -1471,11 +1471,11 @@ impl Form {
                     Outcome::Redraw
                 }
                 KeyName::Up => {
-                    menu.step(false);
+                    menu.step_options(false);
                     Outcome::Redraw
                 }
                 KeyName::Down => {
-                    menu.step(true);
+                    menu.step_options(true);
                     Outcome::Redraw
                 }
                 KeyName::Enter | KeyName::Space => {
@@ -1649,6 +1649,12 @@ impl Form {
         let changed = hover != self.hover;
         self.hover = hover;
         changed
+    }
+
+    /// The track and thumb of the scrollbar of the open drop-down, as last drawn. `None` with none
+    /// open, before it is drawn, and when its rows fit.
+    pub fn list_scrollbar(&self) -> Option<(Rect, Rect)> {
+        self.menu.as_ref()?.1.scrollbar()
     }
 
     /// The pointer left the window (the host's `Event::PointerLeave`): the scrollbar of an open list

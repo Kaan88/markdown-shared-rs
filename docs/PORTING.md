@@ -331,7 +331,10 @@ a port done.
     take those events themselves and need only the time for a held track's repeat: pass
     `App::timer_fired` to `Dropdown::on_timer` and `ComboBox::on_timer` (without the host, wake at
     `bar_deadline` and call `bar_tick`), wake at a form's `text_scroll_deadline` for its
-    `tick_text_scroll`, and tell a form that the pointer left the window (`pointer_leave`).
+    `tick_text_scroll`, and tell a form that the pointer left the window (`pointer_leave`), or
+    the bar stays wide. Call their `cancel` on lost focus (rule 2), or the thumb is still held after
+    Alt+Tab. While the pointer is on the bar it is drawn wide and no row is lit, so Enter closes a
+    drop-down unchanged.
 
 ## 5. What the toolkit offers, and when to use it
 
