@@ -32,7 +32,8 @@
 //! the bar leaves Enter as it was, as long as the row it means is in view. A row that is lit all
 //! the same (a folder picker's selection, or one the application keeps in [`Menu::hover`]) is
 //! chosen by Enter or Space only while it is in view. A typed query is still answered with its
-//! first match.
+//! first match, which is in view: a query that changes takes the list to its top, where the
+//! bar's use is forgotten and a held press no longer scrolls.
 //!
 //! That is [`filter_key`](Menu::filter_key)'s and a cascade's work. A menu without a filter whose
 //! application calls [`chosen`](Menu::chosen) or [`activate`](Menu::activate) on Enter is not
@@ -186,7 +187,7 @@ impl<T: Clone> Menu<T> {
 
     /// Whether row `index` is on show and in view: its middle is between the filter field or a
     /// pinned heading and the bottom of the menu, as last placed.
-    fn row_in_view(&self, index: usize) -> bool {
+    pub(super) fn row_in_view(&self, index: usize) -> bool {
         let view = self.option_viewport();
         let y = self.row_rect(index).cy();
         self.is_shown(index) && y >= view.y && y <= view.bottom()
@@ -220,6 +221,14 @@ impl<T: Clone> Menu<T> {
                 self.items[row].enabled && self.row_in_view(row) && self.row_rect(row).y >= top
             })
         })
+    }
+
+    /// Shows other rows from their top: what the scrollbar did to the old ones is forgotten, and
+    /// a press it holds scrolls no more, though its release is still the bar's.
+    pub(super) fn back_to_top(&mut self) {
+        self.scroll_by(-self.scroll);
+        self.bar.end_hold();
+        self.bar_use = BarUse::No;
     }
 
     /// Takes over the held bar of the menu this one replaces, with the place it was scrolled

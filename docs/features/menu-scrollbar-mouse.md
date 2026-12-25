@@ -30,6 +30,15 @@ or one the application keeps in `Menu::hover`) is chosen by Enter or Space only 
 is in view. A typed query is still answered with its first match. A menu without a filter whose
 application calls `chosen` or `activate` itself is not gated.
 
+**When the query changes.** The list goes to its top, as a folder picker's does, whether the bar,
+the wheel or nothing had moved it, so the first match is the one seen. The bar's use is forgotten:
+after a letter typed and deleted Enter chooses the first row again. This holds for every change of
+the text (a key, a paste, a cut, an undo, `clear`, `set_query`), and a key that only moves the
+caret leaves the list alone. A thumb or track held meanwhile scrolls no more, and its release still
+chooses nothing. A row that stays lit is let go of when it is out of view at the top. A menu that
+has not been shown yet opens at the row or the place it was given, whatever its query. It happens
+in one place, `Menu::follow_query`, which compares the text at every placement and key.
+
 **The arrow keys after the bar.** With no row lit after the pointer was on the bar, Up and Down in
 a `Dropdown`, a `ComboBox` and the lists of both settings forms light the chosen option (in a
 combo list the row of the text) while it is in view, else the first row in view, so the list does

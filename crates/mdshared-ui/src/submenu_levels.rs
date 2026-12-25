@@ -347,9 +347,10 @@ impl<T: Clone> Cascade<T> {
             return;
         }
         self.close_after(level);
-        let Some(old) = self.menus.pop() else {
+        let Some(mut old) = self.menus.pop() else {
             return;
         };
+        old.follow_query();
         let mut menu = self.submenu_at(path);
         menu.around = old.around;
         if old.has_filter() && menu.has_filter() {
@@ -388,6 +389,7 @@ impl<T: Clone> Cascade<T> {
         if !self.menus[k].has_filter() {
             return None;
         }
+        self.menus[k].follow_query();
         if *key == KeyName::Left && self.menus[k].query().is_empty() {
             return None;
         }

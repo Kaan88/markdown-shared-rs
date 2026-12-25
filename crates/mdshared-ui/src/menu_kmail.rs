@@ -86,6 +86,8 @@ pub(super) struct Filter {
     key_lit: bool,
     /// The keyboard-lit row the pointer left for no row; the next Enter chooses it again.
     parked: Option<usize>,
+    /// The query [`Menu::follow_query`] last saw; `None` until it looks for the first time.
+    seen: Option<String>,
     /// The query as the field held it when last lowercased, and its lowercase form, so
     /// [`Menu::hidden`] lowercases it once per change and not once per row per call.
     lower: LowerCache,
@@ -219,6 +221,7 @@ impl<T: Clone> Menu<T> {
             rect: Rect::default(),
             key_lit: false,
             parked: None,
+            seen: None,
             lower: LowerCache::default(),
         }));
         self
@@ -256,18 +259,47 @@ impl<T: Clone> Menu<T> {
     }
 
     /// Replaces the query (a saved one, or a test's). The lit row is let go in an ordinary
-    /// filter. In a folder picker a changed query selects the first match, if any.
+    /// filter, and a changed query takes the list to its top. In a folder picker a changed query
+    /// selects the first match, if any.
     pub fn set_query(&mut self, text: &str) {
         if let Some(f) = self.filter.as_mut() {
             f.field.field_mut().set_text(text);
-            if self.picker.is_some() {
-                crate::submenu::picker::refilter(self);
-                return;
+            self.follow_query();
+            if self.picker.is_none() {
+                self.unlight();
             }
-            f.key_lit = false;
-            f.parked = None;
-            self.hover = None;
         }
+    }
+
+    /// Takes the list to its top when the query is another one than at the last look, however it
+    /// was edited: by a key, or in the field itself ([`filter_field_mut`](Self::filter_field_mut):
+    /// a paste, a cut, an undo, an application's edit menu). So every placement and every key
+    /// look. True when it changed. The first look only notes the query: a menu that has not been
+    /// shown keeps the row or the place it is to open at.
+    pub(crate) fn follow_query(&mut self) -> bool {
+        if self.picker.is_some() {
+            return crate::submenu::picker::refilter(self);
+        }
+        let Some(f) = self.filter.as_mut() else {
+            return false;
+        };
+        if f.seen.as_deref() == Some(f.field.text()) {
+            return false;
+        }
+        let shown = f.seen.replace(f.field.text().to_owned()).is_some();
+        if shown {
+            f.parked = None;
+            // A row that is no longer lit is not brought into view.
+            self.reveal = self.reveal.filter(|_| self.hover == self.reveal);
+            self.back_to_top();
+        }
+        shown
+    }
+
+    /// Lets the lit row go, however it was lit.
+    pub(super) fn unlight(&mut self) {
+        self.mark_key_lit(false);
+        self.set_keyboard_hover(None);
     }
 
     /// Whether the keyboard is in the filter field. A folder picker keeps the field focused
@@ -287,7 +319,8 @@ impl<T: Clone> Menu<T> {
 
     /// The filter's field, for the application's pointer and clipboard routing
     /// ([`FramedField::press`] with [`filter_rect`](Self::filter_rect), the text input). `None`
-    /// without a filter. The rows shown follow whatever text it holds at the next placement.
+    /// without a filter. The rows shown follow whatever text it holds at the next placement, from
+    /// the top of the list when it changed.
     pub fn filter_field_mut(&mut self) -> Option<&mut FramedField> {
         self.filter.as_mut().map(|f| &mut f.field)
     }
@@ -416,6 +449,7 @@ impl<T: Clone> Menu<T> {
         if self.filter.is_none() {
             return FilterKey::Unused;
         }
+        self.follow_query();
         let plain = !mods.ctrl && !mods.alt && !mods.control;
         // A row the scrollbar took out of view is not chosen unseen.
         if matches!(key, KeyName::Enter | KeyName::Space) && self.lit_out_of_view() {
@@ -487,7 +521,9 @@ impl<T: Clone> Menu<T> {
         };
         f.key_lit = false;
         f.parked = None;
-        match f.field.key(key, mods, typed, true, repeat) {
+        let out = f.field.key(key, mods, typed, true, repeat);
+        self.follow_query();
+        match out {
             field::Outcome::Used(true) | field::Outcome::Cleared => FilterKey::Edited,
             field::Outcome::Used(false) => FilterKey::Moved,
             _ => FilterKey::Unused,

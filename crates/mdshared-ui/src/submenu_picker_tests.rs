@@ -868,3 +868,21 @@ fn enter_chooses_no_folder_the_scrollbar_took_out_of_view() {
     drag(&mut c);
     assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(0));
 }
+
+#[test]
+fn a_query_typed_while_the_pickers_thumb_is_held_ends_the_drag_at_the_top() {
+    let mut c = many();
+    open(&mut c);
+    place(&mut c, AREA);
+    let (_, thumb) = c.menu(1).unwrap().scrollbar().expect("36 folders scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    assert!(c.bar_press(x, y, std::time::Instant::now()).over);
+    assert!(c.bar_pointer(x, y + 120.0).scrolled);
+    query(&mut c, "Folder");
+    place(&mut c, AREA);
+    assert_eq!(c.menu(1).unwrap().scroll(), 0.0);
+    assert!(!c.bar_pointer(x, y + 130.0).scrolled, "no jump back");
+    assert_eq!(c.menu(1).unwrap().scroll(), 0.0);
+    assert!(c.bar_release(x, y + 130.0).over);
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(0));
+}

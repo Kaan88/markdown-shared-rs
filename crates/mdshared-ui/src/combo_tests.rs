@@ -740,3 +740,25 @@ fn after_the_bar_the_arrow_keys_go_on_where_the_list_is() {
         assert_eq!(c.highlighted(), Some(3), "{what}");
     }
 }
+
+#[test]
+fn up_after_the_pointer_only_crossed_the_bar_goes_on_where_the_list_is() {
+    let cross = |text: &str| {
+        let mut c = ComboBox::new((0..60).map(|i| format!("Font {i}")));
+        c.set_text(text);
+        c.open(R);
+        place(&mut c);
+        let (_, thumb) = c.menu().unwrap().scrollbar().unwrap();
+        c.pointer(thumb.cx(), thumb.cy());
+        c.pointer(2.0, 2.0);
+        assert_eq!((c.highlighted(), c.menu().unwrap().scroll()), (None, 0.0));
+        assert_eq!(key(&mut c, KeyName::Up), Outcome::Redraw);
+        c.highlighted()
+    };
+    assert_eq!(cross("Font 3"), Some(3), "the row of the text");
+    assert_eq!(
+        cross(""),
+        Some(0),
+        "the first in view, not the last of the list"
+    );
+}

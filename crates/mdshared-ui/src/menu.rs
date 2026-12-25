@@ -912,9 +912,7 @@ impl<T: Clone> Menu<T> {
     /// title row, say), with a margin of a few px. The menu never rises above the area; one
     /// taller than the area is as tall as fits and scrolls ([`scroll_by`](Self::scroll_by)).
     pub fn place_in(&mut self, p: &mut Painter, area: Rect) {
-        if self.picker.is_some() {
-            crate::submenu::picker::refilter(self);
-        }
+        let new_query = self.follow_query();
         let (marks, icons) = self
             .picker
             .as_ref()
@@ -1058,6 +1056,9 @@ impl<T: Clone> Menu<T> {
         }
         self.scroll = self.clamped_scroll(self.scroll, max);
         self.layout_rows(first);
+        if new_query && self.picker.is_none() && self.hover.is_some_and(|i| !self.row_in_view(i)) {
+            self.unlight();
+        }
     }
 
     fn layout_rows(&mut self, first: usize) {
@@ -1103,7 +1104,7 @@ impl<T: Clone> Menu<T> {
             None
         };
         if scroll == ScrollAfterRows::Top {
-            self.scroll = 0.0;
+            self.back_to_top();
         }
         self.rows.clear();
     }

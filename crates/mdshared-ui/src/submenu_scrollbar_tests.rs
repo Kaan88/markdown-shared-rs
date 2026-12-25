@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::gfx::{Gfx, Painter, Rect};
-use crate::keys::KeyName;
+use crate::keys::{KeyName, Mods};
 use crate::menu::Item;
 use crate::submenu::{ChildrenWanted, MarkedNode, Node, Outcome};
 use mdshared_text::Bitmap;
@@ -307,4 +307,24 @@ fn enter_goes_into_an_open_submenu_whose_row_the_bar_scrolled_away() {
     assert_eq!((c.path(), c.focus()), (&[2][..], 0));
     assert_eq!(c.key(&KeyName::Enter), Outcome::Changed);
     assert_eq!((c.path(), c.focus()), (&[2][..], 1));
+}
+
+#[test]
+fn a_query_typed_while_a_cascades_thumb_is_held_takes_the_list_to_its_top() {
+    let many: Vec<Node<u8>> = (0..40)
+        .map(|i| Item::new(i, format!("Item {i}")).into())
+        .collect();
+    let mut c = Cascade::at(many, 100.0, 100.0).root_filter("Find");
+    place(&mut c, AREA);
+    let (x, y) = thumb(&c, 0);
+    assert!(c.bar_press(x, y, Instant::now()).over);
+    assert!(c.bar_pointer(x, y + 90.0).scrolled);
+    let typed = c.key_typed(&KeyName::Char('i'), Mods::default(), Some("i"), false);
+    assert_eq!(typed, Outcome::Changed);
+    place(&mut c, AREA);
+    assert_eq!(c.menu(0).unwrap().scroll(), 0.0);
+    assert!(!c.bar_pointer(x, y + 100.0).scrolled);
+    assert!(c.bar_release(x, y + 100.0).over, "not a click on a row");
+    assert_eq!(c.menu(0).unwrap().scroll(), 0.0);
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(0));
 }

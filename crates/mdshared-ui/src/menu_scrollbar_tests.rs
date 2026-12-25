@@ -419,3 +419,174 @@ fn a_menu_built_again_goes_back_to_where_the_old_one_was() {
     assert!(!again(1.0e9).scroll_by(100.0), "no further than the end");
     assert_eq!((again(-5.0).scroll(), again(f32::NAN).scroll()), (0.0, 0.0));
 }
+
+// ---- a query that changes --------------------------------------------------------------------
+
+const AREA: Rect = Rect::new(0.0, 0.0, 800.0, 400.0);
+
+/// [`filtered`], scrolled down by the thumb or by the wheel.
+fn scrolled(drag: bool) -> Menu<u8> {
+    let mut menu = filtered();
+    if drag {
+        drag_and_leave(&mut menu, 90.0);
+    } else {
+        assert!(menu.scroll_by(300.0));
+    }
+    assert!(!menu.row_in_view(0));
+    menu
+}
+
+/// A key that is the filter field's.
+fn edit(menu: &mut Menu<u8>, key: KeyName) -> FilterKey {
+    let typed = match &key {
+        KeyName::Char(c) => Some(c.to_string()),
+        _ => None,
+    };
+    menu.filter_key(&key, Mods::default(), typed.as_deref(), false)
+}
+
+#[test]
+fn a_changed_query_takes_the_list_to_its_top_and_enter_chooses_the_match_seen_there() {
+    // Every way the text changes: a key, the field itself (paste, cut, undo and the edit menu
+    // of an application) and the application's own query. All 40 rows match.
+    let ways: [fn(&mut Menu<u8>); 3] = [
+        |menu| assert_eq!(edit(menu, KeyName::Char('i')), FilterKey::Edited),
+        |menu| assert!(menu.filter_field_mut().unwrap().field_mut().insert("item")),
+        |menu| menu.set_query("item"),
+    ];
+    for drag in [true, false] {
+        for (n, change) in ways.iter().enumerate() {
+            let mut menu = scrolled(drag);
+            change(&mut menu);
+            place(&mut menu, AREA);
+            let what = format!("drag {drag}, way {n}");
+            assert_eq!(menu.scroll(), 0.0, "{what}");
+            assert!(menu.scrolls() && menu.row_in_view(0), "{what}");
+            assert_eq!(choose(&mut menu, KeyName::Enter), Some(0), "{what}");
+            // Emptied again it goes to its top again.
+            menu.scroll_by(300.0);
+            menu.filter_field_mut().unwrap().clear();
+            place(&mut menu, AREA);
+            assert_eq!(menu.scroll(), 0.0, "{what}, emptied");
+        }
+    }
+}
+
+#[test]
+fn a_letter_typed_and_deleted_after_the_bar_lets_enter_choose_the_first_row_again() {
+    for drag in [true, false] {
+        for frame_between in [true, false] {
+            let mut menu = scrolled(drag);
+            edit(&mut menu, KeyName::Char('i'));
+            if frame_between {
+                place(&mut menu, AREA);
+            }
+            assert_eq!(edit(&mut menu, KeyName::Backspace), FilterKey::Edited);
+            place(&mut menu, AREA);
+            assert!(menu.query().is_empty() && menu.row_in_view(0));
+            assert_eq!(choose(&mut menu, KeyName::Enter), Some(0), "drag {drag}");
+        }
+    }
+}
+
+#[test]
+fn a_key_that_does_not_change_the_query_leaves_the_list_where_it_is() {
+    let mut menu = filtered();
+    edit(&mut menu, KeyName::Char('i'));
+    edit(&mut menu, KeyName::Char('t'));
+    place(&mut menu, AREA);
+    drag_and_leave(&mut menu, 90.0);
+    let at = menu.scroll();
+    for key in [KeyName::Left, KeyName::Home, KeyName::End, KeyName::Delete] {
+        assert_ne!(edit(&mut menu, key.clone()), FilterKey::Edited, "{key:?}");
+        place(&mut menu, AREA);
+        assert_eq!((menu.scroll(), menu.query()), (at, "it"), "{key:?}");
+    }
+}
+
+#[test]
+fn a_thumb_or_track_held_while_the_query_changes_is_let_go_of_and_its_release_chooses_nothing() {
+    for track in [false, true] {
+        let mut menu = filtered();
+        let (bar, thumb) = menu.scrollbar().unwrap();
+        let (x, y) = (
+            thumb.cx(),
+            if track {
+                bar.bottom() - 2.0
+            } else {
+                thumb.cy()
+            },
+        );
+        let now = Instant::now();
+        assert!(menu.bar_press(x, y, now).over);
+        let _ = menu.bar_pointer(x, y + 40.0);
+        edit(&mut menu, KeyName::Char('i'));
+        place(&mut menu, AREA);
+        assert_eq!(
+            (menu.scroll(), menu.bar_held()),
+            (0.0, false),
+            "track {track}"
+        );
+        assert_eq!(menu.bar_deadline(), None);
+        assert!(!menu.bar_pointer(x, y + 60.0).scrolled);
+        assert_eq!(menu.scroll(), 0.0, "no jump back, track {track}");
+        assert!(
+            menu.bar_release(x, y + 60.0).over,
+            "still the bar's release"
+        );
+        assert!(!menu.bar_release(x, y + 60.0).over);
+    }
+}
+
+#[test]
+fn a_menu_not_shown_yet_keeps_the_row_or_the_place_it_opens_at_whatever_its_query() {
+    let new = || {
+        let items = (0..40)
+            .map(|i| Item::new(i, format!("Item {i}")).checked(i == 30))
+            .collect();
+        Menu::new(items, 100.0, 40.0, true).with_filter("Find")
+    };
+    let fill: [fn(&mut Menu<u8>); 3] = [
+        |_| {},
+        |menu| menu.set_query("item"),
+        |menu| {
+            menu.filter_field_mut()
+                .unwrap()
+                .field_mut()
+                .set_text("item")
+        },
+    ];
+    for (n, fill) in fill.iter().enumerate() {
+        let mut menu = new();
+        fill(&mut menu);
+        assert!(menu.highlight(30));
+        place(&mut menu, AREA);
+        assert!(menu.hover == Some(30) && menu.row_in_view(30), "query {n}");
+        // One built again in place of an open one.
+        let mut menu = new();
+        fill(&mut menu);
+        menu.scroll_to(300.0);
+        place(&mut menu, AREA);
+        assert_eq!(menu.scroll(), 300.0, "query {n}");
+    }
+}
+
+#[test]
+fn a_lit_row_that_a_changed_query_leaves_out_of_view_is_not_the_one_enter_chooses() {
+    for lit in [KeyName::Down, KeyName::Up] {
+        let mut menu = scrolled(false);
+        let k = row_in_the_middle(&menu);
+        let r = menu.row_rect(k);
+        menu.pointer(r.x + 20.0, r.cy());
+        if lit == KeyName::Down {
+            // Lit by the keys, and the pointer then left it.
+            down(&mut menu);
+            menu.pointer(r.x + 20.0, r.cy());
+            menu.pointer(2.0, 2.0);
+        }
+        menu.filter_field_mut().unwrap().field_mut().insert("item");
+        place(&mut menu, AREA);
+        assert_eq!((menu.scroll(), menu.hover), (0.0, None), "{lit:?}");
+        assert_eq!(choose(&mut menu, KeyName::Enter), Some(0), "{lit:?}");
+    }
+}
