@@ -370,6 +370,8 @@ impl<T: Clone> Cascade<T> {
             None if self.by_key && self.focus == level && !menu.has_filter() => menu.step(true),
             None => {}
         }
+        // Rows that arrive while the thumb is held do not end the drag or jump back to the top.
+        menu.keep_held_bar(&old);
         self.menus.push(menu);
     }
 

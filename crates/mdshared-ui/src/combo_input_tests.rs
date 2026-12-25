@@ -827,3 +827,43 @@ fn a_scale_change_keeps_the_held_row_press_so_the_application_lets_it_go_by_hand
         "the press was still held after the scale change"
     );
 }
+
+#[test]
+fn the_thumb_of_a_long_list_is_dragged_and_a_held_track_repeats() {
+    let mut rig = Rig::with(ComboBox::new(
+        (0..60).map(|i| format!("Font {i}")).collect::<Vec<_>>(),
+    ));
+    let arrow = rig.arrow_at();
+    rig.left(arrow);
+    rig.release(arrow);
+    rig.place();
+    let (track, thumb) = rig.combo.menu().unwrap().scrollbar().expect("it scrolls");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    assert_eq!(rig.left((x, y)), InputOutcome::Redraw);
+    // Over the field's text, where a move with nothing held would be the text's.
+    let text = rig.text_at();
+    let out = rig.send(Event::PointerMove {
+        x: text.0,
+        y: y + 40.0,
+    });
+    assert_eq!(out, InputOutcome::Redraw);
+    let at = rig.combo.menu().unwrap().scroll();
+    assert!(at > 0.0);
+    let lost = Event::PressLost {
+        button: Button::Left,
+    };
+    assert!(rig.route(lost).1);
+    assert!(rig.combo.is_open() && !rig.combo.menu().unwrap().bar_held());
+    // The track, on the clock the events carry.
+    let end = (track.cx(), track.bottom() - 2.0);
+    let now = rig.clock.now();
+    assert_eq!(rig.left(end), InputOutcome::Redraw);
+    let first = rig.combo.menu().unwrap().scroll();
+    let due = rig.combo.bar_deadline().expect("it repeats");
+    assert_eq!(due, now + crate::scroll::REPEAT_DELAY);
+    assert!(rig.combo.bar_tick(due));
+    assert!(rig.combo.menu().unwrap().scroll() > first);
+    assert_eq!(rig.release(end), InputOutcome::Redraw);
+    assert_eq!(rig.combo.bar_deadline(), None);
+    assert_eq!(rig.combo.text(), "");
+}

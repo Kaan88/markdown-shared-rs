@@ -123,6 +123,10 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-25
+
+- `<merge>` **mdshared-ui** The scrollbar of a long menu takes the mouse. It was drawn, but a press on it chose the row underneath. A `Dropdown`, a `ComboBox`, `settings::Form` and `settings::pages::Form` do it by themselves: the thumb is dragged (also off the list), the track pages, no row is lit or chosen under the bar, and `cancel` lets go. **[behaviour change: a press on the scrollbar of an open list scrolls it and no longer chooses a row]** A held track also repeats when the application wakes for it. The forms use their `text_scroll_deadline` and `tick_text_scroll`, and `ComboBox::on_timer` does it too. **[action: with a `Dropdown`, pass the host's timers to the new `Dropdown::on_timer`, or, without the host, wake at `bar_deadline` and call `bar_tick`; else the track pages once a press]** A `Menu` and a `Cascade` stay as they were until the application gives them the events. **[opt-in: `bar_press` before the click, `pointer_with_bar` in place of `pointer`, `bar_release` on every left release, and `press::LetGo` (`let_go`, the same as `bar_cancel`) on a lost press; `Cascade::deadline` and `tick` then include the repeat, a `Menu` has `bar_deadline` and `bar_tick`]** `Dropdown::press_at` and `ComboBox::press_at` take the event's time.
+
 ### 2026-12-22
 
 - `<merge>` **mdshared-md-engine** ends at once on Windows when a picture needs more memory than its limit or nests too deep. Windows Error Reporting used to hold the ended engine for about 3 s, and the renderer tries such a picture twice, so its placeholder came after about 7 s; it now comes in well under a second. The Windows event log no longer has an entry for an engine that crashed, and no crash dump is written. **[behaviour change: a faster placeholder]** **[platform: Windows]**

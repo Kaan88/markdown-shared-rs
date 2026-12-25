@@ -52,7 +52,7 @@ use crate::keys::{KeyName, Mods};
 use crate::menu::{Around, Item, Menu};
 use crate::textfield::{FieldArea, FieldColors, FieldHit, TextField};
 use crate::theme::Palette;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use crate::controls::field::HEIGHT;
 
@@ -767,13 +767,7 @@ impl ComboBox {
     /// changed.
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         match &mut self.menu {
-            Some(menu) if x.is_finite() && y.is_finite() => {
-                let bar = menu.bar_pointer(x, y);
-                if bar.over {
-                    return bar.redraw();
-                }
-                menu.pointer(x, y) | bar.redraw()
-            }
+            Some(menu) if x.is_finite() && y.is_finite() => menu.pointer_with_bar(x, y),
             _ => false,
         }
     }
@@ -784,7 +778,17 @@ impl ComboBox {
     /// the text, [`Outcome::Unused`] and the list stays: give the press to the field's input.
     /// Anywhere else an open list closes ([`Outcome::Closed`]); a closed one answers
     /// [`Outcome::Unused`].
+    ///
+    /// A press on the open list's scrollbar is the bar's: the thumb is held, or the track pages
+    /// towards the press and repeats while it is held ([`bar_deadline`](Self::bar_deadline)).
+    /// The repeat is timed from the system's clock; [`press_at`](Self::press_at) takes the time.
     pub fn press(&mut self, field: Rect, x: f32, y: f32) -> Outcome {
+        self.press_at(field, x, y, Instant::now())
+    }
+
+    /// [`press`](Self::press) with the time of the event, from which a held scrollbar track's
+    /// repeat is timed.
+    pub fn press_at(&mut self, field: Rect, x: f32, y: f32, now: Instant) -> Outcome {
         self.arrow_held = false;
         self.menu_pressed = None;
         if let Some(menu) = &mut self.menu
@@ -793,7 +797,7 @@ impl ComboBox {
             && menu.contains(x, y)
         {
             // A press on the scrollbar is the bar's: no row is remembered.
-            if menu.bar_press(x, y, std::time::Instant::now()).over {
+            if menu.bar_press(x, y, now).over {
                 return Outcome::Redraw;
             }
             menu.pointer(x, y);
@@ -830,9 +834,9 @@ impl ComboBox {
     /// committed ([`Outcome::Committed`]). A held arrow button is let go
     /// ([`Outcome::Redraw`]). Otherwise [`Outcome::Unused`].
     pub fn release(&mut self, x: f32, y: f32) -> Outcome {
+        // Whatever the point is: a bar that is not let go of here would follow the pointer with
+        // no button down.
         if let Some(menu) = &mut self.menu
-            && x.is_finite()
-            && y.is_finite()
             && menu.bar_release(x, y).over
         {
             self.menu_pressed = None;
@@ -873,6 +877,20 @@ impl ComboBox {
             Some(menu) if dy.is_finite() && menu.contains(x, y) => menu.scroll_by(dy),
             _ => false,
         }
+    }
+
+    /// When the held track of the open list's scrollbar pages again, or `None`: wake then and
+    /// call [`bar_tick`](Self::bar_tick). The host's route sets a timer for it itself.
+    pub fn bar_deadline(&self) -> Option<Instant> {
+        self.menu.as_ref()?.bar_deadline()
+    }
+
+    /// Pages the open list again if the held track's repeat is due at `now`. `true` when the
+    /// list is to be drawn again.
+    pub fn bar_tick(&mut self, now: Instant) -> bool {
+        self.menu
+            .as_mut()
+            .is_some_and(|menu| menu.bar_tick(now).redraw())
     }
 
     /// Drops a press under way (the window lost the pointer); the list stays open. `true` when

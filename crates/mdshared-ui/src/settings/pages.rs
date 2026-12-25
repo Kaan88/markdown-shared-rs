@@ -31,6 +31,7 @@ use crate::menu::{Item as MenuItem, Menu};
 use crate::overlay::{draw_backdrop, draw_dialog_button, draw_dialog_button_disabled};
 use crate::textfield::{FieldColors, TextField};
 use crate::theme::Palette as Colors;
+use std::time::Instant;
 
 // ---- the numbers of the design ---------------------------------------------------------------
 
@@ -1347,6 +1348,16 @@ impl Form {
         Outcome::None
     }
 
+    #[cfg(test)]
+    pub(super) fn open_list_for_test(&mut self) {
+        self.open_menu(0);
+    }
+
+    #[cfg(test)]
+    pub(super) fn list_for_test(&self) -> &Menu<usize> {
+        &self.menu.as_ref().expect("the list is open").1
+    }
+
     fn open_menu(&mut self, i: usize) {
         let Some(Row::Choice { options, value, .. }) = self.item(i).map(|t| &t.row) else {
             return;
@@ -1624,7 +1635,7 @@ impl Form {
     #[allow(deprecated)]
     pub fn pointer_move(&mut self, x: f32, y: f32) -> bool {
         if let Some((_, menu)) = &mut self.menu {
-            return menu.pointer(x, y);
+            return menu.pointer_with_bar(x, y);
         }
         if let Some(i) = self.drag {
             let c = self.current;
@@ -1647,6 +1658,13 @@ impl Form {
     // (roadmap L15); its callers see no change.
     #[allow(deprecated)]
     pub fn press(&mut self, x: f32, y: f32, mods: Mods, clicks: u8) -> Outcome {
+        self.press_when(x, y, mods, clicks, Instant::now())
+    }
+
+    /// [`press`](Self::press) with the time of the event, from which the held track of an open
+    /// list's scrollbar repeats.
+    #[allow(deprecated)] // The old click-only field route, as in `press`.
+    fn press_when(&mut self, x: f32, y: f32, mods: Mods, clicks: u8, now: Instant) -> Outcome {
         self.cancel_text_pointer();
         self.drag = None;
         self.pressed = None;
@@ -1654,8 +1672,11 @@ impl Form {
         self.focus_visible = false;
         if let Some((_, menu)) = &mut self.menu {
             if menu.contains(x, y) {
-                menu.pointer(x, y);
-                self.menu_pressed = menu.hover;
+                // A press on the list's scrollbar is the bar's: no row is remembered.
+                if !menu.bar_press(x, y, now).over {
+                    menu.pointer(x, y);
+                    self.menu_pressed = menu.hover;
+                }
             } else {
                 self.menu = None;
             }
@@ -1716,6 +1737,9 @@ impl Form {
         if let Some((i, menu)) = &mut self.menu {
             let i = *i;
             let pressed = self.menu_pressed.take();
+            if menu.bar_release(x, y).over {
+                return Outcome::Redraw;
+            }
             menu.pointer(x, y);
             if pressed.is_some() && menu.hover == pressed {
                 let k = menu.chosen();
@@ -1772,7 +1796,8 @@ impl Form {
         self.cancel_text_pointer();
         let drag = self.drag.take().is_some();
         let control = self.pressed.take().is_some();
-        let item = self.menu_pressed.take().is_some();
+        let bar = self.menu.as_mut().is_some_and(|(_, m)| m.bar_cancel());
+        let item = self.menu_pressed.take().is_some() || bar;
         if text || drag || control || item {
             Outcome::Redraw
         } else {

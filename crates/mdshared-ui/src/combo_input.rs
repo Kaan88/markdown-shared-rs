@@ -186,13 +186,17 @@ impl ComboBox {
         let (outcome, redraw) =
             self.route(input, gfx, field, scale, managed, focused, mods, now, event);
         input.apply_timer(cx);
+        if let Some(menu) = &mut self.menu {
+            menu.bar_apply_timer(cx);
+        }
         self.damage(input, field, before, redraw || outcome.redraw())
             .ask(cx);
         outcome
     }
 
     /// Passes on [`App::timer_fired`](crate::host::App::timer_fired) to the input of the
-    /// field. The timer is the input's ([`FieldInput::timer_name`]);
+    /// field, and to the open list's scrollbar, whose held track pages again. The timers are
+    /// the input's ([`FieldInput::timer_name`]) and [`BAR_TIMER`](crate::menu::BAR_TIMER);
     /// [`InputOutcome::Unused`] for any other name, and during a draw.
     pub fn on_timer<M: 'static>(
         &mut self,
@@ -206,6 +210,18 @@ impl ComboBox {
             return InputOutcome::Unused;
         };
         let before = self.before(input);
+        if name == crate::menu::BAR_TIMER && self.bar_deadline().is_some() {
+            let redraw = self.bar_tick(now);
+            if let Some(menu) = &mut self.menu {
+                menu.bar_apply_timer(cx);
+            }
+            self.damage(input, field, before, redraw).ask(cx);
+            return if redraw {
+                InputOutcome::Redraw
+            } else {
+                InputOutcome::Taken
+            };
+        }
         let area = self.input_area(field, scale);
         let fired = input.fire_named(&mut self.field, gfx, area, name, now);
         let outcome = self.map_text(fired, field);
@@ -313,7 +329,7 @@ impl ComboBox {
                 if open && hit == Hit::Outside && self.menu().is_none_or(|m| !m.contains(*x, *y)) {
                     self.swallow_release = Some(Button::Left);
                 }
-                match self.press(field, *x, *y) {
+                match self.press_at(field, *x, *y, now) {
                     Outcome::Unused => text!(false),
                     _ if hit == Hit::Arrow && !focused => (InputOutcome::Focus, false),
                     _ => (InputOutcome::Redraw, false),
@@ -398,6 +414,11 @@ impl ComboBox {
                 button: Button::Left,
             } => {
                 let r = self.cancel();
+                text!(r)
+            }
+            // The pointer left the window: the list's bar is no longer hovered.
+            Event::PointerLeave if open => {
+                let r = self.menu.as_mut().is_some_and(|m| m.bar_leave());
                 text!(r)
             }
             // 9. Everything else is the field's.

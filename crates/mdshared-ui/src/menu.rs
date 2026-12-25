@@ -43,6 +43,7 @@ pub use kmail::{ChipTone, FILTER_H, FilterKey};
 
 #[path = "menu_scrollbar.rs"]
 mod scrollbar;
+pub use scrollbar::BAR_TIMER;
 
 #[derive(Clone, Debug)]
 pub struct Item<T> {
@@ -592,7 +593,7 @@ impl<T: Clone> Menu<T> {
             theme_input: ThemeInput::Rest,
             scroll: 0.0,
             content: 0.0,
-            bar: scroll::BarPointer::new(),
+            bar: scroll::BarPointer::new().timer_name(BAR_TIMER),
             reveal: None,
             access: false,
             submenu_hints: false,
@@ -1275,9 +1276,7 @@ impl<T: Clone> Menu<T> {
         }
         p.restore(old);
         self.draw_option_headings(p, pal);
-        if let Some((track, thumb)) =
-            scroll::scrollbar(body, self.content - head, body.h, self.scroll)
-        {
+        if let Some((track, thumb)) = self.scrollbar() {
             scroll::draw_scrollbar(p, pal, track, thumb, self.bar_active());
         }
         if head > 0.0 {

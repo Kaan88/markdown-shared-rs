@@ -178,7 +178,7 @@ macro_rules! text_edit_methods {
                     return Outcome::Redraw;
                 }
             }
-            self.press(at.0, at.1, mods, clicks)
+            self.press_when(at.0, at.1, mods, clicks, now)
         }
 
         /// Routes a move after `pointer_press`, even outside the form while the button is held.
@@ -225,9 +225,13 @@ macro_rules! text_edit_methods {
             self.release(at.0, at.1)
         }
 
-        /// The next wake-up for horizontal text selection scrolling, if any. Recheck after
-        /// routing input or a tick; an idle form does not need a timer.
+        /// The next wake-up for scrolling under a held press, if any: a text selection dragged
+        /// past its box, or the held scrollbar track of an open list, which pages again.
+        /// Recheck after routing input or a tick; an idle form does not need a timer.
         pub fn text_scroll_deadline(&self) -> Option<Instant> {
+            if let Some(at) = self.menu.as_ref().and_then(|(_, m)| m.bar_deadline()) {
+                return Some(at);
+            }
             if let Some(at) = self.popup_text_deadline() {
                 return Some(at);
             }
@@ -235,8 +239,14 @@ macro_rules! text_edit_methods {
             self.text_pointer.active()?.2.deadline()
         }
 
-        /// Advances edge scrolling at its deadline. Returns whether to redraw.
+        /// Advances edge scrolling, or pages an open list whose scrollbar track is held, at
+        /// its deadline. Returns whether to redraw.
         pub fn tick_text_scroll(&mut self, now: Instant, gfx: &mut Gfx) -> bool {
+            if let Some((_, menu)) = &mut self.menu
+                && menu.bar_deadline().is_some()
+            {
+                return menu.bar_tick(now).redraw();
+            }
             if let Some(redraw) = self.popup_text_tick(now, gfx) {
                 return redraw;
             }

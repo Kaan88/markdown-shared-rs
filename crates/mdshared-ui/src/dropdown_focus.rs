@@ -380,6 +380,7 @@ mod host {
             event: &Event,
         ) -> InputOutcome<usize> {
             let (outcome, redraw) = self.route_with_focus(field, focus, button, list_scope, event);
+            self.apply_bar_timer(cx);
             if redraw || outcome.redraw() {
                 cx.request_redraw_all();
             }

@@ -98,11 +98,12 @@ use crate::anim::{Animator, AsId, fluent, pop};
 use crate::gfx::{Painter, Rect};
 use crate::keys::{KeyName, Mods};
 use crate::menu::{AccessMatch, Around, Item, Look, MENU_DROP, Menu};
-use crate::scroll::BarOutcome;
 use crate::theme::Palette;
 
 #[path = "submenu_marks.rs"]
 mod marks;
+#[path = "submenu_scrollbar.rs"]
+mod scrollbar;
 pub use marks::MarkedNode;
 
 #[path = "submenu_levels.rs"]
@@ -442,6 +443,10 @@ pub struct Cascade<T> {
     wanted: Vec<ChildrenWanted<T>>,
     /// The keys, not the pointer, moved into the menu that has them last.
     by_key: bool,
+    /// The left button went down on a scrollbar and has not gone up. Kept here and not only in
+    /// the menu, which may close or be rebuilt during the press: the release is still not a
+    /// click.
+    bar_down: bool,
 }
 
 impl<T: Clone> Cascade<T> {
@@ -606,6 +611,7 @@ impl<T: Clone> Cascade<T> {
         self.path.clear();
         self.focus = 0;
         self.pending = None;
+        self.bar_down = false;
     }
 
     fn root(&self) -> Menu<T> {
@@ -683,9 +689,12 @@ impl<T: Clone> Cascade<T> {
     }
 
     /// When a change the pointer asked for is due ([`tick`](Self::tick)): the application
-    /// wakes then. `None` when nothing waits.
+    /// wakes then. `None` when nothing waits. A held scrollbar track that pages again
+    /// ([`bar_press`](Self::bar_press)) is included, so an application that already wakes here
+    /// needs nothing more for it.
     pub fn deadline(&self) -> Option<Instant> {
-        self.pending.map(|p| p.due)
+        let waiting = self.pending.map(|p| p.due);
+        waiting.into_iter().chain(self.bar_deadline()).min()
     }
 
     /// Drops a change the pointer asked for that still waits, without making it: nothing is
@@ -887,17 +896,19 @@ impl<T: Clone> Cascade<T> {
     }
 
     /// Makes the change the pointer asked for if it is due at `now`: opens, closes or replaces
-    /// a submenu. Returns true if what is drawn changed. Call it when the
-    /// [`deadline`](Self::deadline) has come; earlier it does nothing.
+    /// a submenu. Pages a held scrollbar track again when that is due. Returns true if what is
+    /// drawn changed. Call it when the [`deadline`](Self::deadline) has come; earlier it does
+    /// nothing.
     pub fn tick(&mut self, now: Instant) -> bool {
+        let paged = self.bar_tick(now).redraw();
         let Some(p) = self.pending else {
-            return false;
+            return paged;
         };
         if now < p.due {
-            return false;
+            return paged;
         }
         self.pending = None;
-        self.apply(p)
+        self.apply(p) | paged
     }
 
     /// Makes the change `p` asked for, now. Returns true if what is drawn changed.
@@ -1195,78 +1206,6 @@ impl<T: Clone> Cascade<T> {
             Some(k) => self.menus[k].scroll_by(dy),
             None => false,
         }
-    }
-
-    /// The mouse on the scrollbar of a menu taller than its room: a press on it is the bar's, not
-    /// a click. The calls forward to the menu under the point ([`Menu::bar_press`]), and to the
-    /// menu that holds the thumb wherever the pointer is. Give them the events before
-    /// [`pointer`](Self::pointer), [`click`](Self::click) and [`wheel`](Self::wheel): when the
-    /// outcome is `over`, do not pass the event on. See [`menu`](crate::menu::Menu::bar_press).
-    pub fn bar_press(&mut self, x: f32, y: f32, now: Instant) -> BarOutcome {
-        match self.level_at(x, y) {
-            Some(k) => self.menus[k].bar_press(x, y, now),
-            None => BarOutcome::default(),
-        }
-    }
-
-    /// The pointer moved: the held thumb follows it, else the bar under it is hovered and the
-    /// bars of the other menus are not. `over` while a bar has the pointer.
-    pub fn bar_pointer(&mut self, x: f32, y: f32) -> BarOutcome {
-        let held = self.menus.iter().position(Menu::bar_held);
-        let under = held.or_else(|| self.level_at(x, y));
-        let mut out = BarOutcome::default();
-        for k in 0..self.menus.len() {
-            if Some(k) == under {
-                out = self.menus[k].bar_pointer(x, y);
-            } else {
-                out.changed |= self.menus[k].bar_leave();
-            }
-        }
-        out
-    }
-
-    /// The left button went up: lets go of the thumb or track held, `over` if one was.
-    pub fn bar_release(&mut self, x: f32, y: f32) -> BarOutcome {
-        let mut out = BarOutcome::default();
-        for menu in &mut self.menus {
-            let o = menu.bar_release(x, y);
-            out.over |= o.over;
-            out.changed |= o.changed;
-            out.scrolled |= o.scrolled;
-        }
-        out
-    }
-
-    /// Lets go of every bar press, for a window that lost the mouse in the middle of a drag
-    /// (winit sends no release then). The menus stay where they are. True if something was held.
-    pub fn bar_cancel(&mut self) -> bool {
-        self.menus
-            .iter_mut()
-            .fold(false, |had, menu| menu.bar_cancel() | had)
-    }
-
-    /// The pointer left every menu: no bar is hovered. A held thumb stays held.
-    pub fn bar_leave(&mut self) -> bool {
-        self.menus
-            .iter_mut()
-            .fold(false, |had, menu| menu.bar_leave() | had)
-    }
-
-    /// When a held track pages again, or `None`: wake then and call [`bar_tick`](Self::bar_tick).
-    pub fn bar_deadline(&self) -> Option<Instant> {
-        self.menus.iter().filter_map(Menu::bar_deadline).min()
-    }
-
-    /// Pages the held track again if its repeat is due at `now`.
-    pub fn bar_tick(&mut self, now: Instant) -> BarOutcome {
-        let mut out = BarOutcome::default();
-        for menu in &mut self.menus {
-            let o = menu.bar_tick(now);
-            out.over |= o.over;
-            out.changed |= o.changed;
-            out.scrolled |= o.scrolled;
-        }
-        out
     }
 
     /// Places every open menu inside `area`: the root by its anchor, each submenu beside the

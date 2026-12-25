@@ -629,3 +629,102 @@ fn a_scale_change_keeps_the_held_press_so_the_application_lets_it_go_by_hand() {
     assert!(crate::press::LetGo::let_go(&mut d));
     assert!(!d.pressed());
 }
+
+// ---- the list's scrollbar through the route ---------------------------------------------------
+
+fn long() -> Dropdown<usize> {
+    let mut d = Dropdown::new((0..60).map(|i| (i, format!("Option {i}"))), 0);
+    d.open_menu(FIELD);
+    place(&mut d);
+    d
+}
+
+fn long_thumb(d: &Dropdown<usize>) -> (f32, f32) {
+    let (_, thumb) = d.menu().unwrap().scrollbar().expect("60 rows scroll");
+    (thumb.cx(), thumb.cy())
+}
+
+#[test]
+fn the_thumb_of_a_long_list_is_dragged_through_the_route_and_a_lost_press_lets_it_go() {
+    let mut d = long();
+    let (x, y) = long_thumb(&d);
+    assert_eq!(press(&mut d, (x, y)), InputOutcome::Redraw);
+    let to = Event::PointerMove {
+        x: 5.0,
+        y: y + 60.0,
+    };
+    assert_eq!(send(&mut d, false, to).0, InputOutcome::Redraw);
+    let at = d.menu().unwrap().scroll();
+    assert!(at > 0.0);
+    let lost = Event::PressLost {
+        button: Button::Left,
+    };
+    assert_eq!(send(&mut d, false, lost), (InputOutcome::Unused, true));
+    assert!(d.is_open() && !d.menu().unwrap().bar_held());
+    send(
+        &mut d,
+        false,
+        Event::PointerMove {
+            x: 5.0,
+            y: y + 160.0,
+        },
+    );
+    assert_eq!(d.menu().unwrap().scroll(), at, "the drag is over");
+    assert_eq!(release(&mut d, (5.0, y + 160.0)), InputOutcome::Taken);
+    assert!(d.is_open());
+    assert_eq!(d.selected(), Some(0));
+}
+
+#[test]
+fn a_held_track_of_the_list_repeats_until_the_release() {
+    let mut d = long();
+    let (track, _) = d.menu().unwrap().scrollbar().unwrap();
+    let at = (track.cx(), track.bottom() - 3.0);
+    let now = std::time::Instant::now();
+    assert_eq!(d.press_at(FIELD, at.0, at.1, now), Outcome::Redraw);
+    let first = d.menu().unwrap().scroll();
+    let due = d.bar_deadline().expect("it repeats");
+    assert_eq!(due, now + crate::scroll::REPEAT_DELAY);
+    assert!(!d.bar_tick(now));
+    assert!(d.bar_tick(due));
+    assert!(d.menu().unwrap().scroll() > first);
+    assert_eq!(release(&mut d, at), InputOutcome::Redraw);
+    assert_eq!(d.bar_deadline(), None);
+    assert!(d.is_open());
+    // Closed, it has none.
+    d.press_at(FIELD, at.0, track.y + 3.0, now);
+    d.close();
+    assert_eq!(d.bar_deadline(), None);
+    assert!(!d.bar_tick(due));
+}
+
+#[test]
+fn the_bar_of_the_list_is_no_longer_hovered_when_the_pointer_leaves_the_window() {
+    let mut d = long();
+    let (x, y) = long_thumb(&d);
+    assert_eq!(
+        send(&mut d, false, Event::PointerMove { x, y }).0,
+        InputOutcome::Redraw
+    );
+    assert_eq!(
+        send(&mut d, false, Event::PointerLeave),
+        (InputOutcome::Unused, true)
+    );
+    assert_eq!(
+        send(&mut d, false, Event::PointerLeave),
+        (InputOutcome::Unused, false)
+    );
+}
+
+#[test]
+fn a_list_hidden_by_theme_motion_lets_go_of_its_thumb_on_the_release() {
+    let mut d = long();
+    let (x, y) = long_thumb(&d);
+    press(&mut d, (x, y));
+    let mut bmp = Bitmap::new(8, 8);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    super::super::draw_dropdown_menu_styled(&mut p, &LIGHT, &mut d, AREA, 0.0, 0.0);
+    assert_eq!(d.release(FIELD, x, y), Outcome::Redraw);
+    assert!(!d.menu().unwrap().bar_held());
+}

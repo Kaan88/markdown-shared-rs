@@ -14,9 +14,19 @@
 //! - [`bar_pointer`](Menu::bar_pointer) on every move: `over` while the thumb is held (also off
 //!   the bar and out of the menu) and while the pointer is on the bar, so the row under it is not
 //!   lit.
-//! - [`bar_release`](Menu::bar_release) on the left release, `over` when the bar held the press.
+//! - [`bar_release`](Menu::bar_release) on **every** left release, also of a press that was not
+//!   the bar's; `over` when the bar held the press.
 //! - [`bar_cancel`](Menu::bar_cancel) when the window loses the mouse in the middle of a drag
-//!   (winit sends no release then): the hold is dropped and the menu stays where it is.
+//!   (winit sends no release then): the hold is dropped and the menu stays where it is. It is
+//!   the menu's [`press::LetGo`](crate::press::LetGo).
+//!
+//! [`pointer_with_bar`](Menu::pointer_with_bar) is the move of both in one call. A cascade's
+//! [`deadline`](crate::submenu::Cascade::deadline) and
+//! [`tick`](crate::submenu::Cascade::tick) include its bars' repeat; a menu has no other
+//! deadline than [`bar_deadline`](Menu::bar_deadline).
+//!
+//! While the bar has the pointer no row is lit by it, so Enter does not choose the row the
+//! pointer came from.
 //!
 //! The bar is drawn wide while it is hovered or held. A menu that is given none of these calls
 //! behaves as before: the bar is drawn thin and taken by nobody. Nothing here changes the wheel
@@ -24,10 +34,25 @@
 
 use std::time::Instant;
 
-use super::Menu;
+use super::{HEADING_H, Menu};
 use crate::gfx::Rect;
-use crate::scroll::{self, BarOutcome};
+use crate::press::LetGo;
+use crate::scroll::{self, BarOutcome, BarPointer, Bars};
 use crate::viewport::Viewport;
+
+/// The name of the host timer a [`Dropdown`](crate::dropdown::Dropdown) and a
+/// [`ComboBox`](crate::combo::ComboBox) set for the repeat of their list's held scrollbar track.
+/// One list is open at a time, so they share it. It is not
+/// [`scroll::BAR_TIMER`], which the page under the list may be using.
+pub const BAR_TIMER: &str = "mdshared-ui.menu.bar";
+
+/// Lets go of a scrollbar press the window lost: [`bar_cancel`](Menu::bar_cancel). A menu holds
+/// no other press.
+impl<T: Clone> LetGo for Menu<T> {
+    fn let_go(&mut self) -> bool {
+        self.bar_cancel()
+    }
+}
 
 impl<T: Clone> Menu<T> {
     /// The track and thumb of the menu's scrollbar as drawn, or `None` when the rows fit. The bar
@@ -46,9 +71,11 @@ impl<T: Clone> Menu<T> {
     /// The rows as a viewport for the bar pointer: the content below the header, the room it has,
     /// and where it is scrolled to.
     fn bar_viewport(&self) -> Viewport {
-        let head = self.header_h();
-        let content = f64::from((self.content - head).max(0.0));
-        let view = f64::from((self.rect.h - head).max(0.0));
+        let view = f64::from((self.rect.h - self.header_h()).max(0.0));
+        // The furthest the rows really go: they stop at a whole pixel, and a bar that asked for
+        // the fraction after it would never see the end.
+        let max = (self.content - self.rect.h).max(0.0);
+        let content = view + f64::from(self.clamped_scroll(max, max));
         let mut vp = Viewport::new((0.0, content), (0.0, view));
         vp.offset.1 = f64::from(self.scroll);
         vp
@@ -62,46 +89,116 @@ impl<T: Clone> Menu<T> {
         }
     }
 
-    /// Runs `call` on the bar pointer with the bar and viewport as they are now, in the menu's
-    /// own coordinates, and moves the rows to where it scrolled them.
+    /// How much of the view a page keeps: nothing, except in a list with named blocks, whose
+    /// pinned heading and padding cover rows a whole view would skip.
+    fn bar_overlap(&self) -> f64 {
+        if self.option_groups.iter().any(|(_, name)| name.is_some()) {
+            f64::from(HEADING_H + 2.0 * self.look.pad)
+        } else {
+            0.0
+        }
+    }
+
+    /// Runs `call` on the bar pointer with the bar and viewport as they are now, and moves the
+    /// rows to where it scrolled them.
     fn with_bar(
         &mut self,
-        x: f32,
-        y: f32,
-        call: impl FnOnce(&mut scroll::BarPointer, &mut Viewport, scroll::Bars, f32, f32) -> BarOutcome,
+        call: impl FnOnce(&mut BarPointer, &mut Viewport, Bars) -> BarOutcome,
     ) -> BarOutcome {
-        let Some((x, y)) = self.pointer_position(x, y) else {
-            return BarOutcome::default();
-        };
-        if !(x.is_finite() && y.is_finite()) {
-            return BarOutcome::default();
-        }
         let bars = (self.scrollbar(), None);
         let mut vp = self.bar_viewport();
-        let mut bar = self.bar;
-        let out = call(&mut bar, &mut vp, bars, x, y);
+        let mut bar = self.bar.overlap(self.bar_overlap());
+        let out = call(&mut bar, &mut vp, bars);
         self.bar = bar;
         self.bar_follow(&vp);
         out
     }
 
+    /// The point in the menu's own coordinates. While theme motion hides the menu it is on
+    /// nothing (not a number), which the bar pointer takes: a release still lets go.
+    fn bar_point(&self, x: f32, y: f32) -> (f32, f32) {
+        self.pointer_position(x, y).unwrap_or((f32::NAN, f32::NAN))
+    }
+
+    /// The pointer is on the bar, not on a row: lights `to` (the row whose submenu is open, or
+    /// none) and says whether that changed what is drawn. A folder picker's selection is not
+    /// the pointer's, so there only the hover goes.
+    pub(crate) fn leave_rows(&mut self, to: Option<usize>) -> bool {
+        if let Some(level) = &mut self.picker {
+            return level.pointer.take().is_some();
+        }
+        if self.hover != to {
+            self.pointer_moved(self.hover, to);
+        }
+        self.set_pointer_hover(to)
+    }
+
+    /// Takes over the held bar of the menu this one replaces, with the place it was scrolled
+    /// to, so rows that arrive during a drag neither end it nor jump. Nothing without a hold.
+    pub(crate) fn keep_held_bar(&mut self, old: &Menu<T>) {
+        if old.bar_held() {
+            self.bar = old.bar;
+            self.scroll = old.scroll;
+            self.content = old.content;
+            self.rect = old.rect;
+            self.reveal = None;
+        }
+    }
+
     /// A press of the left button at `x`, `y`. On the bar it is `over`: the thumb is taken where
     /// it was pressed and nothing moves, or the track pages once towards the press and starts to
     /// repeat. Anywhere else it is not `over`, and the press is the application's (a click).
+    /// Give the release of either to [`bar_release`](Self::bar_release).
     pub fn bar_press(&mut self, x: f32, y: f32, now: Instant) -> BarOutcome {
-        self.with_bar(x, y, |bar, vp, bars, x, y| bar.press(vp, bars, x, y, now))
+        let mut out = self.bar_press_only(x, y, now);
+        if out.over {
+            out.changed |= self.leave_rows(None);
+        }
+        out
+    }
+
+    /// [`bar_press`](Self::bar_press) without the lit row, which a cascade minds itself.
+    pub(crate) fn bar_press_only(&mut self, x: f32, y: f32, now: Instant) -> BarOutcome {
+        let (x, y) = self.bar_point(x, y);
+        self.with_bar(|bar, vp, bars| bar.press(vp, bars, x, y, now))
     }
 
     /// The pointer moved to `x`, `y`. With the thumb held the rows follow it, wherever it is;
-    /// otherwise the bar's hover follows the pointer. `over` while the bar has the pointer.
+    /// otherwise the bar's hover follows the pointer. `over` while the bar has the pointer; the
+    /// row that was lit is let go of then, so do not pass the move on to
+    /// [`pointer`](Self::pointer).
     pub fn bar_pointer(&mut self, x: f32, y: f32) -> BarOutcome {
-        self.with_bar(x, y, |bar, vp, bars, x, y| bar.pointer_move(vp, bars, x, y))
+        let mut out = self.bar_pointer_only(x, y);
+        if out.over {
+            out.changed |= self.leave_rows(None);
+        }
+        out
+    }
+
+    /// [`bar_pointer`](Self::bar_pointer) without the lit row, which a cascade minds itself.
+    pub(crate) fn bar_pointer_only(&mut self, x: f32, y: f32) -> BarOutcome {
+        let (x, y) = self.bar_point(x, y);
+        self.with_bar(|bar, vp, bars| bar.pointer_move(vp, bars, x, y))
+    }
+
+    /// The pointer moved, the scrollbar first: [`bar_pointer`](Self::bar_pointer), and
+    /// [`pointer`](Self::pointer) when the bar does not have it. Returns true when there is
+    /// something to draw. For an application that gives the menu its presses through
+    /// [`bar_press`](Self::bar_press) too.
+    pub fn pointer_with_bar(&mut self, x: f32, y: f32) -> bool {
+        let bar = self.bar_pointer(x, y);
+        if bar.over {
+            return bar.redraw();
+        }
+        self.pointer(x, y) | bar.redraw()
     }
 
     /// The left button went up at `x`, `y`: lets go of the thumb or the track, and is `over` when
-    /// the bar held the press (wherever it went up). Not `over` when it did not.
+    /// the bar held the press (wherever it went up, a point that is not a number included). Not
+    /// `over` when it did not.
     pub fn bar_release(&mut self, x: f32, y: f32) -> BarOutcome {
-        self.with_bar(x, y, |bar, _, bars, x, y| bar.release(bars, x, y))
+        let (x, y) = self.bar_point(x, y);
+        self.with_bar(|bar, _, bars| bar.release(bars, x, y))
     }
 
     /// The pointer left the menu: the bar's hover goes. A held thumb stays held. True if that
@@ -129,13 +226,13 @@ impl<T: Clone> Menu<T> {
 
     /// Pages again if the held track's repeat is due at `now`.
     pub fn bar_tick(&mut self, now: Instant) -> BarOutcome {
-        let bars = (self.scrollbar(), None);
-        let mut vp = self.bar_viewport();
-        let mut bar = self.bar;
-        let out = bar.tick(&mut vp, bars, now);
-        self.bar = bar;
-        self.bar_follow(&vp);
-        out
+        self.with_bar(|bar, vp, bars| bar.tick(vp, bars, now))
+    }
+
+    /// Sets the host's timer [`BAR_TIMER`] for the repeat, or cancels it when nothing is due.
+    #[cfg(feature = "host")]
+    pub(crate) fn bar_apply_timer<M: 'static>(&mut self, cx: &mut crate::host::Cx<'_, M>) {
+        self.bar.apply_timer(cx);
     }
 
     /// Whether the bar is drawn wide: hovered or held.
