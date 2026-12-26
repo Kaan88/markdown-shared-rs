@@ -33,8 +33,9 @@
 //!   text is committed then is the caller's call.
 //!
 //! While the list is open give it pointer events first, as for any popup
-//! ([`crate::popup`]): [`Menu::route_pointer`] and [`Menu::route_wheel`] through
-//! [`ComboBox::menu_mut`]. Draw the list last with [`draw_combo_menu`].
+//! ([`crate::popup`]): [`ComboBox::route_pointer`] and [`ComboBox::route_wheel`] (or
+//! [`Menu::route_pointer`] and [`Menu::route_wheel`] through [`ComboBox::menu_mut`]). Draw the
+//! list last with [`draw_combo_menu`].
 //!
 //! Deliberately not here: completing the text inline as it is typed (the selected tail of
 //! Windows' autocomplete), fuzzy matching (`mdshared_app::fuzzy` ranks; give the ranked labels
@@ -126,6 +127,8 @@ pub struct ComboBox {
     arrow_held: bool,
     /// The option or background a press in the open list went down on.
     menu_pressed: Option<MenuPress>,
+    /// Press ownership and (with `host`) timer bookkeeping for the list's scrollbar.
+    bar_hold: crate::menu::scrollbar::MenuBarHold,
     /// The open list shows every suggestion, not the matches ([`ComboBox::open`]).
     all: bool,
     /// The list's rows are drawn in high contrast ([`ComboBox::set_high_contrast`]).
@@ -175,6 +178,7 @@ impl ComboBox {
             menu: None,
             arrow_held: false,
             menu_pressed: None,
+            bar_hold: crate::menu::scrollbar::MenuBarHold::default(),
             all: false,
             high_contrast: false,
             undo_commit: false,
@@ -531,9 +535,16 @@ impl ComboBox {
         self.menu.as_ref()
     }
 
-    /// The open list, to route the pointer and the wheel ([`Menu::route_pointer`]).
+    /// The open list, to route the pointer and the wheel ([`ComboBox::route_pointer`], or
+    /// [`Menu::route_pointer`]).
     pub fn menu_mut(&mut self) -> Option<&mut Menu<usize>> {
         self.menu.as_mut()
+    }
+
+    /// Whether a left press that began on the list's scrollbar is still down, also across a
+    /// rebuild or close, until release or [`cancel`](Self::cancel).
+    pub(crate) fn bar_press_down(&self) -> bool {
+        self.bar_hold.is_down(self.menu.as_ref())
     }
 
     /// Opens the list under `field` on the suggestions that match the text; all of them when
@@ -573,6 +584,7 @@ impl ComboBox {
         self.menu_pressed = None;
         self.shown.clear();
         self.all = false;
+        self.bar_hold.note_closing(self.menu.as_ref());
         let was = self.menu.take().is_some();
         if was {
             self.builds = self.builds.wrapping_add(1);
@@ -584,7 +596,8 @@ impl ComboBox {
     /// anything changed.
     pub fn focus_lost(&mut self) -> bool {
         let held = std::mem::take(&mut self.arrow_held);
-        self.close() || held
+        let bar = self.bar_hold.cancel(self.menu.as_mut());
+        self.close() || held || bar
     }
 
     /// Moves an open list to `field`, where the field now is (a scroll, a resize). A closed
@@ -806,13 +819,14 @@ impl ComboBox {
     pub fn press_at(&mut self, field: Rect, x: f32, y: f32, now: Instant) -> Outcome {
         self.arrow_held = false;
         self.menu_pressed = None;
+        self.bar_hold.clear_for_new_press();
         if let Some(menu) = &mut self.menu
             && x.is_finite()
             && y.is_finite()
             && menu.contains(x, y)
         {
             // A press on the scrollbar is the bar's: no row is remembered.
-            if menu.bar_press(x, y, now).over {
+            if self.bar_hold.press(menu, x, y, now) {
                 return Outcome::Redraw;
             }
             menu.pointer(x, y);
@@ -849,13 +863,16 @@ impl ComboBox {
     /// committed ([`Outcome::Committed`]). A held arrow button is let go
     /// ([`Outcome::Redraw`]). Otherwise [`Outcome::Unused`].
     pub fn release(&mut self, x: f32, y: f32) -> Outcome {
-        // Whatever the point is: a bar that is not let go of here would follow the pointer with
-        // no button down.
-        if let Some(menu) = &mut self.menu
-            && menu.bar_release(x, y).over
-        {
+        // Whatever the point is, and even if the list rebuilt or closed meanwhile: a bar press
+        // belongs to the bar until its release.
+        let (bar_taken, bar_live) = self.bar_hold.release(self.menu.as_mut(), x, y);
+        if bar_taken {
             self.menu_pressed = None;
-            return Outcome::Redraw;
+            return if bar_live {
+                Outcome::Redraw
+            } else {
+                Outcome::None
+            };
         }
         let pressed = self.menu_pressed.take();
         if let Some(menu) = &mut self.menu
@@ -916,7 +933,7 @@ impl ComboBox {
     /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
     /// change of scale.
     pub fn cancel(&mut self) -> bool {
-        let bar = self.menu.as_mut().is_some_and(Menu::bar_cancel);
+        let bar = self.bar_hold.cancel(self.menu.as_mut());
         let had = self.arrow_held || self.menu_pressed.is_some() || bar;
         self.arrow_held = false;
         self.menu_pressed = None;
@@ -1035,6 +1052,7 @@ impl ComboBox {
         if let Some(row) = highlight {
             menu.highlight(row);
         }
+        self.bar_hold.adopt(self.menu.as_ref(), &mut menu);
         self.menu_pressed = None;
         self.builds = self.builds.wrapping_add(1);
         self.menu = Some(menu);

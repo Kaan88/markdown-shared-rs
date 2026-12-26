@@ -160,7 +160,13 @@ impl Form {
         } else {
             combo.edited(field);
         }
-        let menu: Option<Menu<usize>> = combo.take_list();
+        let mut menu: Option<Menu<usize>> = combo.take_list();
+        if let Some(m) = menu.as_mut() {
+            self.menu_bar.adopt(self.menu.as_ref().map(|(_, old)| old), m);
+        } else {
+            self.menu_bar
+                .note_closing(self.menu.as_ref().map(|(_, old)| old));
+        }
         self.menu_pressed = None;
         self.menu = menu.map(|m| (i, m));
     }

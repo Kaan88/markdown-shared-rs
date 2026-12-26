@@ -15,7 +15,7 @@ use std::time::Instant;
 
 /// The named timers waiting: one instant per name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct NamedTimers {
+pub(crate) struct NamedTimers {
     /// In the order the names were first set; moving a name keeps its place.
     timers: Vec<(String, Instant)>,
 }
@@ -23,7 +23,7 @@ pub(super) struct NamedTimers {
 impl NamedTimers {
     /// Sets the timer called `name` to `at`, moving it when it is already waiting. An instant
     /// in the past is accepted: it is due at once.
-    pub(super) fn set(&mut self, name: &str, at: Instant) {
+    pub(crate) fn set(&mut self, name: &str, at: Instant) {
         match self.timers.iter_mut().find(|(n, _)| n == name) {
             Some((_, when)) => *when = at,
             None => self.timers.push((name.to_string(), at)),
@@ -32,7 +32,7 @@ impl NamedTimers {
 
     /// Removes the timer called `name`; true when one was waiting. A timer that has already
     /// fired is gone already, so cancelling it answers false.
-    pub(super) fn cancel(&mut self, name: &str) -> bool {
+    pub(crate) fn cancel(&mut self, name: &str) -> bool {
         let before = self.timers.len();
         self.timers.retain(|(n, _)| n != name);
         self.timers.len() != before
@@ -41,7 +41,7 @@ impl NamedTimers {
     /// When `name` is due, if it is waiting. Only the tests ask by name: the loop asks for the
     /// earliest of all.
     #[cfg(test)]
-    pub(super) fn at(&self, name: &str) -> Option<Instant> {
+    pub(crate) fn at(&self, name: &str) -> Option<Instant> {
         self.timers
             .iter()
             .find(|(n, _)| n == name)

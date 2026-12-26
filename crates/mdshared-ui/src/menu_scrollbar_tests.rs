@@ -590,3 +590,126 @@ fn a_lit_row_that_a_changed_query_leaves_out_of_view_is_not_the_one_enter_choose
         assert_eq!(choose(&mut menu, KeyName::Enter), Some(0), "{lit:?}");
     }
 }
+
+#[test]
+fn enter_with_a_query_chooses_nothing_after_the_bar_scrolled_the_first_match_away() {
+    let mut menu = filtered();
+    menu.set_query("item");
+    place(&mut menu, AREA);
+    drag_and_leave(&mut menu, 90.0);
+    assert!(!menu.row_in_view(0));
+    assert_eq!(choose(&mut menu, KeyName::Enter), None);
+}
+
+#[test]
+fn after_end_hold_or_vanished_bar_moves_stay_the_bars_and_light_no_row() {
+    // 1. After `end_hold` from a query change (list still scrolls).
+    let mut menu = filtered();
+    let (x, y) = on_thumb(&menu);
+    assert!(menu.bar_press(x, y, Instant::now()).over);
+    assert!(menu.bar_pointer(x, y + 40.0).scrolled);
+    edit(&mut menu, KeyName::Char('i'));
+    place(&mut menu, AREA);
+    let r = menu.row_rect(2);
+    assert!(
+        menu.bar_pointer(r.x + 20.0, r.cy()).over,
+        "after end_hold the press is still the bar's"
+    );
+    assert!(!menu.pointer_with_bar(r.x + 20.0, r.cy()));
+    assert_eq!(menu.hover, None, "no row lights before release");
+    assert!(menu.bar_release(r.x + 20.0, r.cy()).over);
+
+    // 2. When the bar vanishes mid-drag (query narrows to 1 row).
+    let mut menu = filtered();
+    let (x, y) = on_thumb(&menu);
+    assert!(menu.bar_press(x, y, Instant::now()).over);
+    menu.filter_field_mut()
+        .unwrap()
+        .field_mut()
+        .set_text("Item 39");
+    place(&mut menu, AREA);
+    assert!(menu.scrollbar().is_none());
+    let r = menu.row_rect(39);
+    assert!(
+        menu.bar_pointer(r.x + 20.0, r.cy()).over,
+        "vanished bar still owns the press"
+    );
+    assert!(!menu.pointer_with_bar(r.x + 20.0, r.cy()));
+    assert_eq!(menu.hover, None, "no row lights after bar vanished");
+    assert!(menu.bar_release(r.x + 20.0, r.cy()).over);
+}
+
+#[test]
+fn pasting_through_filter_field_mut_with_a_lit_row_then_enter_before_place_chooses_no_unseen_row() {
+    let mut menu = scrolled(false);
+    let k = row_in_the_middle(&menu);
+    let r = menu.row_rect(k);
+    menu.pointer(r.x + 20.0, r.cy());
+    assert_eq!(menu.hover, Some(k));
+    assert!(menu.filter_field_mut().unwrap().field_mut().insert("item"));
+    // No `place` before Enter: row `k` is now out of view at the top, so Enter must not choose it.
+    assert_eq!(choose(&mut menu, KeyName::Enter), Some(0));
+}
+
+#[test]
+fn row_after_bar_skips_a_disabled_chosen_row_and_handles_a_very_short_window() {
+    // 1. Disabled chosen row in view: arrow keys pick an enabled row in view, not an end.
+    let items = (0..40)
+        .map(|i| Item::new(i, format!("Item {i}")).checked(i == 12).enabled(i != 12))
+        .collect();
+    let mut menu = Menu::new(items, 100.0, 40.0, true);
+    place(&mut menu, AREA);
+    let (x, y) = on_thumb(&menu);
+    assert!(menu.bar_press(x, y, Instant::now()).over);
+    assert!(menu.bar_pointer(x, y + 60.0).scrolled);
+    assert!(menu.bar_release(x, y + 60.0).over);
+    // Scroll so the disabled checked row 12 is in view.
+    let delta = menu.row_rect(12).y - menu.option_viewport().y - 32.0;
+    menu.scroll_by(delta);
+    assert!(menu.row_in_view(12));
+    assert_eq!(menu.hover, None);
+    menu.step_options(true);
+    let lit = menu.hover.expect("an enabled row in view is lit");
+    assert_ne!(lit, 0, "did not jump to the start");
+    assert_ne!(lit, 12, "did not light the disabled row");
+    assert!(menu.row_in_view(lit));
+
+    // 2. Very short window where no row starts at or below `top` with its middle in view.
+    let items = (0..40).map(|i| Item::new(i, format!("Item {i}"))).collect();
+    let mut menu = Menu::new(items, 100.0, 40.0, true);
+    place(&mut menu, Rect::new(0.0, 0.0, 800.0, 50.0));
+    let (x, y) = on_thumb(&menu);
+    assert!(menu.bar_press(x, y, Instant::now()).over);
+    assert!(menu.bar_release(x, y).over);
+    // Scroll to the middle, offset by half a row so the visible row starts above `top`.
+    menu.scroll_by(320.0 + 16.0);
+    assert_eq!(menu.hover, None);
+    menu.step_options(true);
+    let lit = menu.hover.expect("a visible row is lit");
+    assert!(lit > 0 && lit < 39, "stayed near scroll (got {lit})");
+}
+
+#[test]
+fn scroll_to_infinity_then_changed_query_gives_finite_places() {
+    for grouped in [false, true] {
+        let items = (0..40).map(|i| Item::new(i, format!("Item {i}"))).collect();
+        let mut menu = Menu::new(items, 100.0, 40.0, true).with_filter("Find");
+        if grouped {
+            menu.set_option_groups(vec![(0, Some("All".into()))]);
+        }
+        place(&mut menu, AREA);
+        menu.scroll_to(f32::INFINITY);
+        menu.set_query("item");
+        assert_eq!(menu.scroll(), 0.0, "grouped {grouped}, before place");
+        assert!(
+            menu.row_rect(0).y.is_finite(),
+            "row 0 finite before place (grouped {grouped})"
+        );
+        place(&mut menu, AREA);
+        assert_eq!(menu.scroll(), 0.0, "grouped {grouped}, after place");
+        assert!(
+            menu.row_rect(0).y.is_finite(),
+            "row 0 finite after place (grouped {grouped})"
+        );
+    }
+}

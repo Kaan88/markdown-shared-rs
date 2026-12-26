@@ -762,3 +762,66 @@ fn up_after_the_pointer_only_crossed_the_bar_goes_on_where_the_list_is() {
         "the first in view, not the last of the list"
     );
 }
+
+#[test]
+fn a_combo_wired_through_menu_route_pointer_drags_the_thumb_and_holds_over_off_the_list() {
+    let many: Vec<String> = (0..60).map(|i| format!("Font {i}")).collect();
+    let mut c = ComboBox::new(many);
+    c.open(R);
+    place(&mut c);
+    let (_, thumb) = c.menu().unwrap().scrollbar().expect("60 rows scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    // Hovering the bar through `menu_mut().route_pointer` lights no row under it.
+    let hover = c.menu_mut().unwrap().route_pointer(x, y);
+    assert!(hover.over && hover.changed);
+    assert_eq!(c.menu().unwrap().hover, None);
+    // Pressing the thumb through `ComboBox::press`, then dragging through `Menu::route_pointer`.
+    assert_eq!(c.press(R, x, y), Outcome::Redraw);
+    let dragged = c.menu_mut().unwrap().route_pointer(x, y + 60.0);
+    assert!(dragged.over && dragged.changed);
+    let scrolled = c.menu().unwrap().scroll();
+    assert!(scrolled > 0.0, "thumb drag scrolled the list");
+    assert_eq!(c.menu().unwrap().hover, None);
+    // Off the menu while held: `over` stays true and dragging keeps scrolling.
+    let off = c.menu_mut().unwrap().route_pointer(2.0, y + 100.0);
+    assert!(off.over && off.changed);
+    assert!(c.menu().unwrap().scroll() > scrolled);
+    assert_eq!(c.menu().unwrap().hover, None);
+    assert_eq!(c.release(2.0, y + 100.0), Outcome::Redraw);
+    assert!(!c.menu().unwrap().bar_held());
+}
+
+#[test]
+fn typing_while_the_bar_is_held_keeps_the_press_the_bars_across_rebuild_and_close() {
+    for typed in ["f", "zzz"] {
+        let many: Vec<String> = (0..60).map(|i| format!("Font {i}")).collect();
+        let mut c = ComboBox::new(many);
+        c.open(R);
+        place(&mut c);
+        let (_, thumb) = c.menu().unwrap().scrollbar().unwrap();
+        let (x, y) = (thumb.cx(), thumb.cy());
+        assert_eq!(c.press(R, x, y), Outcome::Redraw);
+        assert!(c.pointer(x, y + 40.0));
+        // Typing rebuilds ("f") or closes ("zzz") the list while the left button is still down.
+        let ch = typed.chars().next().unwrap();
+        assert_eq!(
+            c.key(R, &KeyName::Char(ch), Mods::default(), Some(typed), false),
+            Outcome::Edited(true)
+        );
+        if c.is_open() {
+            place(&mut c);
+            let row = c.menu().unwrap().row_rect(2);
+            c.pointer(row.cx(), row.cy());
+            assert_eq!(c.menu().unwrap().hover, None, "no row lights ({typed})");
+            let off = c.menu_mut().unwrap().route_pointer(2.0, 2.0);
+            assert!(off.over, "press still belongs to the bar ({typed})");
+        }
+        // Release is still consumed by the bar (never `Unused`) and commits nothing.
+        let rel = c.release(2.0, 2.0);
+        assert_ne!(rel, Outcome::Unused, "release stays the bar's ({typed})");
+        assert_ne!(rel, Outcome::Committed, "nothing committed ({typed})");
+        assert_eq!(c.text(), typed);
+        // A second release is no longer the bar's.
+        assert_eq!(c.release(2.0, 2.0), Outcome::Unused);
+    }
+}

@@ -565,3 +565,56 @@ fn wheel_uses_the_latest_logical_pointer_and_the_host_vertical_sign() {
     t.event(Event::PointerLeave);
     assert_eq!(t.event(wheel(-70.0)), Outcome::Ignored);
 }
+
+#[test]
+fn the_scrollbar_in_hosted_folder_picker_drags_pages_and_cancels_without_choosing_a_folder() {
+    let mut t = Test::new();
+    t.open();
+    t.draw();
+    let (track, thumb) = t
+        .c
+        .menu(1)
+        .unwrap()
+        .scrollbar()
+        .expect("picker has a scrollbar");
+    // Pressing and releasing on the thumb must never choose a folder underneath.
+    assert_eq!(t.press(thumb, Button::Left), Outcome::Changed);
+    assert!(t.c.bar_held());
+    let to = Rect::new(thumb.x, thumb.y + 60.0, thumb.w, thumb.h);
+    assert_eq!(t.point(to), Outcome::Changed);
+    let scrolled = t.c.menu(1).unwrap().scroll();
+    assert!(scrolled > 0.0, "thumb drag scrolled the picker");
+    assert_eq!(t.release(to), Outcome::Changed);
+    assert!(!t.c.bar_held());
+    // Pressing the track pages and repeats through the cascade's dwell timer.
+    let below = Rect::new(track.x, track.bottom() - 3.0, track.w, 2.0);
+    assert_eq!(t.press(below, Button::Left), Outcome::Changed);
+    let paged = t.c.menu(1).unwrap().scroll();
+    assert!(paged > scrolled);
+    let due = t.c.deadline().expect("held track repeats");
+    t.clock.advance(due.saturating_duration_since(t.clock.now()));
+    assert_eq!(t.input.dwell(&mut t.c, t.clock.now()), Outcome::Changed);
+    assert!(t.c.menu(1).unwrap().scroll() > paged);
+    // PressLost cancels the hold.
+    assert_eq!(
+        t.event(Event::PressLost {
+            button: Button::Left,
+        }),
+        Outcome::Changed
+    );
+    assert!(!t.c.bar_held());
+    assert_eq!(t.c.deadline(), None);
+    // Hovering the bar widens it and PointerLeave clears the hover without dropping a held thumb.
+    let (_, thumb) = t.c.menu(1).unwrap().scrollbar().unwrap();
+    assert_eq!(t.point(thumb), Outcome::Changed);
+    assert_eq!(t.event(Event::PointerLeave), Outcome::Changed);
+    // Dragging the thumb across the filter field does not pass moves or release to the field.
+    assert_eq!(t.press(thumb, Button::Left), Outcome::Changed);
+    let filter = t.c.menu(1).unwrap().filter_rect();
+    let _ = t.point(filter);
+    assert!(t.c.bar_held());
+    assert_eq!(t.event(Event::PointerLeave), Outcome::Changed);
+    assert!(t.c.bar_held(), "PointerLeave keeps a held thumb held");
+    assert_eq!(t.release(filter), Outcome::Changed);
+    assert!(!t.c.bar_held());
+}

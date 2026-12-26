@@ -501,6 +501,10 @@ pub struct Menu<T> {
     /// The mouse on the scrollbar ([`bar_press`](Self::bar_press)); idle unless the application
     /// gives the menu those events.
     bar: scroll::BarPointer,
+    /// Whether [`route_pointer`](Self::route_pointer) routes through the scrollbar even before a
+    /// press (true for lists built by `Dropdown`, `ComboBox` and settings forms; false for plain
+    /// `Menu::new`).
+    pub(crate) bar_mouse: bool,
     /// What the scrollbar did since the keyboard last lit a row, which decides what Enter and
     /// the arrow keys do with no row lit (`menu_scrollbar.rs`).
     bar_use: scrollbar::BarUse,
@@ -597,6 +601,7 @@ impl<T: Clone> Menu<T> {
             scroll: 0.0,
             content: 0.0,
             bar: scroll::BarPointer::new().timer_name(BAR_TIMER),
+            bar_mouse: false,
             bar_use: scrollbar::BarUse::No,
             reveal: None,
             access: false,
@@ -1632,7 +1637,11 @@ impl<T: Clone> Menu<T> {
     /// old menu's [`scroll`](Self::scroll), and set [`hover`](Self::hover) for a row to stay lit;
     /// [`highlight`](Self::highlight) would bring that row into view. Not a number is the top.
     pub fn scroll_to(&mut self, to: f32) {
-        self.scroll = to.max(0.0);
+        self.scroll = if to.is_nan() {
+            0.0
+        } else {
+            to.clamp(0.0, f32::MAX)
+        };
         self.reveal = None;
     }
 

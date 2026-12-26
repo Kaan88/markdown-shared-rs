@@ -793,3 +793,43 @@ fn a_held_track_repeats_by_the_time_of_the_events() {
     assert_eq!(fire(&mut d, bar), InputOutcome::Unused, "let go of");
     assert!(d.is_open());
 }
+
+#[test]
+fn closing_a_list_while_its_track_is_held_cancels_the_bar_timer() {
+    let clock = ManualClock::new();
+    let bar = crate::menu::BAR_TIMER;
+    let mut timers = crate::host::timers::NamedTimers::default();
+    let mut d = long();
+    let (track, _) = d.menu().unwrap().scrollbar().unwrap();
+    let down = Event::Press {
+        x: track.cx(),
+        y: track.bottom() - 2.0,
+        button: Button::Left,
+        clicks: 1,
+    };
+    assert_eq!(d.route(FIELD, true, clock.now(), &down).0, InputOutcome::Redraw);
+    d.sync_bar_timers(&mut timers);
+    assert_eq!(
+        timers.at(bar),
+        Some(clock.now() + crate::scroll::REPEAT_DELAY)
+    );
+    // Closing via Escape cancels the host timer even though `self.menu` is now None.
+    let esc = Event::Key(KeyPress {
+        name: Some(KeyName::Escape),
+        mods: Mods::default(),
+        text: None,
+        repeat: false,
+    });
+    assert_eq!(d.route(FIELD, true, clock.now(), &esc).0, InputOutcome::Redraw);
+    d.sync_bar_timers(&mut timers);
+    assert!(!d.is_open());
+    assert_eq!(timers.at(bar), None, "closing cancelled BAR_TIMER");
+    // The release of the closed list's bar press is still taken (not Unused).
+    let up = Event::Release {
+        x: 2.0,
+        y: 2.0,
+        button: Button::Left,
+    };
+    assert_eq!(d.route(FIELD, true, clock.now(), &up).0, InputOutcome::Taken);
+    assert_eq!(d.route(FIELD, true, clock.now(), &up).0, InputOutcome::Unused);
+}

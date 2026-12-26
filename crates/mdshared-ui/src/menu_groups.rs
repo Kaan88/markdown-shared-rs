@@ -28,7 +28,12 @@ impl<T: Clone> Menu<T> {
     }
 
     pub(super) fn clamped_scroll(&self, scroll: f32, max: f32) -> f32 {
-        let scroll = scroll.clamp(0.0, max);
+        let max = max.max(0.0);
+        let scroll = if scroll.is_nan() {
+            0.0
+        } else {
+            scroll.clamp(0.0, max)
+        };
         if self.option_groups.is_empty() {
             scroll.round().min(max)
         } else {

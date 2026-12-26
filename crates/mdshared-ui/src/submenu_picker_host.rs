@@ -102,6 +102,7 @@ impl FolderPickerInput {
             cx.forget_click();
         }
         if let Event::PointerMove { x, y } = *event
+            && !cascade.bar_held()
             && let Some(k) = cascade.folder_picker_level()
         {
             let r = cascade.menus[k].filter_rect();
@@ -315,6 +316,7 @@ impl FolderPickerInput {
         if matches!(out, Outcome::Outside | Outcome::Close)
             || matches!(out, Outcome::Chosen(_)) && !cascade.keeps_open()
         {
+            cascade.bar_cancel();
             cascade.picker_preedit(None);
             self.dismiss();
         }
@@ -348,13 +350,16 @@ impl FolderPickerInput {
                 | Event::Release { .. }
                 | Event::Wheel { .. }
         );
-        if pointer_event && (captured || self.pointer.is_some_and(|(x, y)| rect.contains(x, y))) {
+        if !cascade.bar_held()
+            && pointer_event
+            && (captured || self.pointer.is_some_and(|(x, y)| rect.contains(x, y)))
+        {
             let restored = cascade.cancel_wait();
             let hover = !captured
                 && matches!(event, Event::PointerMove { .. })
                 && self
                     .pointer
-                    .is_some_and(|(x, y)| cascade.pointer(x, y, frame.now));
+                    .is_some_and(|(x, y)| cascade.pointer_with_bar(x, y, frame.now));
             let out = self.field_event(cascade, k, frame, event);
             if captured || !matches!(out, Outcome::Ignored) {
                 if matches!(
@@ -466,14 +471,26 @@ impl FolderPickerInput {
     ) -> Outcome<T> {
         match *event {
             Event::PointerMove { x, y } => {
+                let bar = cascade.bar_pointer(x, y);
+                if bar.over {
+                    return outcome(bar.redraw());
+                }
                 let routed = cascade.route_pointer(x, y, now);
-                if routed.changed || routed.over {
-                    outcome(routed.changed)
+                if routed.changed || bar.redraw() || routed.over {
+                    outcome(routed.changed || bar.redraw())
                 } else {
                     Outcome::Ignored
                 }
             }
-            Event::PointerLeave => outcome(cascade.pointer(f32::NAN, f32::NAN, now)),
+            Event::PointerLeave => {
+                let bar = cascade.bar_leave();
+                let ptr = if cascade.bar_held() {
+                    false
+                } else {
+                    cascade.pointer(f32::NAN, f32::NAN, now)
+                };
+                outcome(bar | ptr)
+            }
             Event::Wheel { dy, .. } => {
                 let Some((x, y)) = self.pointer else {
                     return Outcome::Ignored;
@@ -487,6 +504,12 @@ impl FolderPickerInput {
             }
             Event::Press { x, y, button, .. } => {
                 self.row_press = None;
+                if button == Button::Left {
+                    let bar = cascade.bar_press(x, y, now);
+                    if bar.over {
+                        return outcome(bar.redraw());
+                    }
+                }
                 if !cascade.contains(x, y) {
                     self.dismiss_button = Some(button);
                     return Outcome::Outside;
@@ -510,6 +533,11 @@ impl FolderPickerInput {
                 y,
                 button: Button::Left,
             } => {
+                let bar = cascade.bar_release(x, y);
+                if bar.over {
+                    self.row_press = None;
+                    return outcome(bar.redraw());
+                }
                 let press = self.row_press.take();
                 if let Some(k) = cascade.folder_picker_level()
                     && cascade.level_at(x, y) == Some(k)
@@ -568,6 +596,7 @@ impl FolderPickerInput {
     fn let_go<T: Clone>(&mut self, cascade: &mut Cascade<T>) {
         self.field.cancel();
         self.row_press = None;
+        cascade.bar_cancel();
         if let Some(k) = cascade.folder_picker_level() {
             cascade.menus[k]
                 .filter_field_mut()

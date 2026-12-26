@@ -867,3 +867,64 @@ fn the_thumb_of_a_long_list_is_dragged_and_a_held_track_repeats() {
     assert_eq!(rig.combo.bar_deadline(), None);
     assert_eq!(rig.combo.text(), "");
 }
+
+#[test]
+fn typing_while_the_bar_is_held_swallows_moves_and_release_across_rebuild_and_close() {
+    for typed in ["f", "zzz"] {
+        let mut rig = Rig::with(ComboBox::new(
+            (0..60).map(|i| format!("Font {i}")).collect::<Vec<_>>(),
+        ));
+        let arrow = rig.arrow_at();
+        rig.left(arrow);
+        rig.release(arrow);
+        rig.place();
+        let (_, thumb) = rig.combo.menu().unwrap().scrollbar().expect("it scrolls");
+        let (x, y) = (thumb.cx(), thumb.cy());
+        assert_eq!(rig.left((x, y)), InputOutcome::Redraw);
+        let _ = rig.send(Event::PointerMove { x, y: y + 40.0 });
+        assert_eq!(rig.typ(typed), InputOutcome::Edited);
+        if rig.combo.is_open() {
+            rig.place();
+            let row = rig.row_at(2);
+            let moved = rig.send(Event::PointerMove { x: row.0, y: row.1 });
+            assert!(moved.taken(), "move over rebuilt row is taken ({typed})");
+            assert_eq!(rig.combo.menu().unwrap().hover, None, "{typed}");
+        }
+        // Moving outside must still be taken (not Unused, no text drag).
+        let outside = rig.send(Event::PointerMove { x: 2.0, y: 2.0 });
+        assert!(outside.taken(), "move outside stays taken ({typed})");
+        // Release must be taken (not Unused) and commit nothing.
+        let rel = rig.release((2.0, 2.0));
+        assert!(rel.taken(), "release stays taken ({typed})");
+        assert!(rel.chosen().is_none(), "{typed}");
+        // Next release is unused.
+        assert_eq!(rig.release((2.0, 2.0)), InputOutcome::Unused);
+    }
+}
+
+#[test]
+fn rebuilding_or_closing_a_combo_list_while_its_track_is_held_cancels_the_bar_timer() {
+    let bar = crate::menu::BAR_TIMER;
+    for typed in ["f", "zzz"] {
+        let mut timers = crate::host::timers::NamedTimers::default();
+        let mut rig = Rig::with(ComboBox::new(
+            (0..60).map(|i| format!("Font {i}")).collect::<Vec<_>>(),
+        ));
+        let arrow = rig.arrow_at();
+        rig.left(arrow);
+        rig.release(arrow);
+        rig.place();
+        let (track, _) = rig.combo.menu().unwrap().scrollbar().expect("it scrolls");
+        let end = (track.cx(), track.bottom() - 2.0);
+        assert_eq!(rig.left(end), InputOutcome::Redraw);
+        rig.combo.sync_bar_timers(&mut timers);
+        assert!(timers.at(bar).is_some(), "track press armed BAR_TIMER ({typed})");
+        assert_eq!(rig.typ(typed), InputOutcome::Edited);
+        rig.combo.sync_bar_timers(&mut timers);
+        assert_eq!(
+            timers.at(bar),
+            None,
+            "rebuild/close cancelled BAR_TIMER ({typed})"
+        );
+    }
+}

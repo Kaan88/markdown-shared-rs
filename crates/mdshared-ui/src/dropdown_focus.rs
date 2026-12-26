@@ -379,9 +379,11 @@ mod host {
             list_scope: Option<K>,
             event: &Event,
         ) -> InputOutcome<usize> {
-            let (outcome, redraw) =
-                self.route_with_focus_at(field, focus, button, list_scope, cx.now(), event);
-            self.apply_bar_timer(cx);
+            let (outcome, redraw, sync_timer) =
+                self.route_with_focus_tracked(field, focus, button, list_scope, cx.now(), event);
+            if sync_timer {
+                self.apply_bar_timer(cx);
+            }
             if redraw || outcome.redraw() {
                 cx.request_redraw_all();
             }
@@ -399,7 +401,48 @@ mod host {
             event: &Event,
         ) -> (InputOutcome<usize>, bool) {
             let now = std::time::Instant::now();
-            self.route_with_focus_at(field, focus, button, list_scope, now, event)
+            let (outcome, redraw, _) =
+                self.route_with_focus_tracked(field, focus, button, list_scope, now, event);
+            (outcome, redraw)
+        }
+
+        #[cfg(test)]
+        fn route_with_focus_and_timers<K: Copy + Eq>(
+            &mut self,
+            field: Rect,
+            focus: &mut Focus<K>,
+            button: K,
+            list_scope: Option<K>,
+            now: std::time::Instant,
+            timers: &mut crate::host::timers::NamedTimers,
+            event: &Event,
+        ) -> (InputOutcome<usize>, bool) {
+            let (outcome, redraw, sync_timer) =
+                self.route_with_focus_tracked(field, focus, button, list_scope, now, event);
+            if sync_timer {
+                self.sync_bar_timers(timers);
+            }
+            (outcome, redraw)
+        }
+
+        fn route_with_focus_tracked<K: Copy + Eq>(
+            &mut self,
+            field: Rect,
+            focus: &mut Focus<K>,
+            button: K,
+            list_scope: Option<K>,
+            now: std::time::Instant,
+            event: &Event,
+        ) -> (InputOutcome<usize>, bool, bool) {
+            let covered = self.is_open()
+                && list_scope.is_some_and(|scope| {
+                    !focus.has_top_returning_scope(scope, button) && focus.scope_is_covered(scope)
+                });
+            let (outcome, redraw) =
+                self.route_with_focus_at(field, focus, button, list_scope, now, event);
+            // A covered list never touches the shared BAR_TIMER unless it just cancelled its own
+            // held press.
+            (outcome, redraw, !covered || redraw)
         }
 
         fn route_with_focus_at<K: Copy + Eq>(
@@ -433,6 +476,10 @@ mod host {
                         Event::Focus(false)
                             | Event::PressLost {
                                 button: Button::Left,
+                            }
+                            | Event::Release {
+                                button: Button::Left,
+                                ..
                             }
                     );
                     return (InputOutcome::Unused, lost_press && self.cancel());

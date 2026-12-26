@@ -860,13 +860,51 @@ fn enter_chooses_no_folder_the_scrollbar_took_out_of_view() {
         matches!(c.key(&KeyName::Enter), Outcome::Chosen(_)),
         "a folder lit by the keys is chosen"
     );
-    // A typed query chooses its first match, wherever the bar is.
+    // A typed query still does not choose its first match once the bar scrolled it out of view.
     let mut c = many();
     open(&mut c);
     query(&mut c, "Folder");
     place(&mut c, AREA);
     drag(&mut c);
-    assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(0));
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Nothing);
+}
+
+#[test]
+fn end_keys_at_the_ends_bring_a_scrolled_away_folder_selection_back_into_view() {
+    let drag = |c: &mut Cascade<usize>, dy: f32| {
+        let (_, thumb) = c.menu(1).unwrap().scrollbar().expect("36 folders scroll");
+        let (x, y) = (thumb.cx(), thumb.cy());
+        let now = std::time::Instant::now();
+        assert!(c.bar_press(x, y, now).over);
+        assert!(c.bar_pointer(x, y + dy).scrolled);
+        assert!(c.bar_release(x, y + dy).over);
+    };
+    for key in [KeyName::Up, KeyName::Home, KeyName::PageUp] {
+        let mut c = many();
+        open(&mut c);
+        place(&mut c, AREA);
+        drag(&mut c, 120.0);
+        assert!(c.menu(1).unwrap().lit_out_of_view());
+        assert_eq!(c.key(&key), Outcome::Changed, "{key:?} brings row 0 back");
+        place(&mut c, AREA);
+        assert!(!c.menu(1).unwrap().lit_out_of_view(), "{key:?}");
+    }
+    for key in [KeyName::Down, KeyName::End, KeyName::PageDown] {
+        let mut c = many();
+        open(&mut c);
+        place(&mut c, AREA);
+        assert_eq!(c.key(&KeyName::End), Outcome::Changed);
+        place(&mut c, AREA);
+        drag(&mut c, -120.0);
+        assert!(c.menu(1).unwrap().lit_out_of_view());
+        assert_eq!(
+            c.key(&key),
+            Outcome::Changed,
+            "{key:?} brings last row back"
+        );
+        place(&mut c, AREA);
+        assert!(!c.menu(1).unwrap().lit_out_of_view(), "{key:?}");
+    }
 }
 
 #[test]

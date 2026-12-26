@@ -292,6 +292,11 @@ impl<T: Clone> Menu<T> {
             // A row that is no longer lit is not brought into view.
             self.reveal = self.reveal.filter(|_| self.hover == self.reveal);
             self.back_to_top();
+            if self.hover.is_some_and(|i| {
+                self.hidden(i) || (!self.rows.is_empty() && !self.row_in_view(i))
+            }) {
+                self.unlight();
+            }
         }
         shown
     }

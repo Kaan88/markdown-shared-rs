@@ -331,3 +331,36 @@ fn both_forms_say_where_the_scrollbar_of_the_open_list_is() {
         pages::Form::list_for_test
     );
 }
+
+#[test]
+fn typing_into_a_combo_row_while_its_bar_is_held_lights_no_row_and_keeps_the_release() {
+    let mut f = combo_form();
+    let mut gfx = Gfx::new();
+    let mut bmp = Bitmap::new(WINDOW.w as u32, WINDOW.h as u32);
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    draw_form(&mut f, &mut p);
+    f.combo_list(0, true);
+    draw_form(&mut f, &mut p);
+    let (_, thumb) = f.list_scrollbar().expect("60 suggestions scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    assert_eq!(f.press(x, y, Mods::default(), 1), Outcome::Redraw);
+    assert!(f.pointer_move(x, y + 40.0));
+    // Typing filters and rebuilds the combo list while the mouse button is still down.
+    assert_eq!(
+        f.key(&KeyName::Char('i'), Mods::default(), Some("i")),
+        Outcome::Changed {
+            id: LONG,
+            value: Value::Text("i".into()),
+        }
+    );
+    draw_form(&mut f, &mut p);
+    let r = form_menu(&f).row_rect(2);
+    assert!(!f.pointer_move(r.cx(), r.cy()));
+    assert_eq!(
+        form_menu(&f).hover,
+        None,
+        "rebuilt combo list lights no row before release"
+    );
+    assert_eq!(f.release(r.cx(), r.cy()), Outcome::Redraw);
+    assert!(f.combo_open(LONG), "release did not choose a suggestion");
+}

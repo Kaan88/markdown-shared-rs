@@ -165,9 +165,12 @@ impl<T> Dropdown<T> {
     }
 
     pub(super) fn apply_bar_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>) {
-        if let Some(menu) = &mut self.menu {
-            menu.bar_apply_timer(cx);
-        }
+        self.bar_hold.apply_timer(cx, self.menu.as_ref());
+    }
+
+    #[cfg(test)]
+    pub(super) fn sync_bar_timers(&mut self, timers: &mut crate::host::timers::NamedTimers) {
+        self.bar_hold.sync_timers(timers, self.menu.as_ref());
     }
 
     /// The route without a window, at the event's time `now`. The flag is a redraw for an event that was not taken (a
@@ -181,7 +184,7 @@ impl<T> Dropdown<T> {
     ) -> (InputOutcome<usize>, bool) {
         let open = self.is_open();
         match event {
-            Event::PointerMove { x, y } if open => {
+            Event::PointerMove { x, y } if open || self.bar_press_down() => {
                 let o = self.route_pointer(*x, *y);
                 (
                     if o.changed {

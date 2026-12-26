@@ -587,6 +587,8 @@ pub struct Form {
     /// An open dropdown: its row, and the menu of its options.
     menu: Option<(usize, Menu<usize>)>,
     menu_pressed: Option<usize>,
+    /// Press ownership for an open list's scrollbar across rebuilds and closes.
+    menu_bar: crate::menu::scrollbar::MenuBarHold,
     /// The category the user jumped to, and the scroll that put it at the top.
     pin: Option<(usize, f32)>,
     /// A category asked for before the form was laid out: jumped to by the next layout.
@@ -696,6 +698,7 @@ impl Form {
             bar_hover: false,
             menu: None,
             menu_pressed: None,
+            menu_bar: crate::menu::scrollbar::MenuBarHold::default(),
             pin: None,
             pending_jump: None,
             single_page: false,
@@ -1559,6 +1562,8 @@ impl Form {
         let c = self.control_rect(i);
         let mut menu = Menu::new(items, c.right(), c.bottom() + 4.0, true);
         menu.hover = Some(*value);
+        self.menu_bar
+            .adopt(self.menu.as_ref().map(|(_, m)| m), &mut menu);
         self.menu = Some((i, menu));
         if matches!(self.drag, Drag::Slider(..) | Drag::Number(_)) {
             // The menu takes the pointer: the thumb is let go.
@@ -1895,6 +1900,9 @@ impl Form {
         if let Some((_, menu)) = &mut self.menu {
             return menu.pointer_with_bar(x, y);
         }
+        if self.menu_bar.is_down(None::<&Menu<usize>>) {
+            return false;
+        }
         match self.drag {
             Drag::Bar(grab) => {
                 if let Some((track, thumb)) = self.bar() {
@@ -1979,6 +1987,7 @@ impl Form {
         self.drag = Drag::None;
         self.pressed = None;
         self.menu_pressed = None;
+        self.menu_bar.clear_for_new_press();
         self.focus_visible = false;
         if let Some(o) = self.colour_press(x, y, mods, clicks, None) {
             return o;
@@ -1999,7 +2008,7 @@ impl Form {
         if let Some((_, menu)) = &mut self.menu {
             if menu.contains(x, y) {
                 // A press on the list's scrollbar is the bar's: no row is remembered.
-                if !menu.bar_press(x, y, now).over {
+                if !self.menu_bar.press(menu, x, y, now) {
                     menu.pointer(x, y);
                     self.menu_pressed = menu.hover;
                 }
@@ -2114,12 +2123,21 @@ impl Form {
             return self.drag_number_release();
         }
         self.drag = Drag::None;
+        let (bar_taken, bar_live) = self
+            .menu_bar
+            .release(self.menu.as_mut().map(|(_, m)| m), x, y);
+        if bar_taken {
+            self.menu_pressed = None;
+            self.pressed = None;
+            return if bar_live {
+                Outcome::Redraw
+            } else {
+                Outcome::None
+            };
+        }
         if let Some((i, menu)) = &mut self.menu {
             let i = *i;
             let pressed = self.menu_pressed.take();
-            if menu.bar_release(x, y).over {
-                return Outcome::Redraw;
-            }
             // The release of the press that opened a combo list is on its arrow, off the list:
             // it must not drop the lit row.
             if pressed.is_some() || !matches!(self.rows.get(i), Some(Row::Text { .. })) {
@@ -2196,7 +2214,7 @@ impl Form {
         };
         self.drag = Drag::None;
         let control = self.pressed.take().is_some();
-        let bar = self.menu.as_mut().is_some_and(|(_, m)| m.bar_cancel());
+        let bar = self.menu_bar.cancel(self.menu.as_mut().map(|(_, m)| m));
         let item = self.menu_pressed.take().is_some() || bar;
         let pressed = control || item;
         match (colour, value) {

@@ -639,6 +639,23 @@ impl BarPointer {
         }
     }
 
+    /// Whether the left press currently down belongs to the bars (held, or ended early because
+    /// the bar disappeared or [`end_hold`](Self::end_hold) ran), awaiting its release or
+    /// [`cancel`](Self::cancel).
+    pub(crate) fn press_down(&self) -> bool {
+        self.held.is_some() || self.vanished_down
+    }
+
+    /// Marks this pointer as awaiting the release of a press that began on an earlier menu's
+    /// scrollbar before this menu replaced it.
+    pub(crate) fn carry_ended_press(&mut self) {
+        self.held = None;
+        self.hovered = None;
+        self.deadline = None;
+        self.elsewhere = false;
+        self.vanished_down = true;
+    }
+
     /// Time has come to `now`: when the repeat is due, pages again and sets the next deadline
     /// one interval on. The repeat ends for good (no deadline) when the pointer, along the bar,
     /// is no longer beyond the thumb in the direction pressed, or the offset is at that end, or

@@ -746,6 +746,8 @@ pub struct Form {
     drag: Option<usize>,
     menu: Option<(usize, Menu<usize>)>,
     menu_pressed: Option<usize>,
+    /// Press ownership for an open list's scrollbar across closes.
+    menu_bar: crate::menu::scrollbar::MenuBarHold,
 
     // The last layout.
     laid: bool,
@@ -794,6 +796,7 @@ impl Form {
             drag: None,
             menu: None,
             menu_pressed: None,
+            menu_bar: crate::menu::scrollbar::MenuBarHold::default(),
             laid: false,
             geo: Geo::default(),
             placed: Vec::new(),
@@ -1371,6 +1374,8 @@ impl Form {
         let c = self.placed(i).map_or(Rect::default(), |pl| pl.ctrl);
         let mut menu = Menu::new(items, c.right(), c.bottom() + 4.0, true);
         menu.hover = Some(value);
+        self.menu_bar
+            .adopt(self.menu.as_ref().map(|(_, old)| old), &mut menu);
         self.menu = Some((i, menu));
     }
 
@@ -1637,6 +1642,9 @@ impl Form {
         if let Some((_, menu)) = &mut self.menu {
             return menu.pointer_with_bar(x, y);
         }
+        if self.menu_bar.is_down(None::<&Menu<usize>>) {
+            return false;
+        }
         if let Some(i) = self.drag {
             let c = self.current;
             let rel = x - self.text_area(i).x;
@@ -1683,11 +1691,12 @@ impl Form {
         self.drag = None;
         self.pressed = None;
         self.menu_pressed = None;
+        self.menu_bar.clear_for_new_press();
         self.focus_visible = false;
         if let Some((_, menu)) = &mut self.menu {
             if menu.contains(x, y) {
                 // A press on the list's scrollbar is the bar's: no row is remembered.
-                if !menu.bar_press(x, y, now).over {
+                if !self.menu_bar.press(menu, x, y, now) {
                     menu.pointer(x, y);
                     self.menu_pressed = menu.hover;
                 }
@@ -1748,12 +1757,21 @@ impl Form {
     /// The button went up: the control the press began on acts if the pointer is still on it.
     pub fn release(&mut self, x: f32, y: f32) -> Outcome {
         self.drag = None;
+        let (bar_taken, bar_live) = self
+            .menu_bar
+            .release(self.menu.as_mut().map(|(_, m)| m), x, y);
+        if bar_taken {
+            self.menu_pressed = None;
+            self.pressed = None;
+            return if bar_live {
+                Outcome::Redraw
+            } else {
+                Outcome::None
+            };
+        }
         if let Some((i, menu)) = &mut self.menu {
             let i = *i;
             let pressed = self.menu_pressed.take();
-            if menu.bar_release(x, y).over {
-                return Outcome::Redraw;
-            }
             menu.pointer(x, y);
             if pressed.is_some() && menu.hover == pressed {
                 let k = menu.chosen();
@@ -1810,7 +1828,7 @@ impl Form {
         self.cancel_text_pointer();
         let drag = self.drag.take().is_some();
         let control = self.pressed.take().is_some();
-        let bar = self.menu.as_mut().is_some_and(|(_, m)| m.bar_cancel());
+        let bar = self.menu_bar.cancel(self.menu.as_mut().map(|(_, m)| m));
         let item = self.menu_pressed.take().is_some() || bar;
         if text || drag || control || item {
             Outcome::Redraw

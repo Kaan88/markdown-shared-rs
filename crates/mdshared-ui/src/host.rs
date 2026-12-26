@@ -244,6 +244,9 @@ mod raw_cursor;
 mod resize;
 mod run;
 mod strip;
+#[cfg(test)]
+pub(crate) mod timers;
+#[cfg(not(test))]
 mod timers;
 
 pub use file_drop::FileDrop;

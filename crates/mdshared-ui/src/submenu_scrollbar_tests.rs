@@ -328,3 +328,56 @@ fn a_query_typed_while_a_cascades_thumb_is_held_takes_the_list_to_its_top() {
     assert_eq!(c.menu(0).unwrap().scroll(), 0.0);
     assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(0));
 }
+
+#[test]
+fn using_a_parents_bar_clears_a_child_row_moves_focus_and_renews_the_aim_apex() {
+    let mut c = nested();
+    let now = Instant::now();
+    // Open the submenu of row 0 in the parent menu.
+    let (x, y) = on(&c, 0, 0);
+    c.click(x, y);
+    place(&mut c, AREA);
+    // Hover row 2 in the child submenu: child is lit and focused.
+    let (cx, cy) = on(&c, 1, 2);
+    assert!(c.pointer_with_bar(cx, cy, now));
+    assert_eq!(c.menu(1).unwrap().hover, Some(2));
+    assert_eq!(c.focus(), 1);
+    // Now move onto and drag the parent menu's scrollbar.
+    let (bx, by) = thumb(&c, 0);
+    assert!(c.bar_press(bx, by, now).over);
+    assert!(c.bar_pointer(bx, by + 60.0).scrolled);
+    assert_eq!(
+        c.menu(1).unwrap().hover,
+        None,
+        "child row light was cleared"
+    );
+    assert_eq!(c.focus(), 0, "focus moved back to the parent");
+    // Pressing Enter must NOT execute the previously hovered child row 102!
+    assert_ne!(c.key(&KeyName::Enter), Outcome::Chosen(102));
+    assert!(c.bar_release(bx, by + 60.0).over);
+
+    // Renewing the apex: open row 0's submenu, move to parent row 0 (apex near top),
+    // then move down onto the parent's bar near the bottom, then horizontally left onto a parent
+    // row. Without a renewed apex, moving from the top apex toward the lower-right corner of the
+    // child rect would wrongly count as aiming at the child!
+    let mut c = nested();
+    let (x, y) = on(&c, 0, 0);
+    c.click(x, y);
+    place(&mut c, AREA);
+    // Set apex at top-left of parent row 0.
+    let r0 = c.menu(0).unwrap().row_rect(0);
+    c.pointer_with_bar(r0.x + 8.0, r0.cy(), now);
+    // Move onto the parent's scrollbar lower down (so the bar renews the apex near the right edge).
+    let (track, _) = c.menu(0).unwrap().scrollbar().unwrap();
+    let bar_y = track.cy();
+    assert!(c.bar_pointer(track.cx(), bar_y).over);
+    // Now move left from the bar onto the parent row at `bar_y` (away from the child menu on the right).
+    let target_x = c.menu(0).unwrap().rect().x + 20.0;
+    c.pointer_with_bar(target_x, bar_y, now);
+    let expected = (0..40).find(|&i| c.menu(0).unwrap().row_rect(i).contains(target_x, bar_y));
+    assert_eq!(
+        c.menu(0).unwrap().hover,
+        expected,
+        "moving left off the bar lights the parent row instead of aiming from the old apex"
+    );
+}

@@ -73,6 +73,19 @@ impl<T: Clone> Cascade<T> {
     /// on to [`pointer`](Self::pointer) then.
     pub fn bar_pointer(&mut self, x: f32, y: f32) -> BarOutcome {
         let held = self.menus.iter().position(Menu::bar_held);
+        if self.bar_down && held.is_none() {
+            // The press belongs to a bar whose hold ended (menu closed, query changed or bar
+            // vanished): keep every bar unhovered and every row unlit until release.
+            self.pending = None;
+            let mut out = BarOutcome {
+                over: true,
+                ..BarOutcome::default()
+            };
+            for menu in &mut self.menus {
+                out.changed |= menu.bar_leave();
+            }
+            return out;
+        }
         let under = held.or_else(|| self.level_at(x, y));
         let mut out = BarOutcome::default();
         for (k, menu) in self.menus.iter_mut().enumerate() {
@@ -156,19 +169,31 @@ impl<T: Clone> Cascade<T> {
     }
 
     /// The pointer is a bar's, of the menu at `level`: what waited to open or close does not,
-    /// and of the rows only those whose submenus are open stay lit. True if that changed what is
-    /// drawn.
+    /// any leaf child light beyond `level` goes out, focus moves to `level` (or the picker), the
+    /// aim apex renews here, and of the rows only those whose submenus are open stay lit. True if
+    /// that changed what is drawn.
     fn rest_on_bar(&mut self, level: Option<usize>, at: (f32, f32), how: BarUse) -> bool {
         self.pending = None;
         if at.0.is_finite() && at.1.is_finite() {
             self.last = Some(at);
+            self.apex = Some(at);
         }
         let Some(k) = level else {
             return false;
         };
         let before = self.lit();
+        let mut picker = false;
+        let last = self.menus.len() - 1;
+        if last > k {
+            if let Some(leaf) = &mut self.menus[last].picker {
+                picker |= leaf.pointer.take().is_some();
+            } else {
+                self.menus[last].set_pointer_hover(None);
+            }
+        }
         let open = self.path.get(k).copied();
-        let picker = self.menus[k].leave_rows(open, how);
+        picker |= self.menus[k].leave_rows(open, how);
+        self.focus = self.folder_picker_level().unwrap_or(k);
         self.hold_path(k);
         picker || before != self.lit()
     }

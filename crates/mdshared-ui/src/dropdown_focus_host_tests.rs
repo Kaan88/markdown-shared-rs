@@ -801,3 +801,112 @@ fn ordinary_host_events_keep_the_same_outcomes_redraws_and_broadcasts() {
         place(&mut old);
     }
 }
+
+#[test]
+fn a_covered_list_cancels_a_held_scrollbar_on_left_release() {
+    for track in [false, true] {
+        let mut d = Dropdown::new((0..60).map(|i| ('a', format!("Option {i}"))), 0);
+        let mut focus = dialog_focus();
+        d.open_menu(FIELD);
+        place(&mut d);
+        crate::flyout::open_scope_returning(&mut focus, LIST, BUTTON, None);
+        let (bar, thumb) = d.menu().unwrap().scrollbar().expect("60 rows scroll");
+        let (x, y) = if track {
+            (bar.cx(), bar.bottom() - 2.0)
+        } else {
+            (thumb.cx(), thumb.cy())
+        };
+        assert_eq!(
+            d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &press(x, y)),
+            (InputOutcome::Redraw, false)
+        );
+        assert!(d.menu().unwrap().bar_held());
+        focus.push_scope("nested");
+        assert_eq!(
+            d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &release(x, y)),
+            (InputOutcome::Unused, true),
+            "covered left release cancels held bar (track {track})"
+        );
+        assert!(!d.menu().unwrap().bar_held(), "track {track}");
+        assert_eq!(d.bar_deadline(), None, "track {track}");
+    }
+}
+
+#[test]
+fn a_covered_list_never_touches_another_lists_bar_timer_and_cancels_its_own_on_release() {
+    let bar = crate::menu::BAR_TIMER;
+    let now = std::time::Instant::now();
+    let other_due = now + std::time::Duration::from_secs(9);
+    let mut timers = crate::host::timers::NamedTimers::default();
+
+    // 1. Covered dropdown A never cancels dropdown B's shared BAR_TIMER.
+    let mut d = Dropdown::new((0..60).map(|i| ('a', format!("Option {i}"))), 0);
+    let mut focus = dialog_focus();
+    d.open_menu(FIELD);
+    place(&mut d);
+    crate::flyout::open_scope_returning(&mut focus, LIST, BUTTON, None);
+    let (track, _) = d.menu().unwrap().scrollbar().unwrap();
+    let at = (track.cx(), track.bottom() - 2.0);
+    d.route_with_focus_and_timers(FIELD, &mut focus, BUTTON, Some(LIST), now, &mut timers, &press(at.0, at.1));
+    assert!(timers.at(bar).is_some());
+    focus.push_scope("nested");
+    // Simulate another open list in the covering scope arming the shared BAR_TIMER.
+    timers.set(bar, other_due);
+    // An unrelated event while covered must NOT overwrite or cancel the covering list's timer.
+    d.route_with_focus_and_timers(
+        FIELD,
+        &mut focus,
+        BUTTON,
+        Some(LIST),
+        now,
+        &mut timers,
+        &Event::PointerMove { x: 10.0, y: 10.0 },
+    );
+    assert_eq!(timers.at(bar), Some(other_due), "covered list left timer alone");
+
+    // 2. Covered dropdown whose own track was held cancels BAR_TIMER when left release arrives.
+    let mut d = Dropdown::new((0..60).map(|i| ('a', format!("Option {i}"))), 0);
+    let mut focus = dialog_focus();
+    let mut timers = crate::host::timers::NamedTimers::default();
+    d.open_menu(FIELD);
+    place(&mut d);
+    crate::flyout::open_scope_returning(&mut focus, LIST, BUTTON, None);
+    let (track, _) = d.menu().unwrap().scrollbar().unwrap();
+    let at = (track.cx(), track.bottom() - 2.0);
+    d.route_with_focus_and_timers(FIELD, &mut focus, BUTTON, Some(LIST), now, &mut timers, &press(at.0, at.1));
+    assert!(timers.at(bar).is_some());
+    focus.push_scope("nested");
+    assert_eq!(
+        d.route_with_focus_and_timers(
+            FIELD,
+            &mut focus,
+            BUTTON,
+            Some(LIST),
+            now,
+            &mut timers,
+            &release(at.0, at.1)
+        ),
+        (InputOutcome::Unused, true)
+    );
+    assert_eq!(timers.at(bar), None, "covered list cancelled its own timer on release");
+
+    // 3. Covered dropdown that never armed BAR_TIMER does not cancel another list's timer on release.
+    let mut d = Dropdown::new((0..60).map(|i| ('a', format!("Option {i}"))), 0);
+    let mut focus = dialog_focus();
+    let mut timers = crate::host::timers::NamedTimers::default();
+    d.open_menu(FIELD);
+    place(&mut d);
+    crate::flyout::open_scope_returning(&mut focus, LIST, BUTTON, None);
+    focus.push_scope("nested");
+    timers.set(bar, other_due);
+    d.route_with_focus_and_timers(
+        FIELD,
+        &mut focus,
+        BUTTON,
+        Some(LIST),
+        now,
+        &mut timers,
+        &release(10.0, 10.0),
+    );
+    assert_eq!(timers.at(bar), Some(other_due), "unarmed covered list left timer alone");
+}

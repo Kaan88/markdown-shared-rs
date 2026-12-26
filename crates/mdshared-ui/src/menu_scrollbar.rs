@@ -68,6 +68,131 @@ pub(crate) enum BarUse {
     Used,
 }
 
+/// One place that keeps a scrollbar press the bar's from press until release or cancel, even
+/// across a menu rebuild or close, and (with `host`) tracks whether this widget armed
+/// [`BAR_TIMER`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MenuBarHold {
+    /// A left press went down on an owned menu's scrollbar and has not been released or cancelled.
+    down: bool,
+    /// This widget armed [`BAR_TIMER`] on the host and must cancel it when nothing is due.
+    #[cfg(feature = "host")]
+    timer_armed: bool,
+}
+
+impl MenuBarHold {
+    /// A new left press arrived (not yet tested on the bar): drop any stale press state.
+    pub(crate) fn clear_for_new_press(&mut self) {
+        self.down = false;
+    }
+
+    /// Offers a left press on `menu` to its scrollbar; true when the bar took it.
+    pub(crate) fn press<T: Clone>(
+        &mut self,
+        menu: &mut Menu<T>,
+        x: f32,
+        y: f32,
+        now: Instant,
+    ) -> bool {
+        let over = menu.bar_press(x, y, now).over;
+        self.down = over;
+        over
+    }
+
+    /// Enables bar mouse routing on `next` and carries any active bar press over from `old` (or
+    /// from an earlier close) so the press stays the bar's until release or cancel.
+    pub(crate) fn adopt<T: Clone>(&mut self, old: Option<&Menu<T>>, next: &mut Menu<T>) {
+        if old.is_some_and(Menu::bar_press_down) {
+            self.down = true;
+        }
+        next.enable_bar_mouse();
+        if self.down {
+            next.carry_ended_bar_press();
+        }
+    }
+
+    /// Remembers a bar press from a menu that is about to close so its release still goes nowhere.
+    pub(crate) fn note_closing<T: Clone>(&mut self, old: Option<&Menu<T>>) {
+        if old.is_some_and(Menu::bar_press_down) {
+            self.down = true;
+        }
+    }
+
+    /// Whether the current left press belongs to the scrollbar, even if the menu closed or rebuilt.
+    pub(crate) fn is_down<T: Clone>(&self, menu: Option<&Menu<T>>) -> bool {
+        self.down || menu.is_some_and(Menu::bar_press_down)
+    }
+
+    /// Answers a left release: `(taken, live)` where `taken` is true whenever the press belonged
+    /// to the bar (also after close or rebuild) and `live` is true when an open menu's bar took it.
+    pub(crate) fn release<T: Clone>(
+        &mut self,
+        menu: Option<&mut Menu<T>>,
+        x: f32,
+        y: f32,
+    ) -> (bool, bool) {
+        let down = std::mem::take(&mut self.down);
+        let live = menu.is_some_and(|m| m.bar_release(x, y).over);
+        (down || live, live)
+    }
+
+    /// Cancels any held or remembered bar press (focus loss, lost capture).
+    pub(crate) fn cancel<T: Clone>(&mut self, menu: Option<&mut Menu<T>>) -> bool {
+        let down = std::mem::take(&mut self.down);
+        let bar = menu.is_some_and(Menu::bar_cancel);
+        down || bar
+    }
+
+    /// Synchronises [`BAR_TIMER`] with `menu`'s deadline, cancelling it only when this widget
+    /// armed it (also if `menu` closed or was replaced while its track was held).
+    #[cfg(feature = "host")]
+    fn sync_timer_with<T: Clone>(
+        &mut self,
+        menu: Option<&Menu<T>>,
+        apply: impl FnOnce(Option<Instant>),
+    ) {
+        match menu.and_then(Menu::bar_deadline) {
+            Some(at) => {
+                self.timer_armed = true;
+                apply(Some(at));
+            }
+            None if self.timer_armed => {
+                self.timer_armed = false;
+                apply(None);
+            }
+            None => {}
+        }
+    }
+
+    #[cfg(feature = "host")]
+    pub(crate) fn apply_timer<T: Clone, M: 'static>(
+        &mut self,
+        cx: &mut crate::host::Cx<'_, M>,
+        menu: Option<&Menu<T>>,
+    ) {
+        self.sync_timer_with(menu, |due| match due {
+            Some(at) => cx.timer_at(BAR_TIMER, at),
+            None => {
+                cx.cancel_timer(BAR_TIMER);
+            }
+        });
+    }
+
+    #[cfg(all(feature = "host", test))]
+    pub(crate) fn sync_timers<T: Clone>(
+        &mut self,
+        timers: &mut crate::host::timers::NamedTimers,
+        menu: Option<&Menu<T>>,
+    ) {
+        self.sync_timer_with(menu, |due| match due {
+            Some(at) => timers.set(BAR_TIMER, at),
+            None => {
+                timers.cancel(BAR_TIMER);
+            }
+        });
+    }
+}
+
 /// Lets go of a scrollbar press the window lost: [`bar_cancel`](Menu::bar_cancel). A menu holds
 /// no other press.
 impl<T: Clone> LetGo for Menu<T> {
@@ -159,10 +284,30 @@ impl<T: Clone> Menu<T> {
         self.set_pointer_hover(to)
     }
 
+    /// Enables scrollbar mouse routing through [`route_pointer`](Self::route_pointer) even before
+    /// a press (for lists owned by `Dropdown`, `ComboBox` and settings forms).
+    pub(crate) fn enable_bar_mouse(&mut self) {
+        self.bar_mouse = true;
+    }
+
+    /// Whether the left press currently down belongs to the scrollbar, also after `end_hold` or a
+    /// vanished bar, until release or [`bar_cancel`](Self::bar_cancel).
+    pub(crate) fn bar_press_down(&self) -> bool {
+        self.bar.press_down()
+    }
+
+    /// Marks this menu as awaiting the release of a scrollbar press that began on the menu it
+    /// replaced.
+    pub(crate) fn carry_ended_bar_press(&mut self) {
+        self.bar.carry_ended_press();
+    }
+
     /// What a move of the pointer that the bar took did to it.
     pub(crate) fn bar_use_of(&self, out: BarOutcome) -> BarUse {
         if out.scrolled || self.bar_held() {
             BarUse::Used
+        } else if self.bar_press_down() {
+            BarUse::No
         } else {
             BarUse::Crossed
         }
@@ -173,16 +318,15 @@ impl<T: Clone> Menu<T> {
         self.bar_use == BarUse::Used
     }
 
-    /// Whether Enter in the filter field may choose `row`, which is not lit: any row until the
-    /// pointer was on the bar, then one in view, and none once the bar was used. The first
-    /// match of a typed query always.
+    /// Whether Enter in the filter field may choose `row`, which is not lit: only while it is in
+    /// view (or not yet placed / queued to be revealed), and never once the bar was used until a
+    /// row is lit again or a new query takes the list to its top.
     pub(super) fn enter_may_choose(&self, row: usize) -> bool {
-        self.filtering()
-            || match self.bar_use {
-                BarUse::No => true,
-                BarUse::Crossed => self.row_in_view(row),
-                BarUse::Used => false,
-            }
+        match self.bar_use {
+            BarUse::No => self.rows.is_empty() || self.reveal == Some(row) || self.row_in_view(row),
+            BarUse::Crossed => self.row_in_view(row),
+            BarUse::Used => false,
+        }
     }
 
     /// Whether row `index` is on show and in view: its middle is between the filter field or a
@@ -193,10 +337,13 @@ impl<T: Clone> Menu<T> {
         self.is_shown(index) && y >= view.y && y <= view.bottom()
     }
 
-    /// Whether the lit row is out of view after the pointer was on the scrollbar, where Enter
+    /// Whether the lit row is placed, not queued to be revealed, and out of view, where Enter
     /// does not choose it.
     pub(crate) fn lit_out_of_view(&self) -> bool {
-        self.bar_use != BarUse::No && self.hover.is_some_and(|row| !self.row_in_view(row))
+        !self.rows.is_empty()
+            && self
+                .hover
+                .is_some_and(|row| self.reveal != Some(row) && !self.row_in_view(row))
     }
 
     /// [`step`](Self::step) in a list of options, of which the checked one is chosen: with no row
@@ -210,31 +357,47 @@ impl<T: Clone> Menu<T> {
     }
 
     /// Where the arrow keys go on in a list that has no row lit because the scrollbar had the
-    /// pointer: `chosen` while it is in view, else the first row in view. `None` when it had not.
+    /// pointer: `chosen` while it is enabled and in view, else the first enabled row in view.
+    /// `None` when the bar had not been used or no enabled row is visible.
     pub(crate) fn row_after_bar(&self, chosen: Option<usize>) -> Option<usize> {
         if self.bar_use == BarUse::No {
             return None;
         }
-        let top = self.option_viewport().y;
-        chosen.filter(|&row| self.row_in_view(row)).or_else(|| {
-            (0..self.items.len()).find(|&row| {
-                self.items[row].enabled && self.row_in_view(row) && self.row_rect(row).y >= top
+        let view = self.option_viewport();
+        let enabled = |row: usize| {
+            self.items.get(row).is_some_and(|item| item.enabled) && self.is_shown(row)
+        };
+        chosen
+            .filter(|&row| enabled(row) && self.row_in_view(row))
+            .or_else(|| {
+                (0..self.items.len()).find(|&row| {
+                    enabled(row) && self.row_in_view(row) && self.row_rect(row).y >= view.y
+                })
             })
-        })
+            .or_else(|| (0..self.items.len()).find(|&row| enabled(row) && self.row_in_view(row)))
+            .or_else(|| {
+                (0..self.items.len()).find(|&row| {
+                    let r = self.row_rect(row);
+                    enabled(row) && r.h > 0.0 && r.bottom() > view.y && r.y < view.bottom()
+                })
+            })
     }
 
     /// Shows other rows from their top: what the scrollbar did to the old ones is forgotten, and
     /// a press it holds scrolls no more, though its release is still the bar's.
     pub(super) fn back_to_top(&mut self) {
-        self.scroll_by(-self.scroll);
+        self.scroll = 0.0;
+        if !self.rows.is_empty() {
+            self.layout_rows(self.first_shown());
+        }
         self.bar.end_hold();
         self.bar_use = BarUse::No;
     }
 
     /// Takes over the held bar of the menu this one replaces, with the place it was scrolled
-    /// to, so rows that arrive during a drag neither end it nor jump. Nothing without a hold.
+    /// to, so rows that arrive during a drag neither end it nor jump. Nothing without a press.
     pub(crate) fn keep_held_bar(&mut self, old: &Menu<T>) {
-        if old.bar_held() {
+        if old.bar_press_down() {
             self.bar = old.bar;
             self.bar_use = old.bar_use;
             self.scroll = old.scroll;
@@ -263,9 +426,9 @@ impl<T: Clone> Menu<T> {
     }
 
     /// The pointer moved to `x`, `y`. With the thumb held the rows follow it, wherever it is;
-    /// otherwise the bar's hover follows the pointer. `over` while the bar has the pointer; the
-    /// row that was lit is let go of then, so do not pass the move on to
-    /// [`pointer`](Self::pointer).
+    /// otherwise the bar's hover follows the pointer. `over` while the bar has the pointer or
+    /// still owns the press awaiting its release; the row that was lit is let go of then, so do
+    /// not pass the move on to [`pointer`](Self::pointer).
     pub fn bar_pointer(&mut self, x: f32, y: f32) -> BarOutcome {
         let mut out = self.bar_pointer_only(x, y);
         if out.over {
@@ -277,7 +440,11 @@ impl<T: Clone> Menu<T> {
     /// [`bar_pointer`](Self::bar_pointer) without the lit row, which a cascade minds itself.
     pub(crate) fn bar_pointer_only(&mut self, x: f32, y: f32) -> BarOutcome {
         let (x, y) = self.bar_point(x, y);
-        self.with_bar(|bar, vp, bars| bar.pointer_move(vp, bars, x, y))
+        let mut out = self.with_bar(|bar, vp, bars| bar.pointer_move(vp, bars, x, y));
+        // From the press on a bar until its release or cancel, that press belongs to the bar,
+        // even after the bar disappeared or `end_hold` ended scrolling.
+        out.over |= self.bar.press_down();
+        out
     }
 
     /// The pointer moved, the scrollbar first: [`bar_pointer`](Self::bar_pointer), and

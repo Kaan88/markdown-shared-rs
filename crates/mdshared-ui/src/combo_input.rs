@@ -186,9 +186,7 @@ impl ComboBox {
         let (outcome, redraw) =
             self.route(input, gfx, field, scale, managed, focused, mods, now, event);
         input.apply_timer(cx);
-        if let Some(menu) = &mut self.menu {
-            menu.bar_apply_timer(cx);
-        }
+        self.apply_bar_timer(cx);
         self.damage(input, field, before, redraw || outcome.redraw())
             .ask(cx);
         outcome
@@ -212,9 +210,7 @@ impl ComboBox {
         let before = self.before(input);
         if name == crate::menu::BAR_TIMER && self.bar_deadline().is_some() {
             let redraw = self.bar_tick(now);
-            if let Some(menu) = &mut self.menu {
-                menu.bar_apply_timer(cx);
-            }
+            self.apply_bar_timer(cx);
             self.damage(input, field, before, redraw).ask(cx);
             return if redraw {
                 InputOutcome::Redraw
@@ -228,8 +224,18 @@ impl ComboBox {
         if fired.taken() {
             input.apply_timer(cx);
         }
+        self.apply_bar_timer(cx);
         self.damage(input, field, before, outcome.redraw()).ask(cx);
         outcome
+    }
+
+    fn apply_bar_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>) {
+        self.bar_hold.apply_timer(cx, self.menu.as_ref());
+    }
+
+    #[cfg(test)]
+    pub(super) fn sync_bar_timers(&mut self, timers: &mut crate::host::timers::NamedTimers) {
+        self.bar_hold.sync_timers(timers, self.menu.as_ref());
     }
 
     /// The route without a window; the flag is a redraw for an event that was not taken (a
@@ -299,15 +305,13 @@ impl ComboBox {
                     false,
                 )
             }
-            // 3. The pointer over the open list moves the highlight; off it, a text drag.
-            Event::PointerMove { x, y } if open => {
-                let over = self
-                    .menu()
-                    .is_some_and(|m| m.contains(*x, *y) || m.bar_held());
-                let changed = self.pointer(*x, *y);
-                if over {
+            // 3. The pointer over the open list (or while a scrollbar press is down) moves the
+            //    highlight; off it, a text drag.
+            Event::PointerMove { x, y } if open || self.bar_press_down() => {
+                let out = self.route_pointer(*x, *y);
+                if out.over {
                     (
-                        if changed {
+                        if out.changed {
                             InputOutcome::Redraw
                         } else {
                             InputOutcome::Taken
@@ -315,7 +319,7 @@ impl ComboBox {
                         false,
                     )
                 } else {
-                    text!(changed)
+                    text!(out.changed)
                 }
             }
             // 4. A left press.
