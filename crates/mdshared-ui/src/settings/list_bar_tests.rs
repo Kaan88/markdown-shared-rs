@@ -439,3 +439,31 @@ list_press!(
     |f: &mut pages::Form, p: &mut Painter| f.draw(p, &LIGHT, WINDOW, false),
     pages::Form::list_for_test
 );
+
+#[test]
+fn enter_closes_a_list_whose_chosen_option_is_out_of_view_or_no_option_at_all() {
+    for value in [50, 99] {
+        let options = options();
+        let options: Vec<&str> = options.iter().map(String::as_str).collect();
+        let mut row = Row::choice(LONG, "Long", &options, 0);
+        if let Row::Choice { value: v, .. } = &mut row {
+            *v = value;
+        }
+        let mut gfx = Gfx::new();
+        let mut bmp = Bitmap::new(WINDOW.w as u32, WINDOW.h as u32);
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let none = Mods::default();
+        let mut f = Form::new("Settings", vec![row.clone()]);
+        draw_form(&mut f, &mut p);
+        f.open_menu(0);
+        draw_form(&mut f, &mut p);
+        assert_eq!(f.key(&KeyName::Enter, none, None), Outcome::Redraw);
+        assert!(!f.popup_open(), "{value}");
+        let mut f = pages::Form::new("Settings", vec![Page::new("One", vec![Item::new(row)])]);
+        f.draw(&mut p, &LIGHT, WINDOW, false);
+        f.open_list_for_test();
+        f.draw(&mut p, &LIGHT, WINDOW, false);
+        assert_eq!(f.key(&KeyName::Enter, none, None), Outcome::Redraw);
+        assert!(!f.popup_open(), "{value}");
+    }
+}

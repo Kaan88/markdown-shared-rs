@@ -232,11 +232,14 @@ impl<T: Clone> Menu<T> {
         if self.rect.h <= 0.0 || self.reveal == Some(index) {
             return false;
         }
+        if !self.is_shown(index) {
+            return true;
+        }
         let (off, h) = self.span(index, &self.look);
         let max = (self.content - self.rect.h).max(0.0);
         let top = self.body_rect().y + off - self.clamped_scroll(self.scroll, max);
         let row = Rect::new(self.rect.x, top, self.rect.w, h);
-        !(self.is_shown(index) && half_shown(self.option_viewport(), row))
+        !half_shown(self.option_viewport(), row)
     }
 
     /// [`follow_query`](Self::follow_query) before a key acts: a lit row that the changed query

@@ -1484,7 +1484,10 @@ impl Form {
                 KeyName::Enter | KeyName::Space => {
                     // An option that cannot be seen is shown first, not chosen, except the one
                     // that is chosen already: the list closes with no change.
-                    let same = menu.hover.is_some_and(|k| menu.items[k].checked);
+                    let same = menu
+                        .hover
+                        .and_then(|k| menu.items.get(k))
+                        .is_some_and(|item| item.checked);
                     if !same && menu.enter_brings_back() {
                         return Outcome::Redraw;
                     }
