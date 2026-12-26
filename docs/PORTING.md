@@ -327,14 +327,17 @@ a port done.
     (when it is `over`, do not click), `pointer_with_bar` in place of `pointer`, `bar_release` on
     **every** left release, also of a press on a row, `bar_leave` on `Event::PointerLeave`, and
     `let_go` with the rest of rule 2. Wake at a menu's `bar_deadline` and call `bar_tick`; a
-    cascade's `deadline` and `tick` include it. A `Dropdown`, a `ComboBox` and the settings forms
-    take those events themselves and need only the time for a held track's repeat: pass
+    cascade's `deadline` and `tick` include it. A `Dropdown`, a `ComboBox`, the settings
+    forms and a hosted `FolderPickerInput` take those events themselves. Give them **every** move
+    and left release, also right after their list closed: the release of a press on its bar is
+    still theirs (a folder picker's goes to `take_dismiss_release`). For a held track's repeat pass
     `App::timer_fired` to `Dropdown::on_timer` and `ComboBox::on_timer` (without the host, wake at
     `bar_deadline` and call `bar_tick`), wake at a form's `text_scroll_deadline` for its
     `tick_text_scroll`, and tell a form that the pointer left the window (`pointer_leave`), or
     the bar stays wide. Call their `cancel` on lost focus (rule 2), or the thumb is still held after
     Alt+Tab. While the pointer is on the bar it is drawn wide and no row is lit, so Enter closes a
-    drop-down unchanged.
+    drop-down unchanged. In a menu without a filter field that you drive yourself, do not choose
+    `Menu::chosen` on Enter while its row is scrolled out of view (`row_rect` against `rect`).
 
 ## 5. What the toolkit offers, and when to use it
 
