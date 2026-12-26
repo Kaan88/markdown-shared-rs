@@ -721,7 +721,7 @@ impl Form {
             return;
         }
         let m = self.slots(i).more;
-        let mut menu = match &c.more_full {
+        let menu = match &c.more_full {
             Some(full) => {
                 let mut menu =
                     Menu::new_marked(full.iter().cloned(), m.right(), m.bottom() + 4.0, true);
@@ -745,9 +745,7 @@ impl Form {
                 menu
             }
         };
-        self.menu_bar
-            .adopt(self.menu.as_ref().map(|(_, old)| old), &mut menu);
-        self.menu = Some((i, menu));
+        self.set_menu(i, menu);
         self.slot_focus = Some((i, Slot::More));
         if matches!(self.drag, super::Drag::Slider(..) | super::Drag::Number(_)) {
             self.drag = super::Drag::None;
@@ -826,9 +824,7 @@ impl Form {
         }
         self.focus = Some(i);
         self.slot_focus = Some((i, Slot::More));
-        self.menu_bar
-            .adopt(self.menu.as_ref().map(|(_, old)| old), &mut menu);
-        self.menu = Some((i, menu));
+        self.set_menu(i, menu);
         self.menu_pressed = None;
         true
     }

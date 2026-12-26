@@ -74,8 +74,8 @@ impl<T: Clone> Cascade<T> {
     pub fn bar_pointer(&mut self, x: f32, y: f32) -> BarOutcome {
         let held = self.menus.iter().position(Menu::bar_held);
         if self.bar_down && held.is_none() {
-            // The press belongs to a bar whose hold ended (menu closed, query changed or bar
-            // vanished): keep every bar unhovered and every row unlit until release.
+            // The menu whose bar was pressed closed, or shows other rows: until the release no
+            // bar is hovered and no row lights up.
             self.pending = None;
             let mut out = BarOutcome {
                 over: true,
@@ -168,10 +168,10 @@ impl<T: Clone> Cascade<T> {
         out
     }
 
-    /// The pointer is a bar's, of the menu at `level`: what waited to open or close does not,
-    /// any leaf child light beyond `level` goes out, focus moves to `level` (or the picker), the
-    /// aim apex renews here, and of the rows only those whose submenus are open stay lit. True if
-    /// that changed what is drawn.
+    /// The pointer is a bar's, of the menu at `level`: what waited to open or close does not, and
+    /// of the rows only those whose submenus are open stay lit, so a row lit in a submenu is let
+    /// go of. The keys go to that menu (or to an open folder picker, which always has them), and
+    /// the aim at a submenu starts from here. True if that changed what is drawn.
     fn rest_on_bar(&mut self, level: Option<usize>, at: (f32, f32), how: BarUse) -> bool {
         self.pending = None;
         if at.0.is_finite() && at.1.is_finite() {
@@ -185,10 +185,11 @@ impl<T: Clone> Cascade<T> {
         let mut picker = false;
         let last = self.menus.len() - 1;
         if last > k {
-            if let Some(leaf) = &mut self.menus[last].picker {
-                picker |= leaf.pointer.take().is_some();
-            } else {
-                self.menus[last].set_pointer_hover(None);
+            match &mut self.menus[last].picker {
+                Some(leaf) => picker = leaf.pointer.take().is_some(),
+                None => {
+                    self.menus[last].set_pointer_hover(None);
+                }
             }
         }
         let open = self.path.get(k).copied();

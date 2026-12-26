@@ -364,3 +364,78 @@ fn typing_into_a_combo_row_while_its_bar_is_held_lights_no_row_and_keeps_the_rel
     assert_eq!(f.release(r.cx(), r.cy()), Outcome::Redraw);
     assert!(f.combo_open(LONG), "release did not choose a suggestion");
 }
+
+/// A list closed by Escape during the press, and Enter on an option out of view, in each form.
+macro_rules! list_press {
+    ($name:ident, $of:ty, $form:expr, $open:expr, $draw:expr, $menu:expr) => {
+        #[test]
+        fn $name() {
+            let mut gfx = Gfx::new();
+            let mut bmp = Bitmap::new(WINDOW.w as u32, WINDOW.h as u32);
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let none = Mods::default();
+            let mut f = $form;
+            $draw(&mut f, &mut p);
+            $open(&mut f);
+            $draw(&mut f, &mut p);
+            let (_, thumb) = $menu(&f).scrollbar().expect("it scrolls");
+            let (x, y) = (thumb.cx(), thumb.cy());
+            f.press(x, y, none, 1);
+            assert_eq!(f.key(&KeyName::Escape, none, None), Outcome::Redraw);
+            assert!(!f.popup_open());
+            let sweep = |f: &mut $of| {
+                (0..WINDOW.h as i32 / 10)
+                    .filter(|&i| f.pointer_move(x, i as f32 * 10.0))
+                    .count()
+            };
+            assert_eq!(sweep(&mut f), 0, "nothing of the form lights up");
+            assert_eq!(f.release(x, y), Outcome::None);
+            assert!(sweep(&mut f) > 0, "the pointer is the form's again");
+            // The wheel took the lit option out of view: Enter shows it, and then chooses it.
+            $open(&mut f);
+            $draw(&mut f, &mut p);
+            f.key(&KeyName::Down, none, None);
+            f.key(&KeyName::Down, none, None);
+            $draw(&mut f, &mut p);
+            let lit = $menu(&f).hover.expect("a lit option");
+            let r = $menu(&f).rect();
+            assert!(f.wheel(r.cx(), r.cy(), 900.0));
+            assert_eq!(f.key(&KeyName::Enter, none, None), Outcome::Redraw);
+            assert!(f.popup_open());
+            $draw(&mut f, &mut p);
+            assert_eq!($menu(&f).hover, Some(lit));
+            assert!($menu(&f).row_rect(lit).y >= $menu(&f).rect().y);
+            assert!(matches!(
+                f.key(&KeyName::Enter, none, None),
+                Outcome::Changed { id: LONG, .. }
+            ));
+        }
+    };
+}
+
+list_press!(
+    a_forms_drop_down_closed_while_its_bar_is_held_keeps_the_press,
+    Form,
+    choice_form(),
+    |f: &mut Form| f.open_menu(0),
+    draw_form,
+    form_menu
+);
+
+list_press!(
+    a_combo_rows_list_closed_while_its_bar_is_held_keeps_the_press,
+    Form,
+    combo_form(),
+    |f: &mut Form| f.combo_list(0, true),
+    draw_form,
+    form_menu
+);
+
+list_press!(
+    a_paged_forms_drop_down_closed_while_its_bar_is_held_keeps_the_press,
+    pages::Form,
+    paged_form(),
+    pages::Form::open_list_for_test,
+    |f: &mut pages::Form, p: &mut Painter| f.draw(p, &LIGHT, WINDOW, false),
+    pages::Form::list_for_test
+);

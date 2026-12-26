@@ -381,3 +381,38 @@ fn using_a_parents_bar_clears_a_child_row_moves_focus_and_renews_the_aim_apex() 
         "moving left off the bar lights the parent row instead of aiming from the old apex"
     );
 }
+
+#[test]
+fn the_plain_calls_of_a_cascade_light_nothing_while_a_bar_is_held() {
+    let mut c = nested();
+    let now = Instant::now();
+    let (x, y) = thumb(&c, 0);
+    assert!(c.bar_press(x, y, now).over);
+    let (rx, _) = on(&c, 0, 3);
+    // An application that kept `pointer` or `route_pointer` for its moves: the thumb follows.
+    assert!(c.pointer(rx, y + 30.0, now));
+    let first = c.menu(0).unwrap().scroll();
+    assert!(first > 0.0);
+    let out = c.route_pointer(rx, y + 60.0, now);
+    assert!(out.over && out.changed && c.menu(0).unwrap().scroll() > first);
+    assert_eq!(c.menu(0).unwrap().hover, None);
+    assert_eq!(c.deadline(), None, "no submenu waits to open");
+    assert!(c.route_pointer(f32::NAN, 0.0, now).over);
+    assert!(c.bar_release(rx, y + 60.0).over);
+    assert!(c.pointer(rx, y + 60.0, now));
+    assert!(c.menu(0).unwrap().hover.is_some());
+}
+
+#[test]
+fn enter_in_a_cascade_brings_a_row_the_wheel_took_out_of_view_back_before_it_chooses_it() {
+    let mut c = tall_cascade();
+    assert_eq!(c.key(&KeyName::Down), Outcome::Changed);
+    place(&mut c, AREA);
+    let r = c.menu(0).unwrap().rect();
+    assert!(c.wheel(r.cx(), r.cy(), 400.0));
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Changed);
+    place(&mut c, AREA);
+    let (menu, row) = (c.menu(0).unwrap(), c.menu(0).unwrap().row_rect(0));
+    assert!(row.y >= menu.rect().y, "it shows");
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(0));
+}

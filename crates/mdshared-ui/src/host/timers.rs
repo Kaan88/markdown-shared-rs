@@ -32,10 +32,16 @@ impl NamedTimers {
 
     /// Removes the timer called `name`; true when one was waiting. A timer that has already
     /// fired is gone already, so cancelling it answers false.
-    pub(crate) fn cancel(&mut self, name: &str) -> bool {
+    pub(super) fn cancel(&mut self, name: &str) -> bool {
         let before = self.timers.len();
         self.timers.retain(|(n, _)| n != name);
         self.timers.len() != before
+    }
+
+    /// Removes the timer called `name` only while it waits for the instant `at`: one who set it
+    /// takes back its own, not what another has since moved the name to. True when it did.
+    pub(crate) fn cancel_at(&mut self, name: &str, at: Instant) -> bool {
+        self.timers.iter().any(|(n, when)| n == name && *when == at) && self.cancel(name)
     }
 
     /// When `name` is due, if it is waiting. Only the tests ask by name: the loop asks for the

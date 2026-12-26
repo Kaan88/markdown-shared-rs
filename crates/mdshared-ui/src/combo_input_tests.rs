@@ -906,7 +906,7 @@ fn typing_while_the_bar_is_held_swallows_moves_and_release_across_rebuild_and_cl
 fn rebuilding_or_closing_a_combo_list_while_its_track_is_held_cancels_the_bar_timer() {
     let bar = crate::menu::BAR_TIMER;
     for typed in ["f", "zzz"] {
-        let mut timers = crate::host::timers::NamedTimers::default();
+        let mut timers = crate::host::NamedTimers::default();
         let mut rig = Rig::with(ComboBox::new(
             (0..60).map(|i| format!("Font {i}")).collect::<Vec<_>>(),
         ));
@@ -917,14 +917,48 @@ fn rebuilding_or_closing_a_combo_list_while_its_track_is_held_cancels_the_bar_ti
         let (track, _) = rig.combo.menu().unwrap().scrollbar().expect("it scrolls");
         let end = (track.cx(), track.bottom() - 2.0);
         assert_eq!(rig.left(end), InputOutcome::Redraw);
-        rig.combo.sync_bar_timers(&mut timers);
-        assert!(timers.at(bar).is_some(), "track press armed BAR_TIMER ({typed})");
+        rig.combo.sync_bar_timer(&mut timers);
+        assert!(
+            timers.at(bar).is_some(),
+            "track press armed BAR_TIMER ({typed})"
+        );
         assert_eq!(rig.typ(typed), InputOutcome::Edited);
-        rig.combo.sync_bar_timers(&mut timers);
+        rig.combo.sync_bar_timer(&mut timers);
         assert_eq!(
             timers.at(bar),
             None,
             "rebuild/close cancelled BAR_TIMER ({typed})"
         );
+    }
+}
+
+#[test]
+fn an_edit_menu_opened_during_a_bar_press_gets_neither_its_moves_nor_its_release() {
+    for lost in [false, true] {
+        let mut rig = Rig::with(ComboBox::new(
+            (0..60).map(|i| format!("Font {i}")).collect::<Vec<_>>(),
+        ));
+        let arrow = rig.arrow_at();
+        rig.left(arrow);
+        rig.release(arrow);
+        rig.place();
+        let (_, thumb) = rig.combo.menu().unwrap().scrollbar().expect("it scrolls");
+        let at = (thumb.cx(), thumb.cy());
+        assert_eq!(rig.left(at), InputOutcome::Redraw);
+        rig.send(Event::MenuKey {
+            mods: Mods::default(),
+            repeat: false,
+        });
+        assert!(!rig.combo.is_open() && rig.input.menu_open());
+        let to = Event::PointerMove { x: at.0, y: at.1 };
+        assert_eq!(rig.send(to), InputOutcome::Taken);
+        if lost {
+            rig.send(Event::Focus(false));
+            assert!(!rig.combo.bar_press_down());
+        } else {
+            assert_eq!(rig.release(at), InputOutcome::Taken);
+            assert!(rig.input.menu_open(), "the edit menu saw no click");
+        }
+        assert!(!rig.combo.bar_press_down());
     }
 }

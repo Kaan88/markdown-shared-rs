@@ -160,15 +160,12 @@ impl Form {
         } else {
             combo.edited(field);
         }
-        let mut menu: Option<Menu<usize>> = combo.take_list();
-        if let Some(m) = menu.as_mut() {
-            self.menu_bar.adopt(self.menu.as_ref().map(|(_, old)| old), m);
-        } else {
-            self.menu_bar
-                .note_closing(self.menu.as_ref().map(|(_, old)| old));
-        }
+        let menu: Option<Menu<usize>> = combo.take_list();
         self.menu_pressed = None;
-        self.menu = menu.map(|m| (i, m));
+        match menu {
+            Some(menu) => self.set_menu(i, menu),
+            None => self.menu = None,
+        }
     }
 
     /// After an edit of row `i`'s text: the list follows it (opens, filters or closes).
@@ -280,6 +277,14 @@ impl Form {
     /// Enter on an open list: the lit row is chosen; with none lit the list closes and the
     /// typed text stays.
     fn combo_commit(&mut self, i: usize) -> Outcome {
+        // A suggestion that cannot be seen is shown first, not chosen.
+        if self
+            .menu
+            .as_mut()
+            .is_some_and(|(_, m)| m.enter_brings_back())
+        {
+            return Outcome::Redraw;
+        }
         let lit = self.menu.as_ref().and_then(|(_, m)| m.chosen());
         self.menu = None;
         self.menu_pressed = None;

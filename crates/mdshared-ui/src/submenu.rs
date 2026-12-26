@@ -828,7 +828,12 @@ impl<T: Clone> Cascade<T> {
     /// to an open submenu it lights nothing new (the aim test). Outside every menu it lights
     /// nothing in the innermost menu and changes nothing else. Returns true if what is drawn
     /// changed. The menus must have been placed ([`place_in`](Self::place_in), or a draw).
+    /// While a press on a scrollbar ([`bar_press`](Self::bar_press)) is down the move is the
+    /// bar's: no row lights up and nothing is asked for.
     pub fn pointer(&mut self, x: f32, y: f32, now: Instant) -> bool {
+        if self.bar_down {
+            return self.bar_pointer(x, y).redraw();
+        }
         self.by_key = false;
         let before = self.lit();
         let point = (x, y);
@@ -1073,6 +1078,12 @@ impl<T: Clone> Cascade<T> {
     }
 
     fn activate_highlight(&mut self, level: usize) -> Outcome<T> {
+        // The row of an open submenu may be out of view: the submenu itself is not.
+        if self.path.get(level) != self.menus[level].hover.as_ref()
+            && self.menus[level].enter_brings_back()
+        {
+            return Outcome::Changed;
+        }
         match self.menus[level].hover {
             None => Outcome::Nothing,
             Some(_) => self

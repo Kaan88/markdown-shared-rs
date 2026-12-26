@@ -50,7 +50,7 @@ use crate::controls::field::{ERROR_H, ERROR_TEXT, PAD, RADIUS, TEXT, error_ink};
 use crate::gfx::{Face, Painter, Rect, mix};
 use crate::glyph;
 use crate::keys::{KeyName, Mods};
-use crate::menu::{Around, Item, Menu};
+use crate::menu::{Around, Item, Menu, MenuBarHold};
 use crate::textfield::{FieldArea, FieldColors, FieldHit, TextField};
 use crate::theme::Palette;
 use std::time::{Duration, Instant};
@@ -127,8 +127,8 @@ pub struct ComboBox {
     arrow_held: bool,
     /// The option or background a press in the open list went down on.
     menu_pressed: Option<MenuPress>,
-    /// Press ownership and (with `host`) timer bookkeeping for the list's scrollbar.
-    bar_hold: crate::menu::scrollbar::MenuBarHold,
+    /// The press on the list's scrollbar, which outlives the list.
+    bar_hold: MenuBarHold,
     /// The open list shows every suggestion, not the matches ([`ComboBox::open`]).
     all: bool,
     /// The list's rows are drawn in high contrast ([`ComboBox::set_high_contrast`]).
@@ -178,7 +178,7 @@ impl ComboBox {
             menu: None,
             arrow_held: false,
             menu_pressed: None,
-            bar_hold: crate::menu::scrollbar::MenuBarHold::default(),
+            bar_hold: MenuBarHold::default(),
             all: false,
             high_contrast: false,
             undo_commit: false,
@@ -541,8 +541,8 @@ impl ComboBox {
         self.menu.as_mut()
     }
 
-    /// Whether a left press that began on the list's scrollbar is still down, also across a
-    /// rebuild or close, until release or [`cancel`](Self::cancel).
+    /// Whether the left press that is down began on the list's scrollbar, also when the list has
+    /// closed or was built again since.
     pub(crate) fn bar_press_down(&self) -> bool {
         self.bar_hold.is_down(self.menu.as_ref())
     }
@@ -636,6 +636,12 @@ impl ComboBox {
         let f4 = *key == KeyName::F(4) && !mods.alt && !mods.ctrl && !mods.control;
         if self.is_open() {
             let after_bar = self.row_after_bar();
+            // A suggestion that cannot be seen is shown first, not chosen.
+            if (alt_arrow || f4 || (plain && *key == KeyName::Enter))
+                && self.menu.as_mut().is_some_and(Menu::enter_brings_back)
+            {
+                return Outcome::Redraw;
+            }
             match key {
                 _ if alt_arrow || f4 => {
                     return if self.highlighted().is_some() {
@@ -863,12 +869,11 @@ impl ComboBox {
     /// committed ([`Outcome::Committed`]). A held arrow button is let go
     /// ([`Outcome::Redraw`]). Otherwise [`Outcome::Unused`].
     pub fn release(&mut self, x: f32, y: f32) -> Outcome {
-        // Whatever the point is, and even if the list rebuilt or closed meanwhile: a bar press
-        // belongs to the bar until its release.
-        let (bar_taken, bar_live) = self.bar_hold.release(self.menu.as_mut(), x, y);
-        if bar_taken {
+        // Whatever the point is, and even if the list closed or was built again meanwhile: the
+        // release of a press on the scrollbar is the bar's.
+        if let Some(redraw) = self.bar_hold.release(self.menu.as_mut(), x, y) {
             self.menu_pressed = None;
-            return if bar_live {
+            return if redraw {
                 Outcome::Redraw
             } else {
                 Outcome::None

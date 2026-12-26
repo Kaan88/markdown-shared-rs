@@ -128,21 +128,20 @@ fn between(a: Rect, b: Rect, x: f32, y: f32) -> bool {
 impl<T: Clone> Menu<T> {
     /// [`pointer`](Self::pointer), also saying whether the point is on the menu (as last
     /// placed), its padding, separators and disabled rows included: see
-    /// [`popup`](crate::popup). For a menu whose scrollbar takes the mouse (built by `Dropdown`,
-    /// `ComboBox` or a settings form, or while a bar press is down), routes through
-    /// [`pointer_with_bar`](Self::pointer_with_bar) and stays `over` while the press belongs to
-    /// the bar. A plain `Menu::new` with no bar press behaves as before. A point that is not a
-    /// number changes nothing and is over nothing (unless a bar press is down).
+    /// [`popup`](crate::popup). A point that is not a number changes nothing and is over
+    /// nothing.
+    ///
+    /// The scrollbar comes first ([`pointer_with_bar`](Self::pointer_with_bar)) in the list of a
+    /// [`ComboBox`] or a [`Dropdown`], which take presses on it, and in any menu while a press on
+    /// its bar is down: the point counts as on the menu then, wherever it is.
     pub fn route_pointer(&mut self, x: f32, y: f32) -> PointerOutcome {
-        if self.bar_mouse || self.bar_press_down() {
-            if !finite(x, y) {
-                return PointerOutcome::new(self.bar_press_down(), false);
-            }
-            let changed = self.pointer_with_bar(x, y);
-            return PointerOutcome::new(self.contains(x, y) || self.bar_press_down(), changed);
-        }
+        let held = self.bar_press_down();
         if !finite(x, y) {
-            return PointerOutcome::default();
+            return PointerOutcome::new(held, false);
+        }
+        if self.bar_routes() {
+            let changed = self.pointer_with_bar(x, y);
+            return PointerOutcome::new(held || self.contains(x, y), changed);
         }
         let changed = self.pointer(x, y);
         PointerOutcome::new(self.contains(x, y), changed)
@@ -206,15 +205,12 @@ impl<T: Clone> Cascade<T> {
     /// [`pointer`](Self::pointer)'s. A point that is not a number changes nothing and is over
     /// nothing.
     pub fn route_pointer(&mut self, x: f32, y: f32, now: Instant) -> PointerOutcome {
-        if self.bar_held() {
-            if !finite(x, y) {
-                return PointerOutcome::new(true, false);
-            }
-            let changed = self.pointer_with_bar(x, y, now);
-            return PointerOutcome::new(true, changed);
-        }
         if !finite(x, y) {
-            return PointerOutcome::default();
+            return PointerOutcome::new(self.bar_held(), false);
+        }
+        if self.bar_held() {
+            // The press is a scrollbar's until its release, wherever the pointer is.
+            return PointerOutcome::new(true, self.pointer(x, y, now));
         }
         let changed = self.pointer(x, y, now);
         PointerOutcome::new(self.covers(x, y), changed)
@@ -263,10 +259,10 @@ impl ComboBox {
         finite(x, y) && self.menu().is_some_and(|m| m.contains(x, y))
     }
 
-    /// [`pointer`](Self::pointer), also saying whether the point is on the open list (or a
-    /// scrollbar press is still down): see [`popup`](crate::popup). A closed combo box is over
-    /// nothing unless a press that began on its list's scrollbar has not been released or
-    /// cancelled yet (its field's hover is the application's, [`hit`](Self::hit)).
+    /// [`pointer`](Self::pointer), also saying whether the point is on the open list: see
+    /// [`popup`](crate::popup). A press on the list's scrollbar has the pointer until its
+    /// release, wherever it is and even if the list closed meanwhile. Otherwise a closed combo
+    /// box is over nothing: its field's hover is the application's ([`hit`](Self::hit)).
     pub fn route_pointer(&mut self, x: f32, y: f32) -> PointerOutcome {
         let changed = self.pointer(x, y);
         PointerOutcome::new(self.list_has(x, y) || self.bar_press_down(), changed)

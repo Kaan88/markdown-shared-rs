@@ -169,8 +169,8 @@ impl<T> Dropdown<T> {
     }
 
     #[cfg(test)]
-    pub(super) fn sync_bar_timers(&mut self, timers: &mut crate::host::timers::NamedTimers) {
-        self.bar_hold.sync_timers(timers, self.menu.as_ref());
+    pub(super) fn sync_bar_timer(&mut self, timers: &mut crate::host::NamedTimers) {
+        self.bar_hold.sync_timer(timers, self.menu.as_ref());
     }
 
     /// The route without a window, at the event's time `now`. The flag is a redraw for an event that was not taken (a
@@ -211,7 +211,7 @@ impl<T> Dropdown<T> {
                 self.close();
                 (InputOutcome::Redraw, false)
             }
-            Event::Press { .. } => (InputOutcome::Unused, self.cancel()),
+            Event::Press { .. } => (InputOutcome::Unused, self.drop_press()),
             Event::Release {
                 x,
                 y,

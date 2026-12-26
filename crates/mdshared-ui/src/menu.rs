@@ -45,6 +45,10 @@ pub use kmail::{ChipTone, FILTER_H, FilterKey};
 pub(crate) mod scrollbar;
 pub use scrollbar::BAR_TIMER;
 
+#[path = "menu_bar_hold.rs"]
+mod bar_hold;
+pub(crate) use bar_hold::MenuBarHold;
+
 #[derive(Clone, Debug)]
 pub struct Item<T> {
     pub id: T,
@@ -501,10 +505,12 @@ pub struct Menu<T> {
     /// The mouse on the scrollbar ([`bar_press`](Self::bar_press)); idle unless the application
     /// gives the menu those events.
     bar: scroll::BarPointer,
-    /// Whether [`route_pointer`](Self::route_pointer) routes through the scrollbar even before a
-    /// press (true for lists built by `Dropdown`, `ComboBox` and settings forms; false for plain
-    /// `Menu::new`).
-    pub(crate) bar_mouse: bool,
+    /// Whether [`route_pointer`](Self::route_pointer) asks the scrollbar first even before a
+    /// press on it: the list of a widget that gives the bar its presses. Off in a menu the
+    /// application made.
+    bar_mouse: bool,
+    /// The scroll that `rows` have their places for.
+    laid_at: f32,
     /// What the scrollbar did since the keyboard last lit a row, which decides what Enter and
     /// the arrow keys do with no row lit (`menu_scrollbar.rs`).
     bar_use: scrollbar::BarUse,
@@ -602,6 +608,7 @@ impl<T: Clone> Menu<T> {
             content: 0.0,
             bar: scroll::BarPointer::new().timer_name(BAR_TIMER),
             bar_mouse: false,
+            laid_at: 0.0,
             bar_use: scrollbar::BarUse::No,
             reveal: None,
             access: false,
@@ -1069,6 +1076,7 @@ impl<T: Clone> Menu<T> {
     fn layout_rows(&mut self, first: usize) {
         let look = self.look;
         self.rows.clear();
+        self.laid_at = self.scroll;
         let mut ry = self.rect.y + self.header_h() + look.pad - self.scroll;
         for i in 0..self.items.len() {
             ry += self.before(i, &look, first) + self.option_heading_h(i);
@@ -1538,8 +1546,12 @@ impl<T: Clone> Menu<T> {
         }
     }
 
-    /// Updates the hovered row. Returns true if it changed.
+    /// Updates the hovered row. Returns true if it changed. While a press on the scrollbar
+    /// ([`bar_press`](Self::bar_press)) is down the move is the bar's, and no row lights up.
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
+        if self.bar_press_down() {
+            return self.bar_pointer(x, y).redraw();
+        }
         let hit = self
             .pointer_position(x, y)
             .and_then(|(x, y)| {
@@ -1626,6 +1638,7 @@ impl<T: Clone> Menu<T> {
             for r in &mut self.rows {
                 r.y -= d;
             }
+            self.laid_at += d;
         } else if moved && !self.rows.is_empty() {
             self.layout_rows(self.first_shown());
         }

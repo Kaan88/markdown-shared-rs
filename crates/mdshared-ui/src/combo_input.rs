@@ -234,8 +234,8 @@ impl ComboBox {
     }
 
     #[cfg(test)]
-    pub(super) fn sync_bar_timers(&mut self, timers: &mut crate::host::timers::NamedTimers) {
-        self.bar_hold.sync_timers(timers, self.menu.as_ref());
+    pub(super) fn sync_bar_timer(&mut self, timers: &mut crate::host::NamedTimers) {
+        self.bar_hold.sync_timer(timers, self.menu.as_ref());
     }
 
     /// The route without a window; the flag is a redraw for an event that was not taken (a
@@ -263,6 +263,9 @@ impl ComboBox {
                 if self.swallow_release == Some(*button) {
                     self.swallow_release = None;
                 }
+                if *button == Button::Left {
+                    self.bar_hold.clear_for_new_press();
+                }
                 self.swallow_escape = false;
             }
             Event::Release { button, .. } if self.swallow_release == Some(*button) => {
@@ -286,8 +289,22 @@ impl ComboBox {
                 (o, r || $extra)
             }};
         }
+        // A press on the list's scrollbar is the bar's until its release, whatever opened since.
+        let bars = self.bar_press_down()
+            && matches!(
+                event,
+                Event::PointerMove { .. }
+                    | Event::Focus(false)
+                    | Event::Release {
+                        button: Button::Left,
+                        ..
+                    }
+                    | Event::PressLost {
+                        button: Button::Left,
+                    }
+            );
         // 1. The edit menu is on top of everything; the list is closed while it is open.
-        if input.menu_open() {
+        if input.menu_open() && !bars {
             return text!(false);
         }
         match event {

@@ -1256,3 +1256,21 @@ fn losing_the_mouse_drops_a_held_scrollbar_thumb() {
     assert_eq!(d.menu().unwrap().scroll(), at);
     assert!(!d.cancel());
 }
+
+#[test]
+fn enter_brings_an_option_the_wheel_took_out_of_view_back_before_it_chooses_it() {
+    for k in [KeyName::Enter, KeyName::Space, KeyName::F(4)] {
+        let mut d = Dropdown::new((0..60).map(|i| (i, format!("Option {i}"))), 0);
+        d.open_menu(FIELD);
+        place(&mut d, AREA);
+        assert_eq!(key(&mut d, KeyName::Down, NONE), Outcome::Redraw);
+        let r = d.menu().unwrap().rect();
+        assert!(d.wheel(r.cx(), r.cy(), 600.0));
+        assert_eq!(d.menu().unwrap().hover, Some(1));
+        assert_eq!(key(&mut d, k.clone(), NONE), Outcome::Redraw);
+        assert!(d.is_open() && d.selected() == Some(0), "{k:?}");
+        let (menu, row) = (d.menu().unwrap(), d.menu().unwrap().row_rect(1));
+        assert!(row.y >= menu.rect().y && row.bottom() <= menu.rect().bottom());
+        assert_eq!(key(&mut d, k, NONE), Outcome::Changed(1));
+    }
+}

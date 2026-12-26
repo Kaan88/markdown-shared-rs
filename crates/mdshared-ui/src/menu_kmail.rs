@@ -292,11 +292,6 @@ impl<T: Clone> Menu<T> {
             // A row that is no longer lit is not brought into view.
             self.reveal = self.reveal.filter(|_| self.hover == self.reveal);
             self.back_to_top();
-            if self.hover.is_some_and(|i| {
-                self.hidden(i) || (!self.rows.is_empty() && !self.row_in_view(i))
-            }) {
-                self.unlight();
-            }
         }
         shown
     }
@@ -433,9 +428,9 @@ impl<T: Clone> Menu<T> {
     /// * In the field (no row lit), text and editing keys edit the query
     ///   ([`FilterKey::Edited`] when it changed) and Down lights the first row. Enter lights the
     ///   first row on show and is [`FilterKey::Unused`]: the application's own Enter then
-    ///   chooses it ([`activate`](Self::activate)). After the scrollbar was used
-    ///   ([`bar_press`](Self::bar_press), [`bar_pointer`](Self::bar_pointer)) it lights nothing
-    ///   while the query is empty, until a row is lit again.
+    ///   chooses it ([`activate`](Self::activate)). It lights nothing while that row is scrolled
+    ///   out of view, nor after the scrollbar was used ([`bar_press`](Self::bar_press),
+    ///   [`bar_pointer`](Self::bar_pointer)), until a row is lit again or the query changes.
     /// * In the list, Up and Down move the lit row, Up from the first returning to the field;
     ///   text goes to the field and lets the row go; Space, Enter, Tab and the rest are `Unused`.
     /// * Escape empties a query ([`FilterKey::Cleared`], one of only spaces included); with nothing to empty it is `Unused`,
@@ -454,9 +449,9 @@ impl<T: Clone> Menu<T> {
         if self.filter.is_none() {
             return FilterKey::Unused;
         }
-        self.follow_query();
+        self.follow_query_for_key();
         let plain = !mods.ctrl && !mods.alt && !mods.control;
-        // A row the scrollbar took out of view is not chosen unseen.
+        // A row that is scrolled out of view is not chosen unseen.
         if matches!(key, KeyName::Enter | KeyName::Space) && self.lit_out_of_view() {
             return FilterKey::Moved;
         }

@@ -924,3 +924,29 @@ fn a_query_typed_while_the_pickers_thumb_is_held_ends_the_drag_at_the_top() {
     assert!(c.bar_release(x, y + 130.0).over);
     assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(0));
 }
+
+#[test]
+fn a_branch_folded_after_the_bar_was_used_does_not_make_enter_choose_the_unseen_folder() {
+    let rows: Vec<_> = (0..40)
+        .map(|i| (i, "Folder", usize::from((15..18).contains(&i))))
+        .collect();
+    let mut c = cascade(&rows);
+    open(&mut c);
+    place(&mut c, AREA);
+    let (_, thumb) = c.menu(1).unwrap().scrollbar().expect("40 folders scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    assert!(c.bar_press(x, y, std::time::Instant::now()).over);
+    // To where the branch shows and the selection, the first folder, does not.
+    let mut by = 0.0;
+    while c.menu(1).unwrap().row_rect(14).cy() > c.menu(1).unwrap().rect().cy() {
+        by += 1.0;
+        let _ = c.bar_pointer(x, y + by);
+    }
+    assert!(c.bar_release(x, y + by).over);
+    let branch = c.menu(1).unwrap().row_rect(14);
+    assert_eq!(c.click(branch.x + 6.0, branch.cy()), Outcome::Changed);
+    // Before and after the rows have their new places.
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Nothing);
+    place(&mut c, AREA);
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Nothing);
+}

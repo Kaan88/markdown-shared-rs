@@ -825,3 +825,23 @@ fn typing_while_the_bar_is_held_keeps_the_press_the_bars_across_rebuild_and_clos
         assert_eq!(c.release(2.0, 2.0), Outcome::Unused);
     }
 }
+
+#[test]
+fn enter_brings_a_suggestion_the_wheel_took_out_of_view_back_before_it_chooses_it() {
+    for (key, mods) in [(KeyName::Enter, NONE), (KeyName::F(4), NONE)] {
+        let mut c = ComboBox::new((0..60).map(|i| format!("Font {i}")).collect::<Vec<_>>());
+        c.open(R);
+        place(&mut c);
+        c.key(R, &KeyName::Down, NONE, None, false);
+        place(&mut c);
+        let rect = c.menu().unwrap().rect();
+        assert!(c.wheel(rect.cx(), rect.cy(), 400.0));
+        assert_eq!(c.menu().unwrap().hover, Some(0));
+        assert_eq!(c.key(R, &key, mods, None, false), Outcome::Redraw);
+        assert!(c.is_open() && c.text().is_empty(), "{key:?}");
+        place(&mut c);
+        assert_eq!(c.menu().unwrap().scroll(), 0.0);
+        assert_eq!(c.key(R, &key, mods, None, false), Outcome::Committed);
+        assert_eq!(c.text(), "Font 0");
+    }
+}

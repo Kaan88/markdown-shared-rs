@@ -389,7 +389,7 @@ impl<T: Clone> Cascade<T> {
         if !self.menus[k].has_filter() {
             return None;
         }
-        self.menus[k].follow_query();
+        self.menus[k].follow_query_for_key();
         if *key == KeyName::Left && self.menus[k].query().is_empty() {
             return None;
         }

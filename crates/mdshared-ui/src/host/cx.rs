@@ -212,6 +212,11 @@ impl<M: 'static> Cx<'_, M> {
         self.timers.cancel(name)
     }
 
+    /// The named timers themselves, for a widget that keeps one by its instant.
+    pub(crate) fn named_timers(&mut self) -> &mut NamedTimers {
+        self.timers
+    }
+
     /// Hides the window but keeps the loop alive (close to tray): timers and worker messages
     /// still come, and the application still gets every call, but no frame is drawn or
     /// presented until [`show_window`](Self::show_window). The window is not minimized and not

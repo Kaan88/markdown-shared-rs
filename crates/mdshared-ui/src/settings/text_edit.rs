@@ -166,6 +166,7 @@ macro_rules! text_edit_methods {
             gfx: &mut Gfx,
             scale: f32,
         ) -> Outcome {
+            self.menu_bar.clear_for_new_press();
             if let Some(o) = self.popup_text_press(at, mods, clicks, now, gfx, scale) {
                 return o;
             }

@@ -308,7 +308,10 @@ fn combo_box_route_pointer_and_route_wheel_and_plain_menu_unchanged() {
     let field = Rect::new(40.0, 40.0, 180.0, crate::combo::HEIGHT);
     let mut c = ComboBox::new((0..60).map(|i| format!("Font {i}")));
     // Closed: over nothing.
-    assert_eq!(c.route_pointer(field.cx(), field.cy()), PointerOutcome::default());
+    assert_eq!(
+        c.route_pointer(field.cx(), field.cy()),
+        PointerOutcome::default()
+    );
     assert_eq!(
         c.route_wheel(field.cx(), field.cy(), 30.0),
         PointerOutcome::default()

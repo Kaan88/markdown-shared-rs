@@ -798,7 +798,7 @@ fn a_held_track_repeats_by_the_time_of_the_events() {
 fn closing_a_list_while_its_track_is_held_cancels_the_bar_timer() {
     let clock = ManualClock::new();
     let bar = crate::menu::BAR_TIMER;
-    let mut timers = crate::host::timers::NamedTimers::default();
+    let mut timers = crate::host::NamedTimers::default();
     let mut d = long();
     let (track, _) = d.menu().unwrap().scrollbar().unwrap();
     let down = Event::Press {
@@ -807,8 +807,11 @@ fn closing_a_list_while_its_track_is_held_cancels_the_bar_timer() {
         button: Button::Left,
         clicks: 1,
     };
-    assert_eq!(d.route(FIELD, true, clock.now(), &down).0, InputOutcome::Redraw);
-    d.sync_bar_timers(&mut timers);
+    assert_eq!(
+        d.route(FIELD, true, clock.now(), &down).0,
+        InputOutcome::Redraw
+    );
+    d.sync_bar_timer(&mut timers);
     assert_eq!(
         timers.at(bar),
         Some(clock.now() + crate::scroll::REPEAT_DELAY)
@@ -820,8 +823,11 @@ fn closing_a_list_while_its_track_is_held_cancels_the_bar_timer() {
         text: None,
         repeat: false,
     });
-    assert_eq!(d.route(FIELD, true, clock.now(), &esc).0, InputOutcome::Redraw);
-    d.sync_bar_timers(&mut timers);
+    assert_eq!(
+        d.route(FIELD, true, clock.now(), &esc).0,
+        InputOutcome::Redraw
+    );
+    d.sync_bar_timer(&mut timers);
     assert!(!d.is_open());
     assert_eq!(timers.at(bar), None, "closing cancelled BAR_TIMER");
     // The release of the closed list's bar press is still taken (not Unused).
@@ -830,6 +836,39 @@ fn closing_a_list_while_its_track_is_held_cancels_the_bar_timer() {
         y: 2.0,
         button: Button::Left,
     };
-    assert_eq!(d.route(FIELD, true, clock.now(), &up).0, InputOutcome::Taken);
-    assert_eq!(d.route(FIELD, true, clock.now(), &up).0, InputOutcome::Unused);
+    assert_eq!(
+        d.route(FIELD, true, clock.now(), &up).0,
+        InputOutcome::Taken
+    );
+    assert_eq!(
+        d.route(FIELD, true, clock.now(), &up).0,
+        InputOutcome::Unused
+    );
+}
+
+#[test]
+fn another_buttons_press_leaves_the_bars_press_to_its_release_after_the_list_closed() {
+    let mut d = long();
+    let at = long_thumb(&d);
+    assert_eq!(press(&mut d, at), InputOutcome::Redraw);
+    let right = Event::Press {
+        x: 2.0,
+        y: 2.0,
+        button: Button::Right,
+        clicks: 1,
+    };
+    // The first closes the list, the second finds it closed.
+    assert_eq!(send(&mut d, true, right.clone()).0, InputOutcome::Redraw);
+    assert!(!d.is_open());
+    assert_eq!(send(&mut d, true, right).0, InputOutcome::Unused);
+    let to = Event::PointerMove { x: 2.0, y: 2.0 };
+    assert_eq!(send(&mut d, true, to.clone()).0, InputOutcome::Taken);
+    let up = Event::Release {
+        x: FIELD.cx(),
+        y: FIELD.cy(),
+        button: Button::Left,
+    };
+    assert_eq!(send(&mut d, true, up).0, InputOutcome::Taken);
+    assert!(!d.is_open(), "the release on the field opened nothing");
+    assert_eq!(send(&mut d, true, to).0, InputOutcome::Unused);
 }

@@ -27,7 +27,7 @@ use super::{Outcome, Row, Value, draw_toggle, number_text, ring};
 use crate::gfx::{Face, Painter, Rect, mix};
 use crate::glyph;
 use crate::keys::{KeyName, Mods};
-use crate::menu::{Item as MenuItem, Menu};
+use crate::menu::{Item as MenuItem, Menu, MenuBarHold};
 use crate::overlay::{draw_backdrop, draw_dialog_button, draw_dialog_button_disabled};
 use crate::textfield::{FieldColors, TextField};
 use crate::theme::Palette as Colors;
@@ -746,8 +746,8 @@ pub struct Form {
     drag: Option<usize>,
     menu: Option<(usize, Menu<usize>)>,
     menu_pressed: Option<usize>,
-    /// Press ownership for an open list's scrollbar across closes.
-    menu_bar: crate::menu::scrollbar::MenuBarHold,
+    /// The press on the scrollbar of an open list, which outlives the list.
+    menu_bar: MenuBarHold,
 
     // The last layout.
     laid: bool,
@@ -796,7 +796,7 @@ impl Form {
             drag: None,
             menu: None,
             menu_pressed: None,
-            menu_bar: crate::menu::scrollbar::MenuBarHold::default(),
+            menu_bar: MenuBarHold::default(),
             laid: false,
             geo: Geo::default(),
             placed: Vec::new(),
@@ -1374,9 +1374,7 @@ impl Form {
         let c = self.placed(i).map_or(Rect::default(), |pl| pl.ctrl);
         let mut menu = Menu::new(items, c.right(), c.bottom() + 4.0, true);
         menu.hover = Some(value);
-        self.menu_bar
-            .adopt(self.menu.as_ref().map(|(_, old)| old), &mut menu);
-        self.menu = Some((i, menu));
+        self.set_menu(i, menu);
     }
 
     fn activate(&mut self, f: Focus) -> Outcome {
@@ -1484,6 +1482,12 @@ impl Form {
                     Outcome::Redraw
                 }
                 KeyName::Enter | KeyName::Space => {
+                    // An option that cannot be seen is shown first, not chosen, except the one
+                    // that is chosen already: the list closes with no change.
+                    let same = menu.hover.is_some_and(|k| menu.items[k].checked);
+                    if !same && menu.enter_brings_back() {
+                        return Outcome::Redraw;
+                    }
                     let chosen = menu.chosen();
                     self.menu = None;
                     match chosen {
@@ -1639,11 +1643,11 @@ impl Form {
     // (roadmap L15); its callers see no change.
     #[allow(deprecated)]
     pub fn pointer_move(&mut self, x: f32, y: f32) -> bool {
+        if let Some(moved) = self.list_bar_move(x, y) {
+            return moved;
+        }
         if let Some((_, menu)) = &mut self.menu {
             return menu.pointer_with_bar(x, y);
-        }
-        if self.menu_bar.is_down(None::<&Menu<usize>>) {
-            return false;
         }
         if let Some(i) = self.drag {
             let c = self.current;
@@ -1757,17 +1761,8 @@ impl Form {
     /// The button went up: the control the press began on acts if the pointer is still on it.
     pub fn release(&mut self, x: f32, y: f32) -> Outcome {
         self.drag = None;
-        let (bar_taken, bar_live) = self
-            .menu_bar
-            .release(self.menu.as_mut().map(|(_, m)| m), x, y);
-        if bar_taken {
-            self.menu_pressed = None;
-            self.pressed = None;
-            return if bar_live {
-                Outcome::Redraw
-            } else {
-                Outcome::None
-            };
+        if let Some(o) = self.list_bar_release(x, y) {
+            return o;
         }
         if let Some((i, menu)) = &mut self.menu {
             let i = *i;
@@ -2243,6 +2238,10 @@ fn stepper_parts(c: Rect) -> (Rect, Rect, Rect) {
 
 mod motion;
 mod text_edit;
+
+impl Form {
+    super::list_bar::list_bar_methods!();
+}
 
 #[cfg(test)]
 mod frozen;

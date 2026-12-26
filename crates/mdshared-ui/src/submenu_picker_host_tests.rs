@@ -571,12 +571,11 @@ fn the_scrollbar_in_hosted_folder_picker_drags_pages_and_cancels_without_choosin
     let mut t = Test::new();
     t.open();
     t.draw();
-    let (track, thumb) = t
-        .c
-        .menu(1)
-        .unwrap()
-        .scrollbar()
-        .expect("picker has a scrollbar");
+    let (track, thumb) =
+        t.c.menu(1)
+            .unwrap()
+            .scrollbar()
+            .expect("picker has a scrollbar");
     // Pressing and releasing on the thumb must never choose a folder underneath.
     assert_eq!(t.press(thumb, Button::Left), Outcome::Changed);
     assert!(t.c.bar_held());
@@ -592,7 +591,8 @@ fn the_scrollbar_in_hosted_folder_picker_drags_pages_and_cancels_without_choosin
     let paged = t.c.menu(1).unwrap().scroll();
     assert!(paged > scrolled);
     let due = t.c.deadline().expect("held track repeats");
-    t.clock.advance(due.saturating_duration_since(t.clock.now()));
+    t.clock
+        .advance(due.saturating_duration_since(t.clock.now()));
     assert_eq!(t.input.dwell(&mut t.c, t.clock.now()), Outcome::Changed);
     assert!(t.c.menu(1).unwrap().scroll() > paged);
     // PressLost cancels the hold.
@@ -617,4 +617,79 @@ fn the_scrollbar_in_hosted_folder_picker_drags_pages_and_cancels_without_choosin
     assert!(t.c.bar_held(), "PointerLeave keeps a held thumb held");
     assert_eq!(t.release(filter), Outcome::Changed);
     assert!(!t.c.bar_held());
+}
+
+/// An open picker with its thumb pressed, and the thumb.
+fn held_picker() -> (Test, Rect) {
+    let mut t = Test::new();
+    t.open();
+    t.draw();
+    let (_, thumb) = t.c.menu(1).unwrap().scrollbar().expect("it scrolls");
+    assert_eq!(t.press(thumb, Button::Left), Outcome::Changed);
+    (t, thumb)
+}
+
+#[test]
+fn an_edit_menu_opened_during_a_bar_press_leaves_the_release_to_the_bar() {
+    let (mut t, thumb) = held_picker();
+    t.event(Event::MenuKey {
+        mods: Mods::default(),
+        repeat: false,
+    });
+    assert!(t.input.field.menu_open());
+    t.draw();
+    let to = Rect::new(thumb.x, thumb.y + 60.0, thumb.w, thumb.h);
+    assert_eq!(t.point(to), Outcome::Changed);
+    assert!(t.c.menu(1).unwrap().scroll() > 0.0);
+    assert_eq!(t.release(to), Outcome::Changed);
+    assert!(!t.c.bar_held() && t.input.field.menu_open());
+}
+
+#[test]
+fn a_picker_dismissed_during_a_bar_press_still_uses_up_the_release_once() {
+    let left = |r: Rect| Event::Release {
+        x: r.cx(),
+        y: r.cy(),
+        button: Button::Left,
+    };
+    // By Escape, by Enter on the folder in view, and by a press of another button outside.
+    for how in 0..3 {
+        let (mut t, thumb) = held_picker();
+        let far = Rect::new(700.0, 300.0, 2.0, 2.0);
+        match how {
+            0 => {
+                assert_eq!(t.key(KeyName::Escape), Outcome::Changed);
+                assert_eq!(
+                    t.key_event(Some(KeyName::Escape), None, false),
+                    Outcome::Close
+                );
+            }
+            1 => assert!(matches!(t.key(KeyName::Enter), Outcome::Chosen(_))),
+            _ => assert_eq!(t.press(far, Button::Right), Outcome::Outside),
+        }
+        assert!(t.input.take_dismiss_release(&left(thumb)), "way {how}");
+        assert!(!t.input.take_dismiss_release(&left(thumb)), "way {how}");
+        // Not after the window lost the press.
+        let (mut t, thumb) = held_picker();
+        t.press(far, Button::Right);
+        assert!(!t.input.take_dismiss_release(&Event::Focus(false)));
+        assert!(!t.input.take_dismiss_release(&left(thumb)));
+    }
+}
+
+#[test]
+fn a_cascade_that_replaces_one_during_a_bar_press_lights_no_row_until_the_release() {
+    for dismissed in [false, true] {
+        let (mut t, thumb) = held_picker();
+        if dismissed {
+            t.press(Rect::new(700.0, 300.0, 2.0, 2.0), Button::Right);
+        }
+        t.c = Test::new().c;
+        let row = t.row(0, 1);
+        assert_eq!(t.point(row), Outcome::Nothing, "dismissed {dismissed}");
+        assert_eq!(t.c.menu(0).unwrap().hover, None);
+        assert_ne!(t.release(thumb), Outcome::Ignored);
+        assert_eq!(t.point(row), Outcome::Changed);
+        assert_eq!(t.c.menu(0).unwrap().hover, Some(1));
+    }
 }

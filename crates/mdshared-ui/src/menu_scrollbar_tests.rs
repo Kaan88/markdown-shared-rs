@@ -655,7 +655,11 @@ fn pasting_through_filter_field_mut_with_a_lit_row_then_enter_before_place_choos
 fn row_after_bar_skips_a_disabled_chosen_row_and_handles_a_very_short_window() {
     // 1. Disabled chosen row in view: arrow keys pick an enabled row in view, not an end.
     let items = (0..40)
-        .map(|i| Item::new(i, format!("Item {i}")).checked(i == 12).enabled(i != 12))
+        .map(|i| {
+            Item::new(i, format!("Item {i}"))
+                .checked(i == 12)
+                .enabled(i != 12)
+        })
         .collect();
     let mut menu = Menu::new(items, 100.0, 40.0, true);
     place(&mut menu, AREA);
@@ -712,4 +716,51 @@ fn scroll_to_infinity_then_changed_query_gives_finite_places() {
             "row 0 finite after place (grouped {grouped})"
         );
     }
+}
+
+#[test]
+fn a_plain_pointer_move_while_the_bar_is_held_is_the_bars() {
+    let mut menu = tall();
+    let (x, y) = on_thumb(&menu);
+    let row = menu.rect().x + 20.0;
+    assert!(menu.bar_press(x, y, Instant::now()).over);
+    assert!(menu.pointer(row, y + 50.0));
+    assert!(menu.scroll() > 0.0 && menu.hover.is_none());
+    assert!(menu.route_pointer(-50.0, y + 60.0).over);
+    assert!(menu.route_pointer(f32::NAN, y).over);
+    assert!(menu.bar_release(row, y + 50.0).over);
+    assert!(menu.pointer(row, y + 50.0));
+    assert!(menu.hover.is_some());
+}
+
+#[test]
+fn in_a_menu_lower_than_a_row_the_row_that_fills_it_is_the_one_in_view() {
+    let mut menu = tall();
+    place(&mut menu, Rect::new(0.0, 0.0, 800.0, 24.0));
+    assert!(menu.rect().h > 0.0 && menu.rect().h < menu.row_rect(0).h);
+    for by in 0..200 {
+        menu.scroll_by(if by == 0 { 0.0 } else { 7.0 });
+        assert!(
+            (0..40).any(|i| menu.row_in_view(i)),
+            "a row can be chosen at {}",
+            menu.scroll()
+        );
+    }
+}
+
+#[test]
+fn enter_right_after_a_paste_goes_by_the_places_the_new_query_gives_the_rows() {
+    // The first match was far down, and is the only row there is now.
+    let mut menu = filtered();
+    assert!(menu.filter_field_mut().unwrap().field_mut().insert("39"));
+    assert_eq!(choose(&mut menu, KeyName::Enter), Some(39));
+    // A lit row that the query brings nearer stays lit and is the one chosen.
+    let mut menu = scrolled(false);
+    let r = menu.row_rect(29);
+    menu.scroll_by(r.y - menu.rect().cy());
+    let r = menu.row_rect(29);
+    menu.pointer(r.x + 20.0, r.cy());
+    assert_eq!(menu.hover, Some(29));
+    assert!(menu.filter_field_mut().unwrap().field_mut().insert("9"));
+    assert_eq!(choose(&mut menu, KeyName::Enter), Some(29));
 }

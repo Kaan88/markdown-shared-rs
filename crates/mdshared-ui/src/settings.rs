@@ -28,7 +28,7 @@
 use crate::gfx::{Face, Painter, Rect, mix};
 use crate::glyph;
 use crate::keys::{KeyName, Mods};
-use crate::menu::{Item, Menu};
+use crate::menu::{Item, Menu, MenuBarHold};
 use crate::overlay::{
     DIALOG_FOOTER, DIALOG_PAD, dialog_button_w, dialog_card, draw_backdrop, draw_backdrop_presence,
     draw_dialog_button, draw_dialog_card_with,
@@ -44,6 +44,7 @@ mod combo_row;
 mod drag_number;
 mod inline;
 mod kset;
+mod list_bar;
 mod motion;
 pub mod pages;
 mod pickers;
@@ -587,8 +588,8 @@ pub struct Form {
     /// An open dropdown: its row, and the menu of its options.
     menu: Option<(usize, Menu<usize>)>,
     menu_pressed: Option<usize>,
-    /// Press ownership for an open list's scrollbar across rebuilds and closes.
-    menu_bar: crate::menu::scrollbar::MenuBarHold,
+    /// The press on the scrollbar of an open list, which outlives the list.
+    menu_bar: MenuBarHold,
     /// The category the user jumped to, and the scroll that put it at the top.
     pin: Option<(usize, f32)>,
     /// A category asked for before the form was laid out: jumped to by the next layout.
@@ -698,7 +699,7 @@ impl Form {
             bar_hover: false,
             menu: None,
             menu_pressed: None,
-            menu_bar: crate::menu::scrollbar::MenuBarHold::default(),
+            menu_bar: MenuBarHold::default(),
             pin: None,
             pending_jump: None,
             single_page: false,
@@ -1562,9 +1563,7 @@ impl Form {
         let c = self.control_rect(i);
         let mut menu = Menu::new(items, c.right(), c.bottom() + 4.0, true);
         menu.hover = Some(*value);
-        self.menu_bar
-            .adopt(self.menu.as_ref().map(|(_, m)| m), &mut menu);
-        self.menu = Some((i, menu));
+        self.set_menu(i, menu);
         if matches!(self.drag, Drag::Slider(..) | Drag::Number(_)) {
             // The menu takes the pointer: the thumb is let go.
             self.drag = Drag::None;
@@ -1746,6 +1745,13 @@ impl Form {
                     Outcome::Redraw
                 }
                 KeyName::Enter | KeyName::Space => {
+                    // An option that cannot be seen is shown first, not chosen, except the one
+                    // that is chosen already: the list closes with no change.
+                    let same = matches!(self.rows.get(i), Some(Row::Choice { value, .. })
+                        if menu.hover == Some(*value));
+                    if !same && menu.enter_brings_back() {
+                        return Outcome::Redraw;
+                    }
                     let chosen = menu.chosen();
                     self.menu = None;
                     match chosen {
@@ -1894,14 +1900,14 @@ impl Form {
     // (roadmap L15); its callers see no change.
     #[allow(deprecated)]
     pub fn pointer_move(&mut self, x: f32, y: f32) -> bool {
+        if let Some(moved) = self.list_bar_move(x, y) {
+            return moved;
+        }
         if let Some(moved) = self.colour_move(x, y) {
             return moved;
         }
         if let Some((_, menu)) = &mut self.menu {
             return menu.pointer_with_bar(x, y);
-        }
-        if self.menu_bar.is_down(None::<&Menu<usize>>) {
-            return false;
         }
         match self.drag {
             Drag::Bar(grab) => {
@@ -2113,6 +2119,9 @@ impl Form {
     /// A slider row's thumb is let go, with an [`Outcome::Changed`] when its value moved since
     /// the last one reported.
     pub fn release(&mut self, x: f32, y: f32) -> Outcome {
+        if let Some(o) = self.list_bar_release(x, y) {
+            return o;
+        }
         if let Some(o) = self.colour_release(x, y) {
             return o;
         }
@@ -2123,18 +2132,6 @@ impl Form {
             return self.drag_number_release();
         }
         self.drag = Drag::None;
-        let (bar_taken, bar_live) = self
-            .menu_bar
-            .release(self.menu.as_mut().map(|(_, m)| m), x, y);
-        if bar_taken {
-            self.menu_pressed = None;
-            self.pressed = None;
-            return if bar_live {
-                Outcome::Redraw
-            } else {
-                Outcome::None
-            };
-        }
         if let Some((i, menu)) = &mut self.menu {
             let i = *i;
             let pressed = self.menu_pressed.take();

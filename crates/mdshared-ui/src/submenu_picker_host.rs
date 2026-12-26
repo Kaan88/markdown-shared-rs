@@ -44,6 +44,11 @@ pub struct FolderPickerInput {
     pointer: Option<(f32, f32)>,
     row_press: Option<RowPress>,
     dismiss_button: Option<Button>,
+    /// A press on a scrollbar of the cascade is down. Kept here too, as the cascade may be
+    /// dropped or replaced meanwhile.
+    bar_press: bool,
+    /// The cascade was dismissed during such a press: its release is still to be used up.
+    bar_release_due: bool,
     cascade_session: Option<Arc<()>>,
     opening: Option<Arc<()>>,
     owns_ime: bool,
@@ -60,6 +65,8 @@ impl FolderPickerInput {
             pointer: None,
             row_press: None,
             dismiss_button: None,
+            bar_press: false,
+            bar_release_due: false,
             cascade_session: None,
             opening: None,
             owns_ime: false,
@@ -75,6 +82,11 @@ impl FolderPickerInput {
     /// A fresh Tab or Shift+Tab in the picker leaves traversal to the application. Send its
     /// repeats here as long as the cascade remains open, even if the picker level closed.
     /// Focus loss closes the cascade. Resize and scale changes invalidate row hits until placement.
+    ///
+    /// A left press on the scrollbar of a level is the bar's until its release: the thumb is
+    /// dragged, the track pages and repeats on the cascade's timer, and no folder is chosen or
+    /// lit under the pointer. When the cascade closes before that release, by a key or from the
+    /// application, keep this input through it too ([Self::take_dismiss_release]).
     pub fn on_event<T: Clone, M: 'static>(
         &mut self,
         cx: &mut Cx<'_, M>,
@@ -215,9 +227,30 @@ impl FolderPickerInput {
         self.update_ime(cx, cascade);
     }
 
-    /// Consumes the release paired with an outside dismiss press, or forgets it on capture
-    /// loss. The cascade can already have been dropped when this is called.
+    /// Consumes the release paired with an outside dismiss press, or with a press on a scrollbar
+    /// of a cascade that closed meanwhile, or forgets it on capture loss. The cascade can already
+    /// have been dropped when this is called.
     pub fn take_dismiss_release(&mut self, event: &Event) -> bool {
+        if self.bar_release_due {
+            match *event {
+                Event::Release {
+                    button: Button::Left,
+                    ..
+                } => {
+                    self.bar_release_due = false;
+                    return true;
+                }
+                Event::PressLost {
+                    button: Button::Left,
+                }
+                | Event::Press {
+                    button: Button::Left,
+                    ..
+                }
+                | Event::Focus(false) => self.bar_release_due = false,
+                _ => {}
+            }
+        }
         let Some(held) = self.dismiss_button else {
             return false;
         };
@@ -303,10 +336,21 @@ impl FolderPickerInput {
             }
             _ => {}
         }
-        let out = if let Some(k) = cascade.folder_picker_level() {
-            self.picker_event(cascade, k, frame, event)
-        } else {
-            Outcome::Ignored
+        // The moves and the release of a press on a scrollbar are the bar's, before the filter
+        // field and an edit menu opened since.
+        let bars = cascade.bar_held()
+            && matches!(
+                event,
+                Event::PointerMove { .. }
+                    | Event::PointerLeave
+                    | Event::Release {
+                        button: Button::Left,
+                        ..
+                    }
+            );
+        let out = match cascade.folder_picker_level() {
+            Some(k) if !bars => self.picker_event(cascade, k, frame, event),
+            _ => Outcome::Ignored,
         };
         let out = if matches!(out, Outcome::Ignored) {
             self.cascade_event(cascade, event, frame.now)
@@ -316,7 +360,6 @@ impl FolderPickerInput {
         if matches!(out, Outcome::Outside | Outcome::Close)
             || matches!(out, Outcome::Chosen(_)) && !cascade.keeps_open()
         {
-            cascade.bar_cancel();
             cascade.picker_preedit(None);
             self.dismiss();
         }
@@ -350,10 +393,7 @@ impl FolderPickerInput {
                 | Event::Release { .. }
                 | Event::Wheel { .. }
         );
-        if !cascade.bar_held()
-            && pointer_event
-            && (captured || self.pointer.is_some_and(|(x, y)| rect.contains(x, y)))
-        {
+        if pointer_event && (captured || self.pointer.is_some_and(|(x, y)| rect.contains(x, y))) {
             let restored = cascade.cancel_wait();
             let hover = !captured
                 && matches!(event, Event::PointerMove { .. })
@@ -476,20 +516,16 @@ impl FolderPickerInput {
                     return outcome(bar.redraw());
                 }
                 let routed = cascade.route_pointer(x, y, now);
-                if routed.changed || bar.redraw() || routed.over {
-                    outcome(routed.changed || bar.redraw())
+                let changed = routed.changed || bar.redraw();
+                if changed || routed.over {
+                    outcome(changed)
                 } else {
                     Outcome::Ignored
                 }
             }
             Event::PointerLeave => {
                 let bar = cascade.bar_leave();
-                let ptr = if cascade.bar_held() {
-                    false
-                } else {
-                    cascade.pointer(f32::NAN, f32::NAN, now)
-                };
-                outcome(bar | ptr)
+                outcome(cascade.pointer(f32::NAN, f32::NAN, now) | bar)
             }
             Event::Wheel { dy, .. } => {
                 let Some((x, y)) = self.pointer else {
@@ -506,6 +542,7 @@ impl FolderPickerInput {
                 self.row_press = None;
                 if button == Button::Left {
                     let bar = cascade.bar_press(x, y, now);
+                    self.bar_press = bar.over;
                     if bar.over {
                         return outcome(bar.redraw());
                     }
@@ -534,6 +571,7 @@ impl FolderPickerInput {
                 button: Button::Left,
             } => {
                 let bar = cascade.bar_release(x, y);
+                self.bar_press = false;
                 if bar.over {
                     self.row_press = None;
                     return outcome(bar.redraw());
@@ -573,6 +611,10 @@ impl FolderPickerInput {
             .get_or_insert_with(Arc::default);
         let fresh = !same_opening(self.cascade_session.as_ref(), Some(session));
         if fresh {
+            // A cascade that comes during the press neither lights a row under the pointer nor
+            // takes the release for a click.
+            self.bar_press |= std::mem::take(&mut self.bar_release_due);
+            cascade.bar_down |= self.bar_press;
             self.cascade_session = Some(session.clone());
             self.pointer = None;
             self.row_press = None;
@@ -596,6 +638,7 @@ impl FolderPickerInput {
     fn let_go<T: Clone>(&mut self, cascade: &mut Cascade<T>) {
         self.field.cancel();
         self.row_press = None;
+        self.bar_press = false;
         cascade.bar_cancel();
         if let Some(k) = cascade.folder_picker_level() {
             cascade.menus[k]
@@ -643,6 +686,7 @@ impl FolderPickerInput {
     fn dismiss(&mut self) {
         self.field.cancel();
         self.row_press = None;
+        self.bar_release_due |= std::mem::take(&mut self.bar_press);
         self.dismissed = true;
     }
 
