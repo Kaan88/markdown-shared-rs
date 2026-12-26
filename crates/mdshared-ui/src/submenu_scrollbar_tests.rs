@@ -418,3 +418,38 @@ fn enter_in_a_cascade_brings_a_row_the_wheel_took_out_of_view_back_before_it_cho
     assert!(row.y >= menu.rect().y, "it shows");
     assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(0));
 }
+
+#[test]
+fn a_bar_two_menus_up_keeps_the_open_path_lit_in_the_menu_between() {
+    let leaf = |i: u8| Node::new(Item::new(200 + i, format!("Leaf {i}")));
+    let middle = |i: u8| {
+        Node::submenu(
+            Item::new(100 + i, format!("Row {i}")),
+            (0..3).map(leaf).collect(),
+        )
+    };
+    let nodes = (0..40)
+        .map(|i| {
+            Node::submenu(
+                Item::new(i, format!("Item {i}")),
+                (0..5).map(middle).collect(),
+            )
+        })
+        .collect();
+    let mut c = Cascade::at(nodes, 100.0, 100.0);
+    place(&mut c, AREA);
+    let now = Instant::now();
+    for level in 0..2 {
+        let (x, y) = on(&c, level, 1);
+        c.click(x, y);
+        place(&mut c, AREA);
+    }
+    assert!(c.menu(2).is_some());
+    // On the way to the first menu's bar the pointer crosses another row of the second.
+    let (x, y) = on(&c, 1, 3);
+    c.pointer_with_bar(x, y, now);
+    let (x, y) = thumb(&c, 0);
+    c.pointer_with_bar(x, y, now);
+    assert!(c.menu(2).is_some(), "what waited to close stays open");
+    assert_eq!((hover(&c, 0), hover(&c, 1)), (Some(1), Some(1)));
+}

@@ -18,6 +18,8 @@ use std::time::Instant;
 pub(crate) struct NamedTimers {
     /// In the order the names were first set; moving a name keeps its place.
     timers: Vec<(String, Instant)>,
+    /// The last one that fired, with the instant it was set to.
+    fired: Option<(String, Instant)>,
 }
 
 impl NamedTimers {
@@ -82,15 +84,24 @@ impl NamedTimers {
 
     /// Takes `name` only if it is still waiting and still due at or before `now`: a callback
     /// may have cancelled it or moved it later since the turn began. True when it was taken.
-    pub(super) fn take_if_due(&mut self, name: &str, now: Instant) -> bool {
+    pub(crate) fn take_if_due(&mut self, name: &str, now: Instant) -> bool {
         let Some(i) = self.timers.iter().position(|(n, _)| n == name) else {
             return false;
         };
         if self.timers[i].1 > now {
             return false;
         }
-        self.timers.remove(i);
+        self.fired = Some(self.timers.remove(i));
         true
+    }
+
+    /// The instant `name` was set to, when it is the last timer that fired: of several that set
+    /// one name, only the one that set this instant is meant.
+    pub(crate) fn fired_at(&self, name: &str) -> Option<Instant> {
+        self.fired
+            .as_ref()
+            .filter(|(n, _)| n == name)
+            .map(|(_, at)| *at)
     }
 }
 

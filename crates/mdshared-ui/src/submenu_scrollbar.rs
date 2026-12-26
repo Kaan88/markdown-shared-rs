@@ -196,6 +196,10 @@ impl<T: Clone> Cascade<T> {
         picker |= self.menus[k].leave_rows(open, how);
         self.focus = self.folder_picker_level().unwrap_or(k);
         self.hold_path(k);
+        // The menus between: their submenus stay open, and the pointer may have crossed other rows.
+        for j in (k + 1)..last.min(self.path.len()) {
+            self.menus[j].hover = Some(self.path[j]);
+        }
         picker || before != self.lit()
     }
 }

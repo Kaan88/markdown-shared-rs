@@ -918,3 +918,21 @@ fn a_covered_list_never_takes_the_repeat_timer_from_the_list_over_it() {
     d.sync_bar_timer(&mut timers);
     assert_eq!(timers.at(bar), None);
 }
+
+#[test]
+fn a_list_does_not_answer_the_repeat_timer_another_list_has_set() {
+    let bar = crate::menu::BAR_TIMER;
+    let start = ManualClock::new().now();
+    let mut timers = crate::host::NamedTimers::default();
+    let (mut d, _, _) = held_list(true, start);
+    assert!(d.bar_hold.owns_fired(&timers), "called without a timer");
+    d.sync_bar_timer(&mut timers);
+    let own = timers.at(bar).unwrap();
+    let mut others = timers.clone();
+    assert!(timers.take_if_due(bar, own));
+    assert!(d.bar_hold.owns_fired(&timers));
+    let other = own + std::time::Duration::from_millis(7);
+    others.set(bar, other);
+    assert!(others.take_if_due(bar, other));
+    assert!(!d.bar_hold.owns_fired(&others));
+}

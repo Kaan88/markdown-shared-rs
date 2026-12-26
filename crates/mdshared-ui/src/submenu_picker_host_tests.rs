@@ -693,3 +693,16 @@ fn a_cascade_that_replaces_one_during_a_bar_press_lights_no_row_until_the_releas
         assert_eq!(t.c.menu(0).unwrap().hover, Some(1));
     }
 }
+
+#[test]
+fn a_press_in_the_filter_field_after_a_lost_release_is_the_fields() {
+    let (mut t, thumb) = held_picker();
+    let filter = t.c.menu(1).unwrap().filter_rect();
+    let scrolled = t.c.menu(1).unwrap().scroll();
+    t.press(filter, Button::Left);
+    assert!(!t.c.bar_held());
+    t.point(Rect::new(thumb.x, thumb.y + 60.0, thumb.w, thumb.h));
+    assert_eq!(t.c.menu(1).unwrap().scroll(), scrolled);
+    t.release(filter);
+    assert!(!t.input.field.is_dragging(), "the field got its release");
+}

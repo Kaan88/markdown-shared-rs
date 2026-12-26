@@ -204,11 +204,12 @@ impl ComboBox {
         name: &str,
     ) -> InputOutcome {
         let (scale, now) = (cx.scale(), cx.now());
+        let own = self.bar_hold.owns_fired(cx.named_timers());
         let Some(gfx) = cx.gfx() else {
             return InputOutcome::Unused;
         };
         let before = self.before(input);
-        if name == crate::menu::BAR_TIMER && self.bar_deadline().is_some() {
+        if name == crate::menu::BAR_TIMER && own && self.bar_deadline().is_some() {
             let redraw = self.bar_tick(now);
             self.apply_bar_timer(cx);
             self.damage(input, field, before, redraw).ask(cx);

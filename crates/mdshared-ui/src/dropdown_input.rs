@@ -143,6 +143,9 @@ impl<T> Dropdown<T> {
     /// [`InputOutcome::Unused`] for a timer of another name and when no track of this list is
     /// held, so several drop-downs in a window may each be asked.
     pub fn on_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>, name: &str) -> InputOutcome<usize> {
+        if name == crate::menu::BAR_TIMER && !self.bar_hold.owns_fired(cx.named_timers()) {
+            return InputOutcome::Unused;
+        }
         let outcome = self.route_timer(name, cx.now());
         if outcome.taken() {
             self.apply_bar_timer(cx);

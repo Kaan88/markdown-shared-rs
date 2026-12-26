@@ -336,6 +336,18 @@ impl FolderPickerInput {
             }
             _ => {}
         }
+        // A new press says that the release of the last one never came here.
+        let lost = matches!(
+            event,
+            Event::Press {
+                button: Button::Left,
+                ..
+            }
+        ) && (self.bar_press || cascade.bar_held());
+        if lost {
+            self.bar_press = false;
+            cascade.bar_cancel();
+        }
         // The moves and the release of a press on a scrollbar are the bar's, before the filter
         // field and an edit menu opened since.
         let bars = cascade.bar_held()
@@ -364,6 +376,9 @@ impl FolderPickerInput {
             self.dismiss();
         }
         self.adopt(cascade);
+        if lost && matches!(out, Outcome::Nothing) {
+            return Outcome::Changed;
+        }
         out
     }
 

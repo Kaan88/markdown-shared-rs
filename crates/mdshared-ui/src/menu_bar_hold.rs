@@ -95,6 +95,15 @@ impl MenuBarHold {
         self.sync_timer(cx.named_timers(), menu);
     }
 
+    /// Whether the timer that fired is the one this widget set, not one that another list has
+    /// since set under the same name. True when none fired: the application calls by itself.
+    #[cfg(feature = "host")]
+    pub(crate) fn owns_fired(&self, timers: &crate::host::NamedTimers) -> bool {
+        timers
+            .fired_at(super::BAR_TIMER)
+            .is_none_or(|at| self.armed == Some(at))
+    }
+
     /// [`apply_timer`](Self::apply_timer) without a window.
     #[cfg(feature = "host")]
     pub(crate) fn sync_timer<T: Clone>(
