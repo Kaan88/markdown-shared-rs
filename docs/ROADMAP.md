@@ -212,8 +212,13 @@ macOS only (the owner's decision, 2026-11-29).
 
 ## Small things applications asked for
 
-Asked for by mdedit. All additive.
+Asked for by mdedit, except where a row says otherwise. All additive.
 
+- **The scrollbar's mouse in the toolkit's other menus** (asked for by Claude Switch): the edit
+  menus of `FieldInput` and `TextArea`, `MenuButton`, the breadcrumb's menus and the date
+  picker's time list draw a scrollbar when they are taller than their room, and a press on it
+  still acts on the row underneath. Wanted: `bar_press`, `pointer_with_bar` and `bar_release` in
+  their own routes, as `Dropdown` has them — open.
 - `Guarded::restore_engine` takes the manifest's bytes, so a caller fetches the manifest before the
   lock is tried: a repair while another copy holds the installation still makes that one request
   (found in mdedit#39's review). Wanted: a form that takes a fetch for the manifest and tries the

@@ -36,6 +36,7 @@ use crate::overlay::{
 use crate::scroll;
 use crate::textfield::{EditLabels, FieldColors, TextField};
 use crate::theme::Palette as Colors;
+use std::time::Instant;
 
 mod check_status;
 mod colour_row;
@@ -95,6 +96,9 @@ mod kset_size_tests;
 #[cfg(test)]
 #[path = "settings/kset_tests.rs"]
 mod kset_tests;
+#[cfg(test)]
+#[path = "settings/list_bar_tests.rs"]
+mod list_bar_tests;
 #[cfg(test)]
 #[path = "settings/motion_tests.rs"]
 mod motion_tests;
@@ -1729,11 +1733,11 @@ impl Form {
                     Outcome::Redraw
                 }
                 KeyName::Up => {
-                    menu.step(false);
+                    menu.step_options(false);
                     Outcome::Redraw
                 }
                 KeyName::Down => {
-                    menu.step(true);
+                    menu.step_options(true);
                     Outcome::Redraw
                 }
                 KeyName::Enter | KeyName::Space => {
@@ -1889,7 +1893,7 @@ impl Form {
             return moved;
         }
         if let Some((_, menu)) = &mut self.menu {
-            return menu.pointer(x, y);
+            return menu.pointer_with_bar(x, y);
         }
         match self.drag {
             Drag::Bar(grab) => {
@@ -1925,6 +1929,22 @@ impl Form {
         }
     }
 
+    /// The track and thumb of the scrollbar of the open list (a choice's drop-down, a combo row's
+    /// list, a row's menu), as last drawn. `None` with no list open, before it is drawn, and when
+    /// its rows fit.
+    pub fn list_scrollbar(&self) -> Option<(Rect, Rect)> {
+        self.menu.as_ref()?.1.scrollbar()
+    }
+
+    /// The pointer left the window (the host's `Event::PointerLeave`): the scrollbar of the form
+    /// and of an open list is no longer drawn hovered. One that is held stays held, as the drag
+    /// goes on outside the window. Without this call the bar stays wide until the pointer comes
+    /// back. True when there is something to draw.
+    pub fn pointer_leave(&mut self) -> bool {
+        let list = self.menu.as_mut().is_some_and(|(_, m)| m.bar_leave());
+        std::mem::take(&mut self.bar_hover) | list
+    }
+
     fn set_scroll(&mut self, to: f32) -> bool {
         // A NaN (from a NaN wheel delta) would stay in the offset for good.
         if to.is_nan() {
@@ -1948,6 +1968,13 @@ impl Form {
     // (roadmap L15); its callers see no change.
     #[allow(deprecated)]
     pub fn press(&mut self, x: f32, y: f32, mods: Mods, clicks: u8) -> Outcome {
+        self.press_when(x, y, mods, clicks, Instant::now())
+    }
+
+    /// [`press`](Self::press) with the time of the event, from which the held track of an open
+    /// list's scrollbar repeats.
+    #[allow(deprecated)] // The old click-only field route, as in `press`.
+    fn press_when(&mut self, x: f32, y: f32, mods: Mods, clicks: u8, now: Instant) -> Outcome {
         self.cancel_text_pointer();
         self.drag = Drag::None;
         self.pressed = None;
@@ -1971,8 +1998,11 @@ impl Form {
         }
         if let Some((_, menu)) = &mut self.menu {
             if menu.contains(x, y) {
-                menu.pointer(x, y);
-                self.menu_pressed = menu.hover;
+                // A press on the list's scrollbar is the bar's: no row is remembered.
+                if !menu.bar_press(x, y, now).over {
+                    menu.pointer(x, y);
+                    self.menu_pressed = menu.hover;
+                }
             } else {
                 self.menu = None;
             }
@@ -2087,6 +2117,9 @@ impl Form {
         if let Some((i, menu)) = &mut self.menu {
             let i = *i;
             let pressed = self.menu_pressed.take();
+            if menu.bar_release(x, y).over {
+                return Outcome::Redraw;
+            }
             // The release of the press that opened a combo list is on its arrow, off the list:
             // it must not drop the lit row.
             if pressed.is_some() || !matches!(self.rows.get(i), Some(Row::Text { .. })) {
@@ -2135,7 +2168,8 @@ impl Form {
     ///
     /// * A pressed control (a toggle, a segment, a dropdown, a stepper's minus or plus, an
     ///   action button, Close, a category) does not act, and an open dropdown's pressed item is
-    ///   not chosen; the dropdown stays open.
+    ///   not chosen; the dropdown stays open. A held scrollbar of its list is let go of, where
+    ///   the drag left it.
     /// * A text box's selection drag ends (either route: [`press`](Self::press) or
     ///   `pointer_press`), the selection kept; so does the scrollbar's, the scroll kept.
     /// * A value in hand (a slider row's thumb, a draggable number row's value, a colour
@@ -2162,7 +2196,8 @@ impl Form {
         };
         self.drag = Drag::None;
         let control = self.pressed.take().is_some();
-        let item = self.menu_pressed.take().is_some();
+        let bar = self.menu.as_mut().is_some_and(|(_, m)| m.bar_cancel());
+        let item = self.menu_pressed.take().is_some() || bar;
         let pressed = control || item;
         match (colour, value) {
             (Some(o @ Outcome::Changed { .. }), _) | (_, Some(o @ Outcome::Changed { .. })) => o,

@@ -11,11 +11,15 @@
 //! new: see [`Dropdown::input_event`] for which existing functions draw and describe the
 //! control.
 //!
-//! Deliberately not here: a timer (the menu has no delay and no deadline; there is nothing to
-//! wake for), the label beside the field, text input into the field (that is
+//! The one timer is the repeat of a held scrollbar track in a long list
+//! ([`BAR_TIMER`](crate::menu::BAR_TIMER)): [`Dropdown::on_timer`] answers it.
+//!
+//! Deliberately not here: the label beside the field, text input into the field (that is
 //! [`combo`](crate::combo)), and the wheel turning the choice of a closed field.
 
 use super::{Dropdown, Outcome};
+use std::time::Instant;
+
 use crate::gfx::Rect;
 use crate::host::{Button, Cx, Event};
 
@@ -86,7 +90,10 @@ impl<T> Dropdown<T> {
     ///   [`reselect(true)`](Dropdown::reselect), and for any row while nothing is chosen yet). A press anywhere else, the
     ///   field and a press of another button included, closes the list with no change and is
     ///   taken, so it does not reach what is under it or open the list again. A move or a wheel
-    ///   turn over the open list is taken, and nothing under it should light up.
+    ///   turn over the open list is taken, and nothing under it should light up. A press on the
+    ///   scrollbar of a long list is the bar's: the thumb is dragged, also off the list, and the
+    ///   track pages. A held track pages again on the timer [`BAR_TIMER`](crate::menu::BAR_TIMER):
+    ///   pass the host's timers to [`on_timer`](Self::on_timer), or it pages once a press.
     /// - **Wheel.** While the list is open the wheel scrolls it wherever the pointer is: the
     ///   event has no position, and the open list is the only thing that takes the wheel.
     /// - **Keys.** Those of [`key`](Self::key), while `focused` (or while the list is open, which
@@ -123,23 +130,56 @@ impl<T> Dropdown<T> {
         focused: bool,
         event: &Event,
     ) -> InputOutcome<usize> {
-        let (outcome, redraw) = self.route(field, focused, event);
+        let (outcome, redraw) = self.route(field, focused, cx.now(), event);
+        self.apply_bar_timer(cx);
         if redraw || outcome.redraw() {
             cx.request_redraw_all();
         }
         outcome
     }
 
-    /// The route without a window. The flag is a redraw for an event that was not taken (a
+    /// Passes on [`App::timer_fired`](crate::host::App::timer_fired), for the repeat of a held
+    /// scrollbar track in the open list: pages again when it is due and sets the next one.
+    /// [`InputOutcome::Unused`] for a timer of another name and when no track of this list is
+    /// held, so several drop-downs in a window may each be asked.
+    pub fn on_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>, name: &str) -> InputOutcome<usize> {
+        let outcome = self.route_timer(name, cx.now());
+        if outcome.taken() {
+            self.apply_bar_timer(cx);
+        }
+        if outcome.redraw() {
+            cx.request_redraw_all();
+        }
+        outcome
+    }
+
+    /// [`on_timer`](Self::on_timer) without a window.
+    pub(crate) fn route_timer(&mut self, name: &str, now: Instant) -> InputOutcome<usize> {
+        if name != crate::menu::BAR_TIMER || self.bar_deadline().is_none() {
+            InputOutcome::Unused
+        } else if self.bar_tick(now) {
+            InputOutcome::Redraw
+        } else {
+            InputOutcome::Taken
+        }
+    }
+
+    pub(super) fn apply_bar_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>) {
+        if let Some(menu) = &mut self.menu {
+            menu.bar_apply_timer(cx);
+        }
+    }
+
+    /// The route without a window, at the event's time `now`. The flag is a redraw for an event that was not taken (a
     /// dropped press or a closed list).
     pub(crate) fn route(
         &mut self,
         field: Rect,
         focused: bool,
+        now: Instant,
         event: &Event,
     ) -> (InputOutcome<usize>, bool) {
         let open = self.is_open();
-        let pressed = self.pressed || self.menu_pressed.is_some();
         match event {
             Event::PointerMove { x, y } if open => {
                 let o = self.route_pointer(*x, *y);
@@ -159,7 +199,7 @@ impl<T> Dropdown<T> {
                 y,
                 button: Button::Left,
                 ..
-            } => match self.press(field, *x, *y) {
+            } => match self.press_at(field, *x, *y, now) {
                 Outcome::Unused => (InputOutcome::Unused, false),
                 Outcome::Redraw if !open => (InputOutcome::Focus, false),
                 _ => (InputOutcome::Redraw, false),
@@ -225,7 +265,12 @@ impl<T> Dropdown<T> {
             Event::Focus(false) => (InputOutcome::Unused, self.close() | self.cancel()),
             Event::PressLost {
                 button: Button::Left,
-            } if pressed => (InputOutcome::Unused, self.cancel()),
+            } => (InputOutcome::Unused, self.cancel()),
+            // The pointer left the window: the list's bar is no longer hovered. A held one stays.
+            Event::PointerLeave => (
+                InputOutcome::Unused,
+                self.menu.as_mut().is_some_and(|m| m.bar_leave()),
+            ),
             _ => (InputOutcome::Unused, false),
         }
     }

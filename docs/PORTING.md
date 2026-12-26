@@ -322,6 +322,19 @@ a port done.
     corners). A window without it has no shadow on any Linux desktop.
 13. **Do not copy the toolkit's code into the application.** If a widget almost fits, change it
     in the toolkit, additively ([When the toolkit lacks something](#11-when-the-toolkit-lacks-something)).
+14. **Give a long menu's scrollbar the mouse.** A `Menu` or a `Cascade` you drive yourself chooses
+    the row under its scrollbar until you give it the bar's events: `bar_press` before the click
+    (when it is `over`, do not click), `pointer_with_bar` in place of `pointer`, `bar_release` on
+    **every** left release, also of a press on a row, `bar_leave` on `Event::PointerLeave`, and
+    `let_go` with the rest of rule 2. Wake at a menu's `bar_deadline` and call `bar_tick`; a
+    cascade's `deadline` and `tick` include it. A `Dropdown`, a `ComboBox` and the settings forms
+    take those events themselves and need only the time for a held track's repeat: pass
+    `App::timer_fired` to `Dropdown::on_timer` and `ComboBox::on_timer` (without the host, wake at
+    `bar_deadline` and call `bar_tick`), wake at a form's `text_scroll_deadline` for its
+    `tick_text_scroll`, and tell a form that the pointer left the window (`pointer_leave`), or
+    the bar stays wide. Call their `cancel` on lost focus (rule 2), or the thumb is still held after
+    Alt+Tab. While the pointer is on the bar it is drawn wide and no row is lit, so Enter closes a
+    drop-down unchanged.
 
 ## 5. What the toolkit offers, and when to use it
 
@@ -420,7 +433,7 @@ index has the call to start from.
 
 | Need | Use | Notes |
 |---|---|---|
-| Popup and context menus | `menu`, `submenu` for cascades | Radio marks, rich rows, filter field are opt-in. |
+| Popup and context menus | `menu`, `submenu` for cascades | Radio marks, rich rows, filter field are opt-in. Rule 14 above for a long one's scrollbar. |
 | A menu bar inside the window (File, Options, Help) | `menu_strip` | Pass it every key and every `Event::Modifiers`; call `close` on `Event::Focus(false)`. |
 | A context menu above a native child | `cx.show_native_context_menu` | |
 | A card anchored to something | `flyout` (and its light-dismiss popover) | |

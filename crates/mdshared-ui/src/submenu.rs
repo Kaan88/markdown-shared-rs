@@ -102,6 +102,8 @@ use crate::theme::Palette;
 
 #[path = "submenu_marks.rs"]
 mod marks;
+#[path = "submenu_scrollbar.rs"]
+mod scrollbar;
 pub use marks::MarkedNode;
 
 #[path = "submenu_levels.rs"]
@@ -441,6 +443,10 @@ pub struct Cascade<T> {
     wanted: Vec<ChildrenWanted<T>>,
     /// The keys, not the pointer, moved into the menu that has them last.
     by_key: bool,
+    /// The left button went down on a scrollbar and has not gone up. Kept here and not only in
+    /// the menu, which may close or be rebuilt during the press: the release is still not a
+    /// click.
+    bar_down: bool,
 }
 
 impl<T: Clone> Cascade<T> {
@@ -605,6 +611,7 @@ impl<T: Clone> Cascade<T> {
         self.path.clear();
         self.focus = 0;
         self.pending = None;
+        self.bar_down = false;
     }
 
     fn root(&self) -> Menu<T> {
@@ -682,9 +689,12 @@ impl<T: Clone> Cascade<T> {
     }
 
     /// When a change the pointer asked for is due ([`tick`](Self::tick)): the application
-    /// wakes then. `None` when nothing waits.
+    /// wakes then. `None` when nothing waits. A held scrollbar track that pages again
+    /// ([`bar_press`](Self::bar_press)) is included, so an application that already wakes here
+    /// needs nothing more for it.
     pub fn deadline(&self) -> Option<Instant> {
-        self.pending.map(|p| p.due)
+        let waiting = self.pending.map(|p| p.due);
+        waiting.into_iter().chain(self.bar_deadline()).min()
     }
 
     /// Drops a change the pointer asked for that still waits, without making it: nothing is
@@ -886,17 +896,19 @@ impl<T: Clone> Cascade<T> {
     }
 
     /// Makes the change the pointer asked for if it is due at `now`: opens, closes or replaces
-    /// a submenu. Returns true if what is drawn changed. Call it when the
-    /// [`deadline`](Self::deadline) has come; earlier it does nothing.
+    /// a submenu. Pages a held scrollbar track again when that is due. Returns true if what is
+    /// drawn changed. Call it when the [`deadline`](Self::deadline) has come; earlier it does
+    /// nothing.
     pub fn tick(&mut self, now: Instant) -> bool {
+        let paged = self.bar_tick(now).redraw();
         let Some(p) = self.pending else {
-            return false;
+            return paged;
         };
         if now < p.due {
-            return false;
+            return paged;
         }
         self.pending = None;
-        self.apply(p)
+        self.apply(p) | paged
     }
 
     /// Makes the change `p` asked for, now. Returns true if what is drawn changed.

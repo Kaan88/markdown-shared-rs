@@ -347,9 +347,10 @@ impl<T: Clone> Cascade<T> {
             return;
         }
         self.close_after(level);
-        let Some(old) = self.menus.pop() else {
+        let Some(mut old) = self.menus.pop() else {
             return;
         };
+        old.follow_query();
         let mut menu = self.submenu_at(path);
         menu.around = old.around;
         if old.has_filter() && menu.has_filter() {
@@ -370,6 +371,8 @@ impl<T: Clone> Cascade<T> {
             None if self.by_key && self.focus == level && !menu.has_filter() => menu.step(true),
             None => {}
         }
+        // Rows that arrive while the thumb is held do not end the drag or jump back to the top.
+        menu.keep_held_bar(&old);
         self.menus.push(menu);
     }
 
@@ -386,8 +389,14 @@ impl<T: Clone> Cascade<T> {
         if !self.menus[k].has_filter() {
             return None;
         }
+        self.menus[k].follow_query();
         if *key == KeyName::Left && self.menus[k].query().is_empty() {
             return None;
+        }
+        if matches!(key, KeyName::Enter | KeyName::Space) && self.menus[k].lit_out_of_view() {
+            // The row of an open submenu may be out of view: the submenu itself is not.
+            let opener = self.path.get(k) == self.menus[k].hover.as_ref();
+            return (!opener).then_some(Outcome::Nothing);
         }
         let letter;
         let typed = match (typed, key) {

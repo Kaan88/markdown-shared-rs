@@ -379,7 +379,9 @@ mod host {
             list_scope: Option<K>,
             event: &Event,
         ) -> InputOutcome<usize> {
-            let (outcome, redraw) = self.route_with_focus(field, focus, button, list_scope, event);
+            let (outcome, redraw) =
+                self.route_with_focus_at(field, focus, button, list_scope, cx.now(), event);
+            self.apply_bar_timer(cx);
             if redraw || outcome.redraw() {
                 cx.request_redraw_all();
             }
@@ -387,12 +389,26 @@ mod host {
         }
 
         /// The focus adapter's route, also usable in tests without a window.
+        #[cfg(test)]
         fn route_with_focus<K: Copy + Eq>(
             &mut self,
             field: Rect,
             focus: &mut Focus<K>,
             button: K,
             list_scope: Option<K>,
+            event: &Event,
+        ) -> (InputOutcome<usize>, bool) {
+            let now = std::time::Instant::now();
+            self.route_with_focus_at(field, focus, button, list_scope, now, event)
+        }
+
+        fn route_with_focus_at<K: Copy + Eq>(
+            &mut self,
+            field: Rect,
+            focus: &mut Focus<K>,
+            button: K,
+            list_scope: Option<K>,
+            now: std::time::Instant,
             event: &Event,
         ) -> (InputOutcome<usize>, bool) {
             self.observe_key_event(event);
@@ -423,7 +439,9 @@ mod host {
                 }
                 Err(ListScopeIssue::Invalid) => {
                     let taken = match event {
-                        Event::PointerMove { .. } => self.route(field, focused, event).0.taken(),
+                        Event::PointerMove { .. } => {
+                            self.route(field, focused, now, event).0.taken()
+                        }
                         Event::Key(_)
                         | Event::MenuKey { .. }
                         | Event::Text(_)
@@ -464,7 +482,7 @@ mod host {
                     after = result.after;
                     (key_outcome(result.outcome), false)
                 }
-                _ => self.route(field, focused, event),
+                _ => self.route(field, focused, now, event),
             };
             if outcome == InputOutcome::Focus {
                 focus.focus(button);

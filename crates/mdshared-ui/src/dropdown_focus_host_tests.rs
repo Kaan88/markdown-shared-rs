@@ -405,7 +405,12 @@ fn pointer_motion_uses_the_open_lists_hit_and_hover_change_when_an_invalid_scope
         let (mut healthy, _) = scoped_dropdown();
         let (mut d, mut focus) = scoped_dropdown();
         let event = Event::PointerMove { x, y };
-        assert!(healthy.route(FIELD, true, &event).0.taken());
+        assert!(
+            healthy
+                .route(FIELD, true, std::time::Instant::now(), &event)
+                .0
+                .taken()
+        );
         assert_eq!(
             d.route_with_focus(FIELD, &mut focus, BEFORE, Some(LIST), &event),
             (InputOutcome::Redraw, false)
@@ -777,7 +782,12 @@ fn ordinary_host_events_keep_the_same_outcomes_redraws_and_broadcasts() {
             button: Button::Left,
         },
     ] {
-        let expected = old.route(FIELD, focus.is_focused(BUTTON), &event);
+        let expected = old.route(
+            FIELD,
+            focus.is_focused(BUTTON),
+            std::time::Instant::now(),
+            &event,
+        );
         let actual = new.route_with_focus(FIELD, &mut focus, BUTTON, None, &event);
         assert_eq!(actual, expected, "{event:?}");
         if actual.0 == InputOutcome::Focus {

@@ -217,6 +217,7 @@ impl Form {
         let alt = mods.alt && !mods.ctrl && !mods.control;
         let f4 = *key == KeyName::F(4) && !mods.alt && !mods.ctrl && !mods.control;
         if let Some(i) = self.combo_list_row() {
+            let after_bar = self.combo_row_after_bar(i);
             let (_, menu) = self.menu.as_mut()?;
             let n = menu.items.len();
             return match key {
@@ -231,9 +232,9 @@ impl Form {
                 }
                 KeyName::Up | KeyName::Down if plain => {
                     let to = match (key, menu.hover) {
-                        (KeyName::Down, None) => 0,
+                        (KeyName::Down, None) => after_bar.unwrap_or(0),
                         (KeyName::Down, Some(k)) => (k + 1).min(n.saturating_sub(1)),
-                        (_, None) => n.saturating_sub(1),
+                        (_, None) => after_bar.unwrap_or(n.saturating_sub(1)),
                         (_, Some(k)) => k.saturating_sub(1),
                     };
                     Some(if menu.hover != Some(to) && menu.highlight(to) {
@@ -257,6 +258,17 @@ impl Form {
             return Some(Outcome::Redraw);
         }
         None
+    }
+
+    /// Where Up and Down go on in the open list of combo row `i` after its scrollbar had the
+    /// pointer, as in a [`ComboBox`]'s own list.
+    fn combo_row_after_bar(&self, i: usize) -> Option<usize> {
+        let (_, menu) = self.menu.as_ref()?;
+        let id = self.rows.get(i)?.id()?;
+        let (_, combo) = self.combos.0.iter().find(|(k, _)| *k == id)?;
+        let text = self.fields[i].text().to_lowercase();
+        let is_text = |k: usize| combo.value(k).is_some_and(|v| v.to_lowercase() == text);
+        menu.row_after_bar(menu.items.iter().position(|item| is_text(item.id)))
     }
 
     /// Enter on an open list: the lit row is chosen; with none lit the list closes and the

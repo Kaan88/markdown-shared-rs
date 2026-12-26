@@ -160,6 +160,7 @@ requests adding different features do not touch the same lines.
 - [menu-glass-pointer-hover.md](features/menu-glass-pointer-hover.md): Fill-only pointer hover on frosted menus, with the contrast cue kept for keyboard highlights
 - [menu-key.md](features/menu-key.md): The Menu key (`host::Event::MenuKey`, `keys::is_menu_key`, `keys::opens_context_menu`)
 - [menu-radio-marks.md](features/menu-radio-marks.md): Radio marks for menu choices
+- [menu-scrollbar-mouse.md](features/menu-scrollbar-mouse.md): The mouse on a long menu's scrollbar: thumb drag, track paging and its repeat (`Menu::bar_press`, `Cascade::bar_press`, `Dropdown::on_timer`, `Menu::scroll_to`)
 - [menu-strip-joined.md](features/menu-strip-joined.md): The menu bar's open title drawn as a tab of its menu (`MenuStrip::joined`)
 - [menu-strip.md](features/menu-strip.md): A menu bar inside the window (`menu_strip`)
 - [mu1-macos-update-safety.md](features/mu1-macos-update-safety.md): Safe self-update of a macOS bundle (`bundle`, `updater`)

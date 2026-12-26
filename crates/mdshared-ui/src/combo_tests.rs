@@ -668,3 +668,97 @@ fn the_frame_is_the_framed_fields_pixel_for_pixel() {
         }
     }
 }
+
+#[test]
+fn the_scrollbar_of_an_open_list_is_the_bars_and_commits_no_row() {
+    let many: Vec<String> = (0..60).map(|i| format!("Font {i}")).collect();
+    let mut c = ComboBox::new(many);
+    c.open(R);
+    place(&mut c);
+    let (track, thumb) = c.menu().unwrap().scrollbar().expect("60 rows scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    assert_eq!(c.press(R, x, y), Outcome::Redraw);
+    assert!(c.menu().unwrap().bar_held());
+    assert!(c.pointer(x - 100.0, y + 60.0));
+    assert!(c.menu().unwrap().scroll() > 0.0);
+    assert_eq!(c.release(x - 100.0, y + 60.0), Outcome::Redraw);
+    assert!(c.is_open() && !c.menu().unwrap().bar_held());
+    // The track pages; losing the mouse while it is held drops it.
+    let before = c.menu().unwrap().scroll();
+    assert_eq!(
+        c.press(R, track.cx(), track.bottom() - 3.0),
+        Outcome::Redraw
+    );
+    assert!(c.menu().unwrap().scroll() > before);
+    assert!(c.cancel());
+    assert!(!c.menu().unwrap().bar_held());
+}
+
+#[test]
+fn after_the_bar_the_arrow_keys_go_on_where_the_list_is() {
+    let names = |from: usize, to: usize| (from..to).map(|i| (format!("Font {i}"), String::new()));
+    let plain = || ComboBox::new((0..60).map(|i| format!("Font {i}")));
+    let grouped = || {
+        ComboBox::default().with_groups([
+            ("One", names(0, 30).collect::<Vec<_>>()),
+            ("Two", names(30, 60).collect::<Vec<_>>()),
+        ])
+    };
+    for (what, make) in [
+        ("plain", &plain as &dyn Fn() -> ComboBox),
+        ("grouped", &grouped),
+    ] {
+        for k in [KeyName::Down, KeyName::Up] {
+            let mut c = make();
+            c.open(R);
+            place(&mut c);
+            let (_, thumb) = c.menu().unwrap().scrollbar().unwrap();
+            let (x, y) = (thumb.cx(), thumb.cy());
+            c.press(R, x, y);
+            c.pointer(x, y + 60.0);
+            c.release(x, y + 60.0);
+            c.pointer(2.0, 2.0);
+            let menu = c.menu().unwrap();
+            let (view, at) = (menu.option_viewport(), menu.scroll());
+            let first = (0..60).find(|&i| menu.row_rect(i).y >= view.y).unwrap();
+            assert!(first > 0 && menu.hover.is_none());
+            assert_eq!(key(&mut c, k.clone()), Outcome::Redraw);
+            place(&mut c);
+            let menu = c.menu().unwrap();
+            assert_eq!(menu.hover, Some(first), "{what} {k:?}");
+            assert_eq!(menu.scroll(), at, "{what} {k:?}: the list does not jump");
+        }
+        // The row of the text in the field, while it is in view.
+        let mut c = make();
+        c.set_text("font 3");
+        c.open(R);
+        place(&mut c);
+        let (_, thumb) = c.menu().unwrap().scrollbar().unwrap();
+        c.pointer(thumb.cx(), thumb.cy());
+        assert_eq!(c.highlighted(), None);
+        key(&mut c, KeyName::Down);
+        assert_eq!(c.highlighted(), Some(3), "{what}");
+    }
+}
+
+#[test]
+fn up_after_the_pointer_only_crossed_the_bar_goes_on_where_the_list_is() {
+    let cross = |text: &str| {
+        let mut c = ComboBox::new((0..60).map(|i| format!("Font {i}")));
+        c.set_text(text);
+        c.open(R);
+        place(&mut c);
+        let (_, thumb) = c.menu().unwrap().scrollbar().unwrap();
+        c.pointer(thumb.cx(), thumb.cy());
+        c.pointer(2.0, 2.0);
+        assert_eq!((c.highlighted(), c.menu().unwrap().scroll()), (None, 0.0));
+        assert_eq!(key(&mut c, KeyName::Up), Outcome::Redraw);
+        c.highlighted()
+    };
+    assert_eq!(cross("Font 3"), Some(3), "the row of the text");
+    assert_eq!(
+        cross(""),
+        Some(0),
+        "the first in view, not the last of the list"
+    );
+}

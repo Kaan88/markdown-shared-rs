@@ -335,6 +335,8 @@ fn every_press_holding_model_with_a_plain_cancel_is_a_holder() {
     holder::<Drag<u8, u8>>();
     holder::<Dropdown<u8>>();
     holder::<crate::flyout::popover::Popover>();
+    holder::<crate::menu::Menu<u8>>();
+    holder::<crate::submenu::Cascade<u8>>();
     holder::<crate::overlay::Sheet<u8>>();
     holder::<crate::palette::Palette>();
     holder::<crate::plan::PlanScreen>();

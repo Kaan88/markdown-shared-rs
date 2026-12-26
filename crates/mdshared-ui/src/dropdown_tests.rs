@@ -1139,3 +1139,120 @@ fn an_open_menu_follows_the_field_when_the_page_scrolls() {
     d.set_field(field);
     assert!(d.menu().is_none());
 }
+
+// ---- the menu's scrollbar -----------------------------------------------------------------
+
+fn long() -> Dropdown<usize> {
+    Dropdown::new((0..60).map(|i| (i, format!("Option {i}"))), 0)
+}
+
+#[test]
+fn the_scrollbar_of_an_open_list_is_the_bars_and_chooses_no_row() {
+    let mut d = long();
+    d.open_menu(FIELD);
+    place(&mut d, AREA);
+    let (track, thumb) = d.menu().unwrap().scrollbar().expect("60 rows scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    // A press and a release on the thumb choose nothing and leave the list open.
+    assert_eq!(d.press(FIELD, x, y), Outcome::Redraw);
+    assert!(d.menu().unwrap().bar_held());
+    assert!(
+        d.pointer(x - 200.0, y + 50.0),
+        "the drag redraws, off the bar too"
+    );
+    assert!(d.menu().unwrap().scroll() > 0.0);
+    assert_eq!(d.release(FIELD, x - 200.0, y + 50.0), Outcome::Redraw);
+    assert!(d.is_open() && !d.menu().unwrap().bar_held());
+    // A press on the track pages, and a press elsewhere on a row still chooses it.
+    let before = d.menu().unwrap().scroll();
+    assert_eq!(
+        d.press(FIELD, track.cx(), track.bottom() - 3.0),
+        Outcome::Redraw
+    );
+    assert!(d.menu().unwrap().scroll() > before);
+    assert_eq!(
+        d.release(FIELD, track.cx(), track.bottom() - 3.0),
+        Outcome::Redraw
+    );
+    assert!(d.is_open());
+    let (k, r) = shown_row(&d);
+    assert!(k > 0);
+    assert_eq!(d.press(FIELD, r.x + 20.0, r.cy()), Outcome::Redraw);
+    assert_eq!(
+        d.release(FIELD, r.x + 20.0, r.cy()),
+        Outcome::Changed(k),
+        "a click on a row still chooses it"
+    );
+    assert!(!d.is_open());
+}
+
+/// The first row of the open list that is wholly in view, and where it is.
+fn shown_row(d: &Dropdown<usize>) -> (usize, Rect) {
+    let menu = d.menu().expect("the list is open");
+    let view = menu.rect();
+    (0..menu.items.len())
+        .map(|k| (k, menu.row_rect(k)))
+        .find(|(_, r)| r.y >= view.y && r.bottom() <= view.bottom())
+        .expect("a row shows")
+}
+
+#[test]
+fn after_the_bar_the_arrow_keys_go_on_where_the_list_is() {
+    let none = || long().with_placeholder("Pick one");
+    for key in [KeyName::Down, KeyName::Up] {
+        for mut d in [long(), none()] {
+            d.open_menu(FIELD);
+            place(&mut d, AREA);
+            let (_, thumb) = d.menu().unwrap().scrollbar().unwrap();
+            let (x, y) = (thumb.cx(), thumb.cy());
+            d.press(FIELD, x, y);
+            d.pointer(x, y + 60.0);
+            d.release(FIELD, x, y + 60.0);
+            d.pointer(2.0, 2.0);
+            let (first, at) = (shown_row(&d).0, d.menu().unwrap().scroll());
+            assert!(first > 0 && d.menu().unwrap().hover.is_none());
+            assert_eq!(d.key(FIELD, &key, Mods::default()), Outcome::Redraw);
+            place(&mut d, AREA);
+            assert_eq!(d.menu().unwrap().hover, Some(first), "{key:?}");
+            assert_eq!(d.menu().unwrap().scroll(), at, "the list does not jump");
+        }
+    }
+    // Also when the wheel moved the list and the pointer is only on the bar.
+    let mut d = none();
+    d.open_menu(FIELD);
+    place(&mut d, AREA);
+    let (_, thumb) = d.menu().unwrap().scrollbar().unwrap();
+    d.wheel(thumb.cx(), thumb.cy(), 300.0);
+    let (_, thumb) = d.menu().unwrap().scrollbar().unwrap();
+    d.pointer(thumb.cx(), thumb.cy());
+    let first = shown_row(&d).0;
+    d.key(FIELD, &KeyName::Down, Mods::default());
+    assert!(first > 0 && d.menu().unwrap().hover == Some(first));
+    // The chosen option, while it is in view.
+    let mut d = long();
+    d.select(30);
+    d.open_menu(FIELD);
+    place(&mut d, AREA);
+    let (_, thumb) = d.menu().unwrap().scrollbar().unwrap();
+    d.pointer(thumb.cx(), thumb.cy());
+    assert_eq!(d.menu().unwrap().hover, None);
+    d.key(FIELD, &KeyName::Down, Mods::default());
+    assert_eq!(d.menu().unwrap().hover, Some(30));
+}
+
+#[test]
+fn losing_the_mouse_drops_a_held_scrollbar_thumb() {
+    let mut d = long();
+    d.open_menu(FIELD);
+    place(&mut d, AREA);
+    let (_, thumb) = d.menu().unwrap().scrollbar().unwrap();
+    let (x, y) = (thumb.cx(), thumb.cy());
+    d.press(FIELD, x, y);
+    d.pointer(x, y + 30.0);
+    let at = d.menu().unwrap().scroll();
+    assert!(d.cancel(), "a thumb was held");
+    assert!(!d.menu().unwrap().bar_held());
+    assert!(!d.pointer(x - 200.0, y + 90.0) || d.menu().unwrap().scroll() == at);
+    assert_eq!(d.menu().unwrap().scroll(), at);
+    assert!(!d.cancel());
+}
