@@ -16,7 +16,9 @@
 
 use mdshared_text::Bitmap;
 
-use super::{Along, Blurred, Face, Gfx, Hatch, Painter, Path, Rect, Rgb, Shade, Wrap};
+use super::{
+    Along, Blurred, ControlStroke, Face, Gfx, Hatch, Painter, Path, Rect, Rgb, Shade, Wrap,
+};
 
 const W: u32 = 200;
 const H: u32 = 150;
@@ -96,6 +98,14 @@ const CALLS: &[Call] = &[
     }),
     ("soft_shadow", |p| {
         p.soft_shadow(area(), 8.0, &[Shade::new(0.0, 4.0, 12.0, 0.35)], 1.0)
+    }),
+    ("soft_shadow_tinted", |p| {
+        p.soft_shadow_tinted(area(), 8.0, &[Shade::new(0.0, 4.0, 12.0, 0.35)], 1.0, INK)
+    }),
+    ("fill_outside", |p| {
+        // The curve at the foot of a tab: a corner's square less a round hole in it.
+        let corner = Rect::new(40.0, 40.0, 24.0, 24.0);
+        p.fill_outside(corner, Rect::new(16.0, 16.0, 48.0, 48.0), 24.0, INK)
     }),
     ("polygon", |p| {
         p.polygon(&[(30.0, 30.0), (120.0, 44.0), (60.0, 100.0)], INK)
@@ -192,6 +202,17 @@ const CALLS: &[Call] = &[
     ("stroke_path", |p| {
         let path = Path::polygon(&[(30.0, 30.0), (140.0, 44.0), (60.0, 110.0)]);
         p.stroke_path(&path, 3.5, INK, 0.7)
+    }),
+    ("stroke_control_path", |p| {
+        // The cached stroke of a tick's outline.
+        let r = Rect::new(40.3, 40.6, 18.0, 18.0);
+        let path = |r| crate::focus::rounded_rect(r, 4.0);
+        p.stroke_control_path((ControlStroke::TickOutline, 4.0), r, 1.5, INK, 0.7, path)
+    }),
+    ("blend_mask", |p| {
+        // Every coverage from 0 to 255, as a live chart's line hands its own mask over.
+        let mask: Vec<u8> = (0..=255).collect();
+        p.blend_mask(40, 40, 32, &mask, INK, 0.7)
     }),
     ("ring", |p| p.ring(70.0, 70.0, 30.0, 4.0, INK, 0.8)),
     ("arc", |p| p.arc(70.0, 70.0, 30.0, 5.0, 0.3, 4.0, INK, 0.8)),
@@ -727,7 +748,9 @@ fn frozen_now() -> Vec<(String, u64)> {
 /// The hashes [`frozen_now`] gave at `959ffc62`, the tree before the layered painter, on
 /// Windows (the system's fonts make the text calls' pixels, so another system's differ). The
 /// three frosted calls, which came later, by the frosted menus' code before they met the
-/// layered painter (`8daf1b28`'s `gfx/blurred.rs`, unchanged in the merge `d2d37b44`).
+/// layered painter (`8daf1b28`'s `gfx/blurred.rs`, unchanged in the merge `d2d37b44`). The
+/// tinted soft shadow, the fill outside a hole, the cached control stroke and the coverage
+/// mask came after the layered painter and were driven here late: theirs are of `480d3c9b`.
 #[cfg(windows)]
 const FROZEN: &[(&str, u64)] = &[
     ("fill 1 1", 0x5b675b2d59f5be25),
@@ -766,6 +789,10 @@ const FROZEN: &[(&str, u64)] = &[
     ("shadow_under_frame 1.5 0.6", 0x0331a40132612c22),
     ("soft_shadow 1 1", 0x552d376a16ecf96b),
     ("soft_shadow 1.5 1", 0x7b6d610a1a11ed10),
+    ("soft_shadow_tinted 1 1", 0xa7e24b87053b0caa),
+    ("soft_shadow_tinted 1.5 1", 0x0b052495c51ccdad),
+    ("fill_outside 1 1", 0xb9ea1874126dfd1d),
+    ("fill_outside 1.5 1", 0xd077e4c5686475c3),
     ("polygon 1 1", 0xef2b1038d3521e69),
     ("polygon 1.5 1", 0xdcd5f83d844b197a),
     ("blit 1 1", 0xffdfa27fef69a105),
@@ -812,6 +839,10 @@ const FROZEN: &[(&str, u64)] = &[
     ("fill_path 1.5 1", 0xc0ef0cb84ca38c3e),
     ("stroke_path 1 1", 0x10b08dcb8696bd79),
     ("stroke_path 1.5 1", 0xd3629ccd2ab84adb),
+    ("stroke_control_path 1 1", 0xedd0cd469f7edfd3),
+    ("stroke_control_path 1.5 1", 0xdafe5cf8b959dae5),
+    ("blend_mask 1 1", 0xb1c93cbe0072a99d),
+    ("blend_mask 1.5 1", 0x87c84f9ba59de74f),
     ("ring 1 1", 0x3ff2bd6615531860),
     ("ring 1.5 1", 0xc98b1562ddd11233),
     ("arc 1 1", 0xb4f111eddd8bd34c),
