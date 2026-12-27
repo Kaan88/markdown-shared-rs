@@ -108,8 +108,9 @@ use crate::focus::draw_ring;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::glyph;
 use crate::keys::{KeyName, Mods};
-use crate::menu::{Around, DOT_SIZE, Item, Lead, Menu, draw_dot, same_letter};
+use crate::menu::{Around, DOT_SIZE, Item, Lead, Menu, MenuBarHold, draw_dot, same_letter};
 use crate::theme::Palette;
+use std::time::Instant;
 
 /// The height of the field, in logical px, as the settings dialog draws it.
 pub const DROPDOWN_H: f32 = 28.0;
@@ -181,6 +182,8 @@ pub struct Dropdown<T> {
     /// The hosted form's focus revision after the dismissal and its focus movement.
     #[cfg(feature = "host")]
     dismissal_focus_revision: Option<u64>,
+    /// The press on the list's scrollbar, which outlives the list.
+    bar_hold: MenuBarHold,
 }
 
 /// Lets go of a press the window lost: [`cancel`](Self::cancel).
@@ -215,6 +218,7 @@ impl<T> Dropdown<T> {
             list_scope_seen: false,
             #[cfg(feature = "host")]
             dismissal_focus_revision: None,
+            bar_hold: MenuBarHold::default(),
         }
     }
 
@@ -397,6 +401,12 @@ impl<T> Dropdown<T> {
         self.menu.as_mut()
     }
 
+    /// Whether the left press that is down began on the list's scrollbar, also when the list has
+    /// closed or opened again since.
+    pub(crate) fn bar_press_down(&self) -> bool {
+        self.bar_hold.is_down(self.menu.as_ref())
+    }
+
     /// Whether a press went down on the closed field and the button has not gone up yet.
     pub fn pressed(&self) -> bool {
         self.pressed
@@ -439,6 +449,7 @@ impl<T> Dropdown<T> {
         if self.chosen {
             menu.highlight(self.selected);
         }
+        self.bar_hold.adopt(self.menu.as_ref(), &mut menu);
         self.pressed = false;
         self.menu_pressed = None;
         self.list_scope_seen = false;
@@ -476,6 +487,7 @@ impl<T> Dropdown<T> {
     pub fn close(&mut self) -> bool {
         self.menu_pressed = None;
         self.list_scope_seen = false;
+        self.bar_hold.note_closing(self.menu.as_ref());
         self.menu.take().is_some()
     }
 
@@ -486,17 +498,27 @@ impl<T> Dropdown<T> {
         let alt_arrow = mods.alt && !mods.ctrl && matches!(key, KeyName::Up | KeyName::Down);
         let swing = alt_arrow || (*key == KeyName::F(4) && !mods.alt && !mods.ctrl);
         if let Some(hover) = self.menu.as_ref().map(|m| m.hover) {
+            // With no row lit the arrows start at the chosen option, or after the scrollbar was
+            // used where the list is now, so that it does not jump.
+            let chosen = self.chosen.then_some(self.selected);
+            let start = self.menu.as_ref().and_then(|m| m.row_after_bar(chosen));
+            let start = Some(start.unwrap_or(self.selected));
             let to = match key {
                 KeyName::Escape | KeyName::Tab => {
                     self.close();
                     return Outcome::Closed;
                 }
-                _ if swing => return self.commit(),
-                KeyName::Enter | KeyName::Space => return self.commit(),
+                _ if swing || matches!(key, KeyName::Enter | KeyName::Space) => {
+                    // An option that cannot be seen is shown first, not chosen.
+                    if self.menu.as_mut().is_some_and(Menu::enter_brings_back) {
+                        return Outcome::Redraw;
+                    }
+                    return self.commit();
+                }
                 // The highlight stops at the ends, as WinUI's ComboBox does.
-                KeyName::Up => hover.map_or(Some(self.selected), |k| k.checked_sub(1)),
+                KeyName::Up => hover.map_or(start, |k| k.checked_sub(1)),
                 KeyName::Down => match hover {
-                    None => Some(self.selected),
+                    None => start,
                     Some(k) if k + 1 < self.options.len() => Some(k + 1),
                     Some(_) => None,
                 },
@@ -548,9 +570,16 @@ impl<T> Dropdown<T> {
     /// the highlight changed. The field's own hover is the caller's ([`hit`](Self::hit)).
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         match &mut self.menu {
-            Some(menu) if x.is_finite() && y.is_finite() => menu.pointer(x, y),
+            // The scrollbar first: a held thumb follows the pointer wherever it is, and no row
+            // is lit under the bar.
+            Some(menu) if x.is_finite() && y.is_finite() => menu.pointer_with_bar(x, y),
             _ => false,
         }
+    }
+
+    /// Drops a press on the field or on a row; one on the scrollbar stays the bar's.
+    fn drop_press(&mut self) -> bool {
+        std::mem::take(&mut self.pressed) | self.menu_pressed.take().is_some()
     }
 
     /// The button went down at `(x, y)`. While the menu is open: on the menu, the row under the
@@ -558,10 +587,26 @@ impl<T> Dropdown<T> {
     /// included, the menu closes with no change ([`Outcome::Closed`]) and the press is used up.
     /// While closed: on the field the press is remembered ([`Outcome::Redraw`]), elsewhere it is
     /// [`Outcome::Unused`].
+    ///
+    /// A press on the open list's scrollbar is the bar's: the thumb is held, or the track pages
+    /// towards the press and repeats while it is held ([`bar_deadline`](Self::bar_deadline)).
+    /// The repeat is timed from the system's clock; [`press_at`](Self::press_at) takes the time.
     pub fn press(&mut self, field: Rect, x: f32, y: f32) -> Outcome {
+        self.press_at(field, x, y, Instant::now())
+    }
+
+    /// [`press`](Self::press) with the time of the event, from which a held scrollbar track's
+    /// repeat is timed.
+    pub fn press_at(&mut self, field: Rect, x: f32, y: f32, now: Instant) -> Outcome {
         self.pressed = false;
+        self.bar_hold.clear_for_new_press();
         if let Some(menu) = &mut self.menu {
             if x.is_finite() && y.is_finite() && menu.contains(x, y) {
+                // A press on the scrollbar is the bar's: no row is remembered, none is chosen.
+                if self.bar_hold.press(menu, x, y, now) {
+                    self.menu_pressed = None;
+                    return Outcome::Redraw;
+                }
                 menu.pointer(x, y);
                 self.menu_pressed = menu.hover;
                 return Outcome::Redraw;
@@ -583,6 +628,16 @@ impl<T> Dropdown<T> {
     /// elsewhere ends the press ([`Outcome::Redraw`]), and with no press it is
     /// [`Outcome::Unused`].
     pub fn release(&mut self, field: Rect, x: f32, y: f32) -> Outcome {
+        // Whatever the point is, and even if the list closed or is hidden meanwhile: the release
+        // of a press on the scrollbar is the bar's.
+        if let Some(redraw) = self.bar_hold.release(self.menu.as_mut(), x, y) {
+            self.menu_pressed = None;
+            return if redraw {
+                Outcome::Redraw
+            } else {
+                Outcome::None
+            };
+        }
         if let Some(menu) = &mut self.menu {
             let pressed = self.menu_pressed.take();
             if menu.theme_hidden() {
@@ -617,7 +672,22 @@ impl<T> Dropdown<T> {
         }
     }
 
-    /// Drops a press under way, on the field or in the menu, with no change (the window lost
+    /// When the held track of the open list's scrollbar pages again, or `None`: wake then and
+    /// call [`bar_tick`](Self::bar_tick). `Dropdown::input_event` (feature `host`) sets a timer
+    /// for it itself, which `Dropdown::on_timer` answers.
+    pub fn bar_deadline(&self) -> Option<Instant> {
+        self.menu.as_ref()?.bar_deadline()
+    }
+
+    /// Pages the open list again if the held track's repeat is due at `now`. Returns true when
+    /// the list is to be drawn again.
+    pub fn bar_tick(&mut self, now: Instant) -> bool {
+        self.menu
+            .as_mut()
+            .is_some_and(|menu| menu.bar_tick(now).redraw())
+    }
+
+    /// Drops a press under way, on the field, in the menu or on its scrollbar, with no change (the window lost
     /// the pointer). The menu stays open. Returns true if there was one.
     ///
     /// One call lets go of every such widget: this is the widget's
@@ -625,10 +695,7 @@ impl<T> Dropdown<T> {
     /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
     /// change of scale.
     pub fn cancel(&mut self) -> bool {
-        let had = self.pressed || self.menu_pressed.is_some();
-        self.pressed = false;
-        self.menu_pressed = None;
-        had
+        self.bar_hold.cancel(self.menu.as_mut()) | self.drop_press()
     }
 
     /// Closes the menu choosing its highlighted option.

@@ -668,3 +668,180 @@ fn the_frame_is_the_framed_fields_pixel_for_pixel() {
         }
     }
 }
+
+#[test]
+fn the_scrollbar_of_an_open_list_is_the_bars_and_commits_no_row() {
+    let many: Vec<String> = (0..60).map(|i| format!("Font {i}")).collect();
+    let mut c = ComboBox::new(many);
+    c.open(R);
+    place(&mut c);
+    let (track, thumb) = c.menu().unwrap().scrollbar().expect("60 rows scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    assert_eq!(c.press(R, x, y), Outcome::Redraw);
+    assert!(c.menu().unwrap().bar_held());
+    assert!(c.pointer(x - 100.0, y + 60.0));
+    assert!(c.menu().unwrap().scroll() > 0.0);
+    assert_eq!(c.release(x - 100.0, y + 60.0), Outcome::Redraw);
+    assert!(c.is_open() && !c.menu().unwrap().bar_held());
+    // The track pages; losing the mouse while it is held drops it.
+    let before = c.menu().unwrap().scroll();
+    assert_eq!(
+        c.press(R, track.cx(), track.bottom() - 3.0),
+        Outcome::Redraw
+    );
+    assert!(c.menu().unwrap().scroll() > before);
+    assert!(c.cancel());
+    assert!(!c.menu().unwrap().bar_held());
+}
+
+#[test]
+fn after_the_bar_the_arrow_keys_go_on_where_the_list_is() {
+    let names = |from: usize, to: usize| (from..to).map(|i| (format!("Font {i}"), String::new()));
+    let plain = || ComboBox::new((0..60).map(|i| format!("Font {i}")));
+    let grouped = || {
+        ComboBox::default().with_groups([
+            ("One", names(0, 30).collect::<Vec<_>>()),
+            ("Two", names(30, 60).collect::<Vec<_>>()),
+        ])
+    };
+    for (what, make) in [
+        ("plain", &plain as &dyn Fn() -> ComboBox),
+        ("grouped", &grouped),
+    ] {
+        for k in [KeyName::Down, KeyName::Up] {
+            let mut c = make();
+            c.open(R);
+            place(&mut c);
+            let (_, thumb) = c.menu().unwrap().scrollbar().unwrap();
+            let (x, y) = (thumb.cx(), thumb.cy());
+            c.press(R, x, y);
+            c.pointer(x, y + 60.0);
+            c.release(x, y + 60.0);
+            c.pointer(2.0, 2.0);
+            let menu = c.menu().unwrap();
+            let (view, at) = (menu.option_viewport(), menu.scroll());
+            let first = (0..60).find(|&i| menu.row_rect(i).y >= view.y).unwrap();
+            assert!(first > 0 && menu.hover.is_none());
+            assert_eq!(key(&mut c, k.clone()), Outcome::Redraw);
+            place(&mut c);
+            let menu = c.menu().unwrap();
+            assert_eq!(menu.hover, Some(first), "{what} {k:?}");
+            assert_eq!(menu.scroll(), at, "{what} {k:?}: the list does not jump");
+        }
+        // The row of the text in the field, while it is in view.
+        let mut c = make();
+        c.set_text("font 3");
+        c.open(R);
+        place(&mut c);
+        let (_, thumb) = c.menu().unwrap().scrollbar().unwrap();
+        c.pointer(thumb.cx(), thumb.cy());
+        assert_eq!(c.highlighted(), None);
+        key(&mut c, KeyName::Down);
+        assert_eq!(c.highlighted(), Some(3), "{what}");
+    }
+}
+
+#[test]
+fn up_after_the_pointer_only_crossed_the_bar_goes_on_where_the_list_is() {
+    let cross = |text: &str| {
+        let mut c = ComboBox::new((0..60).map(|i| format!("Font {i}")));
+        c.set_text(text);
+        c.open(R);
+        place(&mut c);
+        let (_, thumb) = c.menu().unwrap().scrollbar().unwrap();
+        c.pointer(thumb.cx(), thumb.cy());
+        c.pointer(2.0, 2.0);
+        assert_eq!((c.highlighted(), c.menu().unwrap().scroll()), (None, 0.0));
+        assert_eq!(key(&mut c, KeyName::Up), Outcome::Redraw);
+        c.highlighted()
+    };
+    assert_eq!(cross("Font 3"), Some(3), "the row of the text");
+    assert_eq!(
+        cross(""),
+        Some(0),
+        "the first in view, not the last of the list"
+    );
+}
+
+#[test]
+fn a_combo_wired_through_menu_route_pointer_drags_the_thumb_and_holds_over_off_the_list() {
+    let many: Vec<String> = (0..60).map(|i| format!("Font {i}")).collect();
+    let mut c = ComboBox::new(many);
+    c.open(R);
+    place(&mut c);
+    let (_, thumb) = c.menu().unwrap().scrollbar().expect("60 rows scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    // Hovering the bar through `menu_mut().route_pointer` lights no row under it.
+    let hover = c.menu_mut().unwrap().route_pointer(x, y);
+    assert!(hover.over && hover.changed);
+    assert_eq!(c.menu().unwrap().hover, None);
+    // Pressing the thumb through `ComboBox::press`, then dragging through `Menu::route_pointer`.
+    assert_eq!(c.press(R, x, y), Outcome::Redraw);
+    let dragged = c.menu_mut().unwrap().route_pointer(x, y + 60.0);
+    assert!(dragged.over && dragged.changed);
+    let scrolled = c.menu().unwrap().scroll();
+    assert!(scrolled > 0.0, "thumb drag scrolled the list");
+    assert_eq!(c.menu().unwrap().hover, None);
+    // Off the menu while held: `over` stays true and dragging keeps scrolling.
+    let off = c.menu_mut().unwrap().route_pointer(2.0, y + 100.0);
+    assert!(off.over && off.changed);
+    assert!(c.menu().unwrap().scroll() > scrolled);
+    assert_eq!(c.menu().unwrap().hover, None);
+    assert_eq!(c.release(2.0, y + 100.0), Outcome::Redraw);
+    assert!(!c.menu().unwrap().bar_held());
+}
+
+#[test]
+fn typing_while_the_bar_is_held_keeps_the_press_the_bars_across_rebuild_and_close() {
+    for typed in ["f", "zzz"] {
+        let many: Vec<String> = (0..60).map(|i| format!("Font {i}")).collect();
+        let mut c = ComboBox::new(many);
+        c.open(R);
+        place(&mut c);
+        let (_, thumb) = c.menu().unwrap().scrollbar().unwrap();
+        let (x, y) = (thumb.cx(), thumb.cy());
+        assert_eq!(c.press(R, x, y), Outcome::Redraw);
+        assert!(c.pointer(x, y + 40.0));
+        // Typing rebuilds ("f") or closes ("zzz") the list while the left button is still down.
+        let ch = typed.chars().next().unwrap();
+        assert_eq!(
+            c.key(R, &KeyName::Char(ch), Mods::default(), Some(typed), false),
+            Outcome::Edited(true)
+        );
+        if c.is_open() {
+            place(&mut c);
+            let row = c.menu().unwrap().row_rect(2);
+            c.pointer(row.cx(), row.cy());
+            assert_eq!(c.menu().unwrap().hover, None, "no row lights ({typed})");
+            let off = c.menu_mut().unwrap().route_pointer(2.0, 2.0);
+            assert!(off.over, "press still belongs to the bar ({typed})");
+        }
+        // Release is still consumed by the bar (never `Unused`) and commits nothing.
+        let rel = c.release(2.0, 2.0);
+        assert_ne!(rel, Outcome::Unused, "release stays the bar's ({typed})");
+        assert_ne!(rel, Outcome::Committed, "nothing committed ({typed})");
+        assert_eq!(c.text(), typed);
+        // A second release is no longer the bar's.
+        assert_eq!(c.release(2.0, 2.0), Outcome::Unused);
+    }
+}
+
+#[test]
+fn enter_brings_a_suggestion_the_wheel_took_out_of_view_back_before_it_chooses_it() {
+    for (key, mods) in [(KeyName::Enter, NONE), (KeyName::F(4), NONE)] {
+        let mut c = ComboBox::new((0..60).map(|i| format!("Font {i}")).collect::<Vec<_>>());
+        c.open(R);
+        place(&mut c);
+        c.key(R, &KeyName::Down, NONE, None, false);
+        place(&mut c);
+        let rect = c.menu().unwrap().rect();
+        assert!(c.wheel(rect.cx(), rect.cy(), 400.0));
+        assert_eq!(c.menu().unwrap().hover, Some(0));
+        assert_eq!(c.key(R, &key, mods, None, false), Outcome::Redraw);
+        assert!(c.is_open() && c.text().is_empty(), "{key:?}");
+        place(&mut c);
+        assert_eq!(c.menu().unwrap().scroll(), 0.0);
+        assert_eq!(c.key(R, &key, mods, None, false), Outcome::Committed);
+        assert_eq!(c.text(), "Font 0");
+    }
+}

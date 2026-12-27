@@ -745,7 +745,7 @@ impl Form {
                 menu
             }
         };
-        self.menu = Some((i, menu));
+        self.set_menu(i, menu);
         self.slot_focus = Some((i, Slot::More));
         if matches!(self.drag, super::Drag::Slider(..) | super::Drag::Number(_)) {
             self.drag = super::Drag::None;
@@ -824,7 +824,7 @@ impl Form {
         }
         self.focus = Some(i);
         self.slot_focus = Some((i, Slot::More));
-        self.menu = Some((i, menu));
+        self.set_menu(i, menu);
         self.menu_pressed = None;
         true
     }

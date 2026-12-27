@@ -33,8 +33,9 @@
 //!   text is committed then is the caller's call.
 //!
 //! While the list is open give it pointer events first, as for any popup
-//! ([`crate::popup`]): [`Menu::route_pointer`] and [`Menu::route_wheel`] through
-//! [`ComboBox::menu_mut`]. Draw the list last with [`draw_combo_menu`].
+//! ([`crate::popup`]): [`ComboBox::route_pointer`] and [`ComboBox::route_wheel`] (or
+//! [`Menu::route_pointer`] and [`Menu::route_wheel`] through [`ComboBox::menu_mut`]). Draw the
+//! list last with [`draw_combo_menu`].
 //!
 //! Deliberately not here: completing the text inline as it is typed (the selected tail of
 //! Windows' autocomplete), fuzzy matching (`mdshared_app::fuzzy` ranks; give the ranked labels
@@ -49,10 +50,10 @@ use crate::controls::field::{ERROR_H, ERROR_TEXT, PAD, RADIUS, TEXT, error_ink};
 use crate::gfx::{Face, Painter, Rect, mix};
 use crate::glyph;
 use crate::keys::{KeyName, Mods};
-use crate::menu::{Around, Item, Menu};
+use crate::menu::{Around, Item, Menu, MenuBarHold};
 use crate::textfield::{FieldArea, FieldColors, FieldHit, TextField};
 use crate::theme::Palette;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use crate::controls::field::HEIGHT;
 
@@ -126,6 +127,8 @@ pub struct ComboBox {
     arrow_held: bool,
     /// The option or background a press in the open list went down on.
     menu_pressed: Option<MenuPress>,
+    /// The press on the list's scrollbar, which outlives the list.
+    bar_hold: MenuBarHold,
     /// The open list shows every suggestion, not the matches ([`ComboBox::open`]).
     all: bool,
     /// The list's rows are drawn in high contrast ([`ComboBox::set_high_contrast`]).
@@ -175,6 +178,7 @@ impl ComboBox {
             menu: None,
             arrow_held: false,
             menu_pressed: None,
+            bar_hold: MenuBarHold::default(),
             all: false,
             high_contrast: false,
             undo_commit: false,
@@ -531,9 +535,16 @@ impl ComboBox {
         self.menu.as_ref()
     }
 
-    /// The open list, to route the pointer and the wheel ([`Menu::route_pointer`]).
+    /// The open list, to route the pointer and the wheel ([`ComboBox::route_pointer`], or
+    /// [`Menu::route_pointer`]).
     pub fn menu_mut(&mut self) -> Option<&mut Menu<usize>> {
         self.menu.as_mut()
+    }
+
+    /// Whether the left press that is down began on the list's scrollbar, also when the list has
+    /// closed or was built again since.
+    pub(crate) fn bar_press_down(&self) -> bool {
+        self.bar_hold.is_down(self.menu.as_ref())
     }
 
     /// Opens the list under `field` on the suggestions that match the text; all of them when
@@ -573,6 +584,7 @@ impl ComboBox {
         self.menu_pressed = None;
         self.shown.clear();
         self.all = false;
+        self.bar_hold.note_closing(self.menu.as_ref());
         let was = self.menu.take().is_some();
         if was {
             self.builds = self.builds.wrapping_add(1);
@@ -584,7 +596,8 @@ impl ComboBox {
     /// anything changed.
     pub fn focus_lost(&mut self) -> bool {
         let held = std::mem::take(&mut self.arrow_held);
-        self.close() || held
+        let bar = self.bar_hold.cancel(self.menu.as_mut());
+        self.close() || held || bar
     }
 
     /// Moves an open list to `field`, where the field now is (a scroll, a resize). A closed
@@ -622,6 +635,13 @@ impl ComboBox {
             mods.alt && !mods.ctrl && !mods.control && matches!(key, KeyName::Up | KeyName::Down);
         let f4 = *key == KeyName::F(4) && !mods.alt && !mods.ctrl && !mods.control;
         if self.is_open() {
+            let after_bar = self.row_after_bar();
+            // A suggestion that cannot be seen is shown first, not chosen.
+            if (alt_arrow || f4 || (plain && *key == KeyName::Enter))
+                && self.menu.as_mut().is_some_and(Menu::enter_brings_back)
+            {
+                return Outcome::Redraw;
+            }
             match key {
                 _ if alt_arrow || f4 => {
                     return if self.highlighted().is_some() {
@@ -662,9 +682,9 @@ impl ComboBox {
                         return Outcome::None;
                     };
                     let to = match (key, menu.hover) {
-                        (KeyName::Down, None) => 0,
+                        (KeyName::Down, None) => after_bar.unwrap_or(0),
                         (KeyName::Down, Some(k)) => (k + 1).min(n.saturating_sub(1)),
-                        (_, None) => n.saturating_sub(1),
+                        (_, None) => after_bar.unwrap_or(n.saturating_sub(1)),
                         (_, Some(k)) => k.saturating_sub(1),
                     };
                     return if menu.hover != Some(to) && menu.highlight(to) {
@@ -699,7 +719,17 @@ impl ComboBox {
         }
     }
 
+    /// Where Up and Down go on in a list whose scrollbar had the pointer: the row of the text,
+    /// or the first row in view when that one is not.
+    fn row_after_bar(&self) -> Option<usize> {
+        let text = self.field.text().to_lowercase();
+        let is_text = |k: usize| self.value(k).is_some_and(|v| v.to_lowercase() == text);
+        let menu = self.menu.as_ref()?;
+        menu.row_after_bar(self.shown.iter().position(|&k| is_text(k)))
+    }
+
     fn grouped_key(&mut self, key: &KeyName) -> Outcome {
+        let after_bar = self.row_after_bar();
         let Some(menu) = &mut self.menu else {
             return Outcome::None;
         };
@@ -707,8 +737,12 @@ impl ComboBox {
         let to = match key {
             KeyName::Home => 0,
             KeyName::End => last,
-            KeyName::Up => menu.hover.map_or(last, |i| i.saturating_sub(1)),
-            KeyName::Down => menu.hover.map_or(0, |i| i.saturating_add(1).min(last)),
+            KeyName::Up => menu
+                .hover
+                .map_or(after_bar.unwrap_or(last), |i| i.saturating_sub(1)),
+            KeyName::Down => menu
+                .hover
+                .map_or(after_bar.unwrap_or(0), |i| i.saturating_add(1).min(last)),
             KeyName::PageUp => menu
                 .hover
                 .map_or(last, |i| i.saturating_sub(menu.exposed_page())),
@@ -767,7 +801,7 @@ impl ComboBox {
     /// changed.
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         match &mut self.menu {
-            Some(menu) if x.is_finite() && y.is_finite() => menu.pointer(x, y),
+            Some(menu) if x.is_finite() && y.is_finite() => menu.pointer_with_bar(x, y),
             _ => false,
         }
     }
@@ -778,14 +812,29 @@ impl ComboBox {
     /// the text, [`Outcome::Unused`] and the list stays: give the press to the field's input.
     /// Anywhere else an open list closes ([`Outcome::Closed`]); a closed one answers
     /// [`Outcome::Unused`].
+    ///
+    /// A press on the open list's scrollbar is the bar's: the thumb is held, or the track pages
+    /// towards the press and repeats while it is held ([`bar_deadline`](Self::bar_deadline)).
+    /// The repeat is timed from the system's clock; [`press_at`](Self::press_at) takes the time.
     pub fn press(&mut self, field: Rect, x: f32, y: f32) -> Outcome {
+        self.press_at(field, x, y, Instant::now())
+    }
+
+    /// [`press`](Self::press) with the time of the event, from which a held scrollbar track's
+    /// repeat is timed.
+    pub fn press_at(&mut self, field: Rect, x: f32, y: f32, now: Instant) -> Outcome {
         self.arrow_held = false;
         self.menu_pressed = None;
+        self.bar_hold.clear_for_new_press();
         if let Some(menu) = &mut self.menu
             && x.is_finite()
             && y.is_finite()
             && menu.contains(x, y)
         {
+            // A press on the scrollbar is the bar's: no row is remembered.
+            if self.bar_hold.press(menu, x, y, now) {
+                return Outcome::Redraw;
+            }
             menu.pointer(x, y);
             self.menu_pressed = menu
                 .hover
@@ -820,6 +869,16 @@ impl ComboBox {
     /// committed ([`Outcome::Committed`]). A held arrow button is let go
     /// ([`Outcome::Redraw`]). Otherwise [`Outcome::Unused`].
     pub fn release(&mut self, x: f32, y: f32) -> Outcome {
+        // Whatever the point is, and even if the list closed or was built again meanwhile: the
+        // release of a press on the scrollbar is the bar's.
+        if let Some(redraw) = self.bar_hold.release(self.menu.as_mut(), x, y) {
+            self.menu_pressed = None;
+            return if redraw {
+                Outcome::Redraw
+            } else {
+                Outcome::None
+            };
+        }
         let pressed = self.menu_pressed.take();
         if let Some(menu) = &mut self.menu
             && let Some(pressed) = pressed
@@ -857,6 +916,20 @@ impl ComboBox {
         }
     }
 
+    /// When the held track of the open list's scrollbar pages again, or `None`: wake then and
+    /// call [`bar_tick`](Self::bar_tick). The host's route sets a timer for it itself.
+    pub fn bar_deadline(&self) -> Option<Instant> {
+        self.menu.as_ref()?.bar_deadline()
+    }
+
+    /// Pages the open list again if the held track's repeat is due at `now`. `true` when the
+    /// list is to be drawn again.
+    pub fn bar_tick(&mut self, now: Instant) -> bool {
+        self.menu
+            .as_mut()
+            .is_some_and(|menu| menu.bar_tick(now).redraw())
+    }
+
     /// Drops a press under way (the window lost the pointer); the list stays open. `true` when
     /// there was one.
     ///
@@ -865,7 +938,8 @@ impl ComboBox {
     /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
     /// change of scale.
     pub fn cancel(&mut self) -> bool {
-        let had = self.arrow_held || self.menu_pressed.is_some();
+        let bar = self.bar_hold.cancel(self.menu.as_mut());
+        let had = self.arrow_held || self.menu_pressed.is_some() || bar;
         self.arrow_held = false;
         self.menu_pressed = None;
         had
@@ -983,6 +1057,7 @@ impl ComboBox {
         if let Some(row) = highlight {
             menu.highlight(row);
         }
+        self.bar_hold.adopt(self.menu.as_ref(), &mut menu);
         self.menu_pressed = None;
         self.builds = self.builds.wrapping_add(1);
         self.menu = Some(menu);

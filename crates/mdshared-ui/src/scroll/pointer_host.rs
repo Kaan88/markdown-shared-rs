@@ -82,7 +82,7 @@ impl BarPointer {
         }
     }
 
-    fn apply_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>) {
+    pub(crate) fn apply_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>) {
         match self.deadline {
             Some(at) => {
                 self.armed = true;

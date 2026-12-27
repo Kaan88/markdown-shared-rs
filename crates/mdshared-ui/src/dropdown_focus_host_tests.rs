@@ -5,6 +5,7 @@ use crate::gfx::{Gfx, Painter};
 use crate::host::{Button, KeyPress};
 use crate::textfield::{Preedit, TextField};
 use mdshared_text::Bitmap;
+use std::time::Instant;
 
 fn key(name: KeyName, mods: Mods, repeat: bool) -> Event {
     Event::Key(KeyPress {
@@ -405,7 +406,12 @@ fn pointer_motion_uses_the_open_lists_hit_and_hover_change_when_an_invalid_scope
         let (mut healthy, _) = scoped_dropdown();
         let (mut d, mut focus) = scoped_dropdown();
         let event = Event::PointerMove { x, y };
-        assert!(healthy.route(FIELD, true, &event).0.taken());
+        assert!(
+            healthy
+                .route(FIELD, true, std::time::Instant::now(), &event)
+                .0
+                .taken()
+        );
         assert_eq!(
             d.route_with_focus(FIELD, &mut focus, BEFORE, Some(LIST), &event),
             (InputOutcome::Redraw, false)
@@ -777,7 +783,12 @@ fn ordinary_host_events_keep_the_same_outcomes_redraws_and_broadcasts() {
             button: Button::Left,
         },
     ] {
-        let expected = old.route(FIELD, focus.is_focused(BUTTON), &event);
+        let expected = old.route(
+            FIELD,
+            focus.is_focused(BUTTON),
+            std::time::Instant::now(),
+            &event,
+        );
         let actual = new.route_with_focus(FIELD, &mut focus, BUTTON, None, &event);
         assert_eq!(actual, expected, "{event:?}");
         if actual.0 == InputOutcome::Focus {
@@ -790,4 +801,138 @@ fn ordinary_host_events_keep_the_same_outcomes_redraws_and_broadcasts() {
         place(&mut new);
         place(&mut old);
     }
+}
+
+/// A list of 60 options in its scope, its scrollbar pressed on the track or the thumb.
+fn held_list(track: bool, now: Instant) -> (Dropdown<char>, Focus<&'static str>, (f32, f32)) {
+    let mut d = Dropdown::new((0..60).map(|i| ('a', format!("Option {i}"))), 0);
+    d.open_menu(FIELD).unwrap();
+    place(&mut d);
+    let mut focus = dialog_focus();
+    list_scope(&mut focus);
+    let (bar, thumb) = d.menu().unwrap().scrollbar().expect("60 rows scroll");
+    let (x, y) = if track {
+        (bar.cx(), bar.bottom() - 2.0)
+    } else {
+        (thumb.cx(), thumb.cy())
+    };
+    assert_eq!(
+        d.route_with_focus_at(FIELD, &mut focus, BUTTON, Some(LIST), now, &press(x, y)),
+        (InputOutcome::Redraw, false)
+    );
+    assert!(d.menu().unwrap().bar_held());
+    (d, focus, (x, y))
+}
+
+#[test]
+fn a_covered_list_takes_the_moves_and_the_release_of_the_press_on_its_scrollbar() {
+    for track in [false, true] {
+        let (mut d, mut focus, (x, y)) = held_list(track, Instant::now());
+        focus.push_scope("nested");
+        let mut send = |d: &mut Dropdown<char>, e| {
+            d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &e)
+        };
+        let row = Event::PointerMove { x: x - 60.0, y };
+        assert!(send(&mut d, row.clone()).0.taken(), "track {track}");
+        assert_eq!(d.menu().unwrap().hover, None, "no row lights up");
+        assert_eq!(
+            send(&mut d, release(x - 60.0, y)),
+            (InputOutcome::Redraw, false),
+            "the release goes to nothing else, track {track}"
+        );
+        assert!(!d.menu().unwrap().bar_held() && d.bar_deadline().is_none());
+        // From then on a covered list has no part in the pointer.
+        assert_eq!(send(&mut d, row), (InputOutcome::Unused, false));
+        assert_eq!(send(&mut d, release(x, y)), (InputOutcome::Unused, false));
+    }
+}
+
+#[test]
+fn a_covered_list_whose_release_never_came_lets_go_at_the_next_press() {
+    let (mut d, mut focus, (x, y)) = held_list(true, Instant::now());
+    focus.push_scope("nested");
+    let mut send =
+        |d: &mut Dropdown<char>, e| d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &e);
+    assert_eq!(send(&mut d, press(3.0, 3.0)), (InputOutcome::Unused, true));
+    assert!(!d.menu().unwrap().bar_held());
+    let to = Event::PointerMove { x, y };
+    assert_eq!(send(&mut d, to), (InputOutcome::Unused, false));
+}
+
+#[test]
+fn a_list_closed_with_its_lost_scope_still_uses_up_the_release_and_then_nothing() {
+    for moved in [false, true] {
+        let (mut d, mut focus, (x, y)) = held_list(false, Instant::now());
+        focus.pop_scope();
+        let mut send = |d: &mut Dropdown<char>, e| {
+            d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &e)
+        };
+        let to = Event::PointerMove { x, y: y + 9.0 };
+        if moved {
+            assert!(send(&mut d, to.clone()).0.taken());
+            assert!(!d.is_open(), "the list goes with its scope");
+        }
+        assert!(send(&mut d, release(x, y)).0.taken(), "moved {moved}");
+        assert!(!d.is_open());
+        assert_eq!(send(&mut d, to).0, InputOutcome::Unused, "moved {moved}");
+        assert_eq!(send(&mut d, release(x, y)).0, InputOutcome::Unused);
+    }
+}
+
+#[test]
+fn a_covered_list_never_takes_the_repeat_timer_from_the_list_over_it() {
+    let bar = crate::menu::BAR_TIMER;
+    let clock = ManualClock::new();
+    let start = clock.now();
+    let mut timers = crate::host::NamedTimers::default();
+    let (mut d, mut focus, (x, y)) = held_list(true, start);
+    d.sync_bar_timer(&mut timers);
+    let own = timers.at(bar).expect("the held track repeats");
+    assert_eq!(own, start + crate::scroll::REPEAT_DELAY);
+    focus.push_scope("nested");
+    // The list over it sets the timer of that name for its own track.
+    let other = own + std::time::Duration::from_millis(7);
+    timers.set(bar, other);
+    for event in [
+        Event::PointerMove { x, y },
+        Event::Key(KeyPress {
+            name: None,
+            mods: Mods::default(),
+            text: None,
+            repeat: false,
+        }),
+        release(x, y),
+        Event::PointerMove { x, y },
+        Event::Focus(false),
+    ] {
+        d.route_with_focus_at(FIELD, &mut focus, BUTTON, Some(LIST), start, &event);
+        d.sync_bar_timer(&mut timers);
+        assert_eq!(timers.at(bar), Some(other), "{event:?}");
+    }
+    // Its own it takes back at the release.
+    let (mut d, mut focus, (x, y)) = held_list(true, start);
+    let mut timers = crate::host::NamedTimers::default();
+    d.sync_bar_timer(&mut timers);
+    focus.push_scope("nested");
+    d.route_with_focus_at(FIELD, &mut focus, BUTTON, Some(LIST), start, &release(x, y));
+    d.sync_bar_timer(&mut timers);
+    assert_eq!(timers.at(bar), None);
+}
+
+#[test]
+fn a_list_does_not_answer_the_repeat_timer_another_list_has_set() {
+    let bar = crate::menu::BAR_TIMER;
+    let start = ManualClock::new().now();
+    let mut timers = crate::host::NamedTimers::default();
+    let (mut d, _, _) = held_list(true, start);
+    assert!(d.bar_hold.owns_fired(&timers), "called without a timer");
+    d.sync_bar_timer(&mut timers);
+    let own = timers.at(bar).unwrap();
+    let mut others = timers.clone();
+    assert!(timers.take_if_due(bar, own));
+    assert!(d.bar_hold.owns_fired(&timers));
+    let other = own + std::time::Duration::from_millis(7);
+    others.set(bar, other);
+    assert!(others.take_if_due(bar, other));
+    assert!(!d.bar_hold.owns_fired(&others));
 }

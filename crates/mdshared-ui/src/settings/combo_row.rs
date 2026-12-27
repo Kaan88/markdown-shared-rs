@@ -162,7 +162,10 @@ impl Form {
         }
         let menu: Option<Menu<usize>> = combo.take_list();
         self.menu_pressed = None;
-        self.menu = menu.map(|m| (i, m));
+        match menu {
+            Some(menu) => self.set_menu(i, menu),
+            None => self.menu = None,
+        }
     }
 
     /// After an edit of row `i`'s text: the list follows it (opens, filters or closes).
@@ -217,6 +220,7 @@ impl Form {
         let alt = mods.alt && !mods.ctrl && !mods.control;
         let f4 = *key == KeyName::F(4) && !mods.alt && !mods.ctrl && !mods.control;
         if let Some(i) = self.combo_list_row() {
+            let after_bar = self.combo_row_after_bar(i);
             let (_, menu) = self.menu.as_mut()?;
             let n = menu.items.len();
             return match key {
@@ -231,9 +235,9 @@ impl Form {
                 }
                 KeyName::Up | KeyName::Down if plain => {
                     let to = match (key, menu.hover) {
-                        (KeyName::Down, None) => 0,
+                        (KeyName::Down, None) => after_bar.unwrap_or(0),
                         (KeyName::Down, Some(k)) => (k + 1).min(n.saturating_sub(1)),
-                        (_, None) => n.saturating_sub(1),
+                        (_, None) => after_bar.unwrap_or(n.saturating_sub(1)),
                         (_, Some(k)) => k.saturating_sub(1),
                     };
                     Some(if menu.hover != Some(to) && menu.highlight(to) {
@@ -259,9 +263,28 @@ impl Form {
         None
     }
 
+    /// Where Up and Down go on in the open list of combo row `i` after its scrollbar had the
+    /// pointer, as in a [`ComboBox`]'s own list.
+    fn combo_row_after_bar(&self, i: usize) -> Option<usize> {
+        let (_, menu) = self.menu.as_ref()?;
+        let id = self.rows.get(i)?.id()?;
+        let (_, combo) = self.combos.0.iter().find(|(k, _)| *k == id)?;
+        let text = self.fields[i].text().to_lowercase();
+        let is_text = |k: usize| combo.value(k).is_some_and(|v| v.to_lowercase() == text);
+        menu.row_after_bar(menu.items.iter().position(|item| is_text(item.id)))
+    }
+
     /// Enter on an open list: the lit row is chosen; with none lit the list closes and the
     /// typed text stays.
     fn combo_commit(&mut self, i: usize) -> Outcome {
+        // A suggestion that cannot be seen is shown first, not chosen.
+        if self
+            .menu
+            .as_mut()
+            .is_some_and(|(_, m)| m.enter_brings_back())
+        {
+            return Outcome::Redraw;
+        }
         let lit = self.menu.as_ref().and_then(|(_, m)| m.chosen());
         self.menu = None;
         self.menu_pressed = None;

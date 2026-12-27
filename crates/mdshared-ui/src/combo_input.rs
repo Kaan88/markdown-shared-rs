@@ -186,13 +186,15 @@ impl ComboBox {
         let (outcome, redraw) =
             self.route(input, gfx, field, scale, managed, focused, mods, now, event);
         input.apply_timer(cx);
+        self.apply_bar_timer(cx);
         self.damage(input, field, before, redraw || outcome.redraw())
             .ask(cx);
         outcome
     }
 
     /// Passes on [`App::timer_fired`](crate::host::App::timer_fired) to the input of the
-    /// field. The timer is the input's ([`FieldInput::timer_name`]);
+    /// field, and to the open list's scrollbar, whose held track pages again. The timers are
+    /// the input's ([`FieldInput::timer_name`]) and [`BAR_TIMER`](crate::menu::BAR_TIMER);
     /// [`InputOutcome::Unused`] for any other name, and during a draw.
     pub fn on_timer<M: 'static>(
         &mut self,
@@ -202,18 +204,39 @@ impl ComboBox {
         name: &str,
     ) -> InputOutcome {
         let (scale, now) = (cx.scale(), cx.now());
+        let own = self.bar_hold.owns_fired(cx.named_timers());
         let Some(gfx) = cx.gfx() else {
             return InputOutcome::Unused;
         };
         let before = self.before(input);
+        if name == crate::menu::BAR_TIMER && own && self.bar_deadline().is_some() {
+            let redraw = self.bar_tick(now);
+            self.apply_bar_timer(cx);
+            self.damage(input, field, before, redraw).ask(cx);
+            return if redraw {
+                InputOutcome::Redraw
+            } else {
+                InputOutcome::Taken
+            };
+        }
         let area = self.input_area(field, scale);
         let fired = input.fire_named(&mut self.field, gfx, area, name, now);
         let outcome = self.map_text(fired, field);
         if fired.taken() {
             input.apply_timer(cx);
         }
+        self.apply_bar_timer(cx);
         self.damage(input, field, before, outcome.redraw()).ask(cx);
         outcome
+    }
+
+    fn apply_bar_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>) {
+        self.bar_hold.apply_timer(cx, self.menu.as_ref());
+    }
+
+    #[cfg(test)]
+    pub(super) fn sync_bar_timer(&mut self, timers: &mut crate::host::NamedTimers) {
+        self.bar_hold.sync_timer(timers, self.menu.as_ref());
     }
 
     /// The route without a window; the flag is a redraw for an event that was not taken (a
@@ -241,6 +264,9 @@ impl ComboBox {
                 if self.swallow_release == Some(*button) {
                     self.swallow_release = None;
                 }
+                if *button == Button::Left {
+                    self.bar_hold.clear_for_new_press();
+                }
                 self.swallow_escape = false;
             }
             Event::Release { button, .. } if self.swallow_release == Some(*button) => {
@@ -264,8 +290,22 @@ impl ComboBox {
                 (o, r || $extra)
             }};
         }
+        // A press on the list's scrollbar is the bar's until its release, whatever opened since.
+        let bars = self.bar_press_down()
+            && matches!(
+                event,
+                Event::PointerMove { .. }
+                    | Event::Focus(false)
+                    | Event::Release {
+                        button: Button::Left,
+                        ..
+                    }
+                    | Event::PressLost {
+                        button: Button::Left,
+                    }
+            );
         // 1. The edit menu is on top of everything; the list is closed while it is open.
-        if input.menu_open() {
+        if input.menu_open() && !bars {
             return text!(false);
         }
         match event {
@@ -283,13 +323,13 @@ impl ComboBox {
                     false,
                 )
             }
-            // 3. The pointer over the open list moves the highlight; off it, a text drag.
-            Event::PointerMove { x, y } if open => {
-                let over = self.menu().is_some_and(|m| m.contains(*x, *y));
-                let changed = self.pointer(*x, *y);
-                if over {
+            // 3. The pointer over the open list (or while a scrollbar press is down) moves the
+            //    highlight; off it, a text drag.
+            Event::PointerMove { x, y } if open || self.bar_press_down() => {
+                let out = self.route_pointer(*x, *y);
+                if out.over {
                     (
-                        if changed {
+                        if out.changed {
                             InputOutcome::Redraw
                         } else {
                             InputOutcome::Taken
@@ -297,7 +337,7 @@ impl ComboBox {
                         false,
                     )
                 } else {
-                    text!(changed)
+                    text!(out.changed)
                 }
             }
             // 4. A left press.
@@ -311,7 +351,7 @@ impl ComboBox {
                 if open && hit == Hit::Outside && self.menu().is_none_or(|m| !m.contains(*x, *y)) {
                     self.swallow_release = Some(Button::Left);
                 }
-                match self.press(field, *x, *y) {
+                match self.press_at(field, *x, *y, now) {
                     Outcome::Unused => text!(false),
                     _ if hit == Hit::Arrow && !focused => (InputOutcome::Focus, false),
                     _ => (InputOutcome::Redraw, false),
@@ -396,6 +436,11 @@ impl ComboBox {
                 button: Button::Left,
             } => {
                 let r = self.cancel();
+                text!(r)
+            }
+            // The pointer left the window: the list's bar is no longer hovered.
+            Event::PointerLeave if open => {
+                let r = self.menu.as_mut().is_some_and(|m| m.bar_leave());
                 text!(r)
             }
             // 9. Everything else is the field's.

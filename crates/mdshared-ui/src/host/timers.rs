@@ -15,15 +15,17 @@ use std::time::Instant;
 
 /// The named timers waiting: one instant per name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct NamedTimers {
+pub(crate) struct NamedTimers {
     /// In the order the names were first set; moving a name keeps its place.
     timers: Vec<(String, Instant)>,
+    /// The last one that fired, with the instant it was set to.
+    fired: Option<(String, Instant)>,
 }
 
 impl NamedTimers {
     /// Sets the timer called `name` to `at`, moving it when it is already waiting. An instant
     /// in the past is accepted: it is due at once.
-    pub(super) fn set(&mut self, name: &str, at: Instant) {
+    pub(crate) fn set(&mut self, name: &str, at: Instant) {
         match self.timers.iter_mut().find(|(n, _)| n == name) {
             Some((_, when)) => *when = at,
             None => self.timers.push((name.to_string(), at)),
@@ -38,10 +40,16 @@ impl NamedTimers {
         self.timers.len() != before
     }
 
+    /// Removes the timer called `name` only while it waits for the instant `at`: one who set it
+    /// takes back its own, not what another has since moved the name to. True when it did.
+    pub(crate) fn cancel_at(&mut self, name: &str, at: Instant) -> bool {
+        self.timers.iter().any(|(n, when)| n == name && *when == at) && self.cancel(name)
+    }
+
     /// When `name` is due, if it is waiting. Only the tests ask by name: the loop asks for the
     /// earliest of all.
     #[cfg(test)]
-    pub(super) fn at(&self, name: &str) -> Option<Instant> {
+    pub(crate) fn at(&self, name: &str) -> Option<Instant> {
         self.timers
             .iter()
             .find(|(n, _)| n == name)
@@ -76,15 +84,24 @@ impl NamedTimers {
 
     /// Takes `name` only if it is still waiting and still due at or before `now`: a callback
     /// may have cancelled it or moved it later since the turn began. True when it was taken.
-    pub(super) fn take_if_due(&mut self, name: &str, now: Instant) -> bool {
+    pub(crate) fn take_if_due(&mut self, name: &str, now: Instant) -> bool {
         let Some(i) = self.timers.iter().position(|(n, _)| n == name) else {
             return false;
         };
         if self.timers[i].1 > now {
             return false;
         }
-        self.timers.remove(i);
+        self.fired = Some(self.timers.remove(i));
         true
+    }
+
+    /// The instant `name` was set to, when it is the last timer that fired: of several that set
+    /// one name, only the one that set this instant is meant.
+    pub(crate) fn fired_at(&self, name: &str) -> Option<Instant> {
+        self.fired
+            .as_ref()
+            .filter(|(n, _)| n == name)
+            .map(|(_, at)| *at)
     }
 }
 

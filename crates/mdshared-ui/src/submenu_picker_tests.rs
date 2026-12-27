@@ -838,3 +838,115 @@ fn folder_picker_specimen() {
         }
     }
 }
+
+#[test]
+fn enter_chooses_no_folder_the_scrollbar_took_out_of_view() {
+    let mut c = many();
+    open(&mut c);
+    place(&mut c, AREA);
+    let drag = |c: &mut Cascade<usize>| {
+        let (_, thumb) = c.menu(1).unwrap().scrollbar().expect("36 folders scroll");
+        let (x, y) = (thumb.cx(), thumb.cy());
+        let now = std::time::Instant::now();
+        assert!(c.bar_press(x, y, now).over);
+        assert!(c.bar_pointer(x, y + 120.0).scrolled);
+        assert!(c.bar_release(x, y + 120.0).over);
+    };
+    drag(&mut c);
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Nothing);
+    assert_eq!(c.key(&KeyName::Down), Outcome::Changed);
+    place(&mut c, AREA);
+    assert!(
+        matches!(c.key(&KeyName::Enter), Outcome::Chosen(_)),
+        "a folder lit by the keys is chosen"
+    );
+    // A typed query still does not choose its first match once the bar scrolled it out of view.
+    let mut c = many();
+    open(&mut c);
+    query(&mut c, "Folder");
+    place(&mut c, AREA);
+    drag(&mut c);
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Nothing);
+}
+
+#[test]
+fn end_keys_at_the_ends_bring_a_scrolled_away_folder_selection_back_into_view() {
+    let drag = |c: &mut Cascade<usize>, dy: f32| {
+        let (_, thumb) = c.menu(1).unwrap().scrollbar().expect("36 folders scroll");
+        let (x, y) = (thumb.cx(), thumb.cy());
+        let now = std::time::Instant::now();
+        assert!(c.bar_press(x, y, now).over);
+        assert!(c.bar_pointer(x, y + dy).scrolled);
+        assert!(c.bar_release(x, y + dy).over);
+    };
+    for key in [KeyName::Up, KeyName::Home, KeyName::PageUp] {
+        let mut c = many();
+        open(&mut c);
+        place(&mut c, AREA);
+        drag(&mut c, 120.0);
+        assert!(c.menu(1).unwrap().lit_out_of_view());
+        assert_eq!(c.key(&key), Outcome::Changed, "{key:?} brings row 0 back");
+        place(&mut c, AREA);
+        assert!(!c.menu(1).unwrap().lit_out_of_view(), "{key:?}");
+    }
+    for key in [KeyName::Down, KeyName::End, KeyName::PageDown] {
+        let mut c = many();
+        open(&mut c);
+        place(&mut c, AREA);
+        assert_eq!(c.key(&KeyName::End), Outcome::Changed);
+        place(&mut c, AREA);
+        drag(&mut c, -120.0);
+        assert!(c.menu(1).unwrap().lit_out_of_view());
+        assert_eq!(
+            c.key(&key),
+            Outcome::Changed,
+            "{key:?} brings last row back"
+        );
+        place(&mut c, AREA);
+        assert!(!c.menu(1).unwrap().lit_out_of_view(), "{key:?}");
+    }
+}
+
+#[test]
+fn a_query_typed_while_the_pickers_thumb_is_held_ends_the_drag_at_the_top() {
+    let mut c = many();
+    open(&mut c);
+    place(&mut c, AREA);
+    let (_, thumb) = c.menu(1).unwrap().scrollbar().expect("36 folders scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    assert!(c.bar_press(x, y, std::time::Instant::now()).over);
+    assert!(c.bar_pointer(x, y + 120.0).scrolled);
+    query(&mut c, "Folder");
+    place(&mut c, AREA);
+    assert_eq!(c.menu(1).unwrap().scroll(), 0.0);
+    assert!(!c.bar_pointer(x, y + 130.0).scrolled, "no jump back");
+    assert_eq!(c.menu(1).unwrap().scroll(), 0.0);
+    assert!(c.bar_release(x, y + 130.0).over);
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(0));
+}
+
+#[test]
+fn a_branch_folded_after_the_bar_was_used_does_not_make_enter_choose_the_unseen_folder() {
+    let rows: Vec<_> = (0..40)
+        .map(|i| (i, "Folder", usize::from((15..18).contains(&i))))
+        .collect();
+    let mut c = cascade(&rows);
+    open(&mut c);
+    place(&mut c, AREA);
+    let (_, thumb) = c.menu(1).unwrap().scrollbar().expect("40 folders scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    assert!(c.bar_press(x, y, std::time::Instant::now()).over);
+    // To where the branch shows and the selection, the first folder, does not.
+    let mut by = 0.0;
+    while c.menu(1).unwrap().row_rect(14).cy() > c.menu(1).unwrap().rect().cy() {
+        by += 1.0;
+        let _ = c.bar_pointer(x, y + by);
+    }
+    assert!(c.bar_release(x, y + by).over);
+    let branch = c.menu(1).unwrap().row_rect(14);
+    assert_eq!(c.click(branch.x + 6.0, branch.cy()), Outcome::Changed);
+    // Before and after the rows have their new places.
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Nothing);
+    place(&mut c, AREA);
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Nothing);
+}

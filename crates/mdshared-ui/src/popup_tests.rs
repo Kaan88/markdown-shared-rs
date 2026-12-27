@@ -302,3 +302,49 @@ fn a_colour_popup_has_the_pointer_on_its_card_and_through_a_drag() {
         );
     }
 }
+
+#[test]
+fn combo_box_route_pointer_and_route_wheel_and_plain_menu_unchanged() {
+    let field = Rect::new(40.0, 40.0, 180.0, crate::combo::HEIGHT);
+    let mut c = ComboBox::new((0..60).map(|i| format!("Font {i}")));
+    // Closed: over nothing.
+    assert_eq!(
+        c.route_pointer(field.cx(), field.cy()),
+        PointerOutcome::default()
+    );
+    assert_eq!(
+        c.route_wheel(field.cx(), field.cy(), 30.0),
+        PointerOutcome::default()
+    );
+    c.open(field);
+    painted(|p| c.menu_mut().unwrap().place_in(p, AREA));
+    let (_, thumb) = c.menu().unwrap().scrollbar().expect("60 rows scroll");
+    let (x, y) = (thumb.cx(), thumb.cy());
+    // Over the bar: over true, no row lit.
+    assert_eq!(c.route_pointer(x, y), PointerOutcome::new(true, true));
+    assert_eq!(c.menu().unwrap().hover, None);
+    // Wheel over the list scrolls it and is over; outside is not.
+    assert_eq!(c.route_wheel(x, y, 40.0), PointerOutcome::new(true, true));
+    assert_eq!(c.route_wheel(2.0, 2.0, 40.0), PointerOutcome::default());
+    // Pressing the thumb holds `over: true` off the list, even after closing.
+    let (_, thumb) = c.menu().unwrap().scrollbar().unwrap();
+    let (tx, ty) = (thumb.cx(), thumb.cy());
+    c.press(field, tx, ty);
+    assert!(c.route_pointer(2.0, ty + 40.0).over);
+    c.close();
+    assert!(c.route_pointer(2.0, 2.0).over);
+    c.release(2.0, 2.0);
+    assert!(!c.route_pointer(2.0, 2.0).over);
+
+    // A plain `Menu::new` that never opts into bar calls keeps its old `route_pointer`.
+    let items = (0..40).map(|i| Item::new(i, format!("Item {i}"))).collect();
+    let mut plain = Menu::new(items, 100.0, 40.0, false);
+    painted(|p| plain.place_in(p, AREA));
+    let (_, thumb) = plain.scrollbar().expect("plain tall menu scrolls");
+    let out = plain.route_pointer(thumb.cx(), thumb.cy());
+    assert!(out.over && out.changed);
+    assert!(
+        plain.hover.is_some(),
+        "plain Menu::new still lights rows under the bar without bar opt-in"
+    );
+}

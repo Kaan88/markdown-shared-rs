@@ -92,6 +92,7 @@ impl<T: Clone> Cascade<T> {
             root_filter: None,
             wanted: Vec::new(),
             by_key: false,
+            bar_down: false,
         };
         cascade.menus.push(cascade.root());
         cascade

@@ -141,7 +141,7 @@ impl ContextMenu {
                 .with_look(look);
             let anchor = Rect::new(at.0, at.1, 0.0, 0.0);
             menu.set_around(Around::By(anchor, RootAlign::Left, RootFit::Slide));
-            Popup::Flat(menu)
+            Popup::Flat(Box::new(menu))
         }
     }
 }
@@ -202,7 +202,7 @@ pub(super) enum Choice {
 // Each visible popup owns its rows and their choices, independently of future openings.
 pub(super) enum Popup {
     Stock(Cascade<MenuAction>),
-    Flat(Menu<Choice>),
+    Flat(Box<Menu<Choice>>),
     Tree(Cascade<Choice>),
 }
 

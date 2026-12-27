@@ -330,7 +330,8 @@ pub struct BarPointer {
     armed: bool,
     /// A left press was taken elsewhere and is still down: the bars take no hover meanwhile.
     elsewhere: bool,
-    /// A left thumb press whose bar disappeared, awaiting its release.
+    /// A left press whose hold ended before its release: the thumb's bar disappeared, or
+    /// [`end_hold`](Self::end_hold).
     vanished_down: bool,
     /// A right or middle press was taken on a bar and its release is still to come.
     other_down: bool,
@@ -626,6 +627,32 @@ impl BarPointer {
         self.hovered = None;
         self.deadline = None;
         had
+    }
+
+    /// Ends a hold because what the bars scroll was replaced. The press remains the bars' until
+    /// its release, as when the bar disappears. Nothing when nothing is held.
+    pub(crate) fn end_hold(&mut self) {
+        if self.held.take().is_some() {
+            self.deadline = None;
+            self.hovered = None;
+            self.vanished_down = true;
+        }
+    }
+
+    /// Whether the left press that is down is the bars': held, or held until its bar disappeared
+    /// or [`end_hold`](Self::end_hold), and neither released nor cancelled yet.
+    pub(crate) fn press_down(&self) -> bool {
+        self.held.is_some() || self.vanished_down
+    }
+
+    /// Takes over a press that began on the bars this pointer replaces: nothing is held, and the
+    /// press is the bars' until its release.
+    pub(crate) fn carry_ended_press(&mut self) {
+        self.held = None;
+        self.hovered = None;
+        self.deadline = None;
+        self.elsewhere = false;
+        self.vanished_down = true;
     }
 
     /// Time has come to `now`: when the repeat is due, pages again and sets the next deadline

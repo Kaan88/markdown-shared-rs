@@ -247,6 +247,7 @@ mod strip;
 mod timers;
 
 pub use file_drop::FileDrop;
+pub(crate) use timers::NamedTimers;
 
 pub use cx::Cx;
 #[cfg(feature = "layers")]

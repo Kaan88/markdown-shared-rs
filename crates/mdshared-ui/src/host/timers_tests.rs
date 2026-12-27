@@ -112,3 +112,16 @@ fn a_timer_that_is_not_yet_due_is_kept() {
     );
     assert!(t.take_if_due("later", t0 + Duration::from_millis(500)));
 }
+
+#[test]
+fn a_timer_is_cancelled_by_its_instant_only_while_it_waits_for_that_one() {
+    let t0 = Instant::now();
+    let ms = Duration::from_millis;
+    let mut t = NamedTimers::default();
+    assert!(!t.cancel_at("bar", t0));
+    t.set("bar", t0 + ms(40));
+    assert!(!t.cancel_at("bar", t0 + ms(50)));
+    assert_eq!(t.at("bar"), Some(t0 + ms(40)), "another's timer stays");
+    assert!(t.cancel_at("bar", t0 + ms(40)));
+    assert_eq!(t.at("bar"), None);
+}
