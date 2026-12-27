@@ -176,6 +176,7 @@ Claude Switch (`Kaan88/claude-switch`) is a terminal application on this toolkit
 | CS25 | **HTML beside plain text on the clipboard**: `platform::set_clipboard_text` takes plain text only; a call that sets both formats, so a copied Markdown answer pastes as rich text | S, medium | `platform` |  |
 | CS26 | **A uniform default background under `BackgroundOpacity`** (with CS1): draw every default-background cell at the `normal` opacity and use 255 only for the selection, a block cursor, inverse video and explicit backgrounds, so a translucent terminal has no patchwork of opaque cells | S, low | `termview` |  |
 | CS27 | **Text input beyond `KeyName`** (with CS3): IME composition, and Ctrl+Alt+letter on AltGr layouts reaching the app as the typed character rather than a chord | M, medium | `host`, `keys`, `textfield` |  |
+| CS28 | **Tell wrap padding from a printed blank.** When a wide character does not fit in the last column, `Screen::print` leaves that cell blank and wraps; `Selection::text`, `Line::push_text` and word selection then take it for a typed space ("aaaaaaaaa漢字" at 10 columns copies as "aaaaaaaaa 漢字"). Mark the cell or the line as padded, leave it out where wrapped rows are joined, keep a space that was printed there, and let applications ask for it (Claude Switch's Find and output grid need it) | S, low | `mdshared_term::screen`, `line`, `select` |  |
 
 ## Text sharpness
 
