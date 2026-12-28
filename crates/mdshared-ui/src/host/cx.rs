@@ -5,15 +5,19 @@ use std::{rc::Rc, time::Instant};
 
 use mdshared_app::backdrop::Backdrop;
 use mdshared_text::image::Image;
+use winit::event_loop::ActiveEventLoop;
 use winit::raw_window_handle::RawWindowHandle;
 use winit::window::Window;
 
-use super::Proxy;
 use super::children::Children;
+use super::desk::Desk;
 use super::frame::{Damage, Deadlines, Restore, Visibility, restore_step};
 use super::ime::InputMethod;
+use super::pane::Fonts;
 use super::presents::{Presented, Presents};
 use super::timers::NamedTimers;
+use super::windows::WindowKey;
+use super::{Config, Proxy};
 use crate::anim::Animator;
 use crate::child_window::{
     Capabilities, CaptureSource, CoverTicket, CoverUntilReady, DeviceBounds, Error as ChildError,
@@ -29,9 +33,21 @@ use crate::window;
 
 /// The host's state that a [`Cx`] reads and writes.
 pub(super) struct Shared {
+    /// Which window this is; `WindowKey::NONE` for the stand-in.
+    pub(super) key: WindowKey,
+    /// The window that owns this one.
+    pub(super) owner: Option<WindowKey>,
+    /// Whether the person and the caption calls may change its size.
+    pub(super) resizable: bool,
+    /// A plain Escape asks it to close.
+    pub(super) escape_closes: bool,
+    /// A modal window over it is open, and the window has been told.
+    pub(super) blocked: bool,
+    /// The font set it draws with (`pane::Fonts`).
+    pub(super) fonts: usize,
     /// The accessibility tree the adapter serves, for [`Cx::accessibility_accepts`].
     #[cfg(all(feature = "a11y", windows))]
-    pub(super) access: super::run::Shared11y,
+    pub(super) access: super::pane::Shared11y,
     pub(super) title: String,
     pub(super) scale: f32,
     pub(super) size: (f32, f32),
@@ -58,7 +74,6 @@ pub(super) struct Shared {
     /// The application's veil over the backdrop ([`Cx::set_backdrop_veil`]).
     pub(super) veil: Option<u8>,
     pub(super) pal: Palette,
-    pub(super) exit: bool,
     /// A call asked for a redraw or said the accessibility tree changed.
     pub(super) touched: bool,
     /// The application asked to be shown again ([`Cx::show_window`]); the loop draws first and
@@ -101,6 +116,8 @@ pub(super) struct Shared {
 /// for here takes effect when the call returns.
 pub struct Cx<'a, M: 'static> {
     pub(super) window: &'a Window,
+    /// What the window was made with.
+    pub(super) config: &'a Config,
     pub(super) anim: &'a mut Animator,
     /// The application's named timers ([`Cx::timer_at`]).
     pub(super) timers: &'a mut NamedTimers,
@@ -112,7 +129,11 @@ pub struct Cx<'a, M: 'static> {
     pub(super) drawing: Option<((i32, i32, i32, i32), bool)>,
     /// The window's own [`Gfx`], lent for a call outside a draw ([`Cx::gfx`]). `None` during
     /// [`App::draw`](super::App::draw), where the painter holds it.
-    pub(super) gfx: Option<&'a mut Gfx>,
+    pub(super) gfx: Option<&'a mut Fonts>,
+    /// The other windows, and what is asked of the host as a whole.
+    pub(super) desk: &'a mut Desk,
+    /// What a window is made with; `None` in a call that may make none.
+    pub(super) el: Option<&'a ActiveEventLoop>,
 }
 
 impl<M: 'static> Cx<'_, M> {
@@ -249,6 +270,9 @@ impl<M: 'static> Cx<'_, M> {
     /// while away. The keyboard is read again (a window hidden from launch has none). Nothing
     /// when the window was not hidden by the application.
     pub fn show_window(&mut self) {
+        if self.stands_in() {
+            return;
+        }
         if self.st.vis.app_hidden() {
             self.st.show = true;
             self.st.damage.all();
@@ -278,7 +302,8 @@ impl<M: 'static> Cx<'_, M> {
     /// the painter's `gfx` field there. Borrowing it costs nothing: it is a reference the host
     /// hands in with the call, not a lock, so nothing here can panic or block.
     pub fn gfx(&mut self) -> Option<&mut Gfx> {
-        self.gfx.as_deref_mut()
+        let fonts = self.st.fonts;
+        self.gfx.as_deref_mut().map(|g| g.get(fonts))
     }
 
     /// The scale: device px per logical px.
@@ -326,12 +351,7 @@ impl<M: 'static> Cx<'_, M> {
     /// margin it is the client area. `None` where the system does not tell a window its position:
     /// on Wayland always, and wherever winit's `inner_position` fails.
     pub fn content_rect(&self) -> Option<mdshared_app::sister::Rect> {
-        let at = self.window.inner_position().ok()?;
-        let size = self.window.inner_size();
-        Some(
-            super::margin::Inset { m: self.st.margin }
-                .on_screen((at.x, at.y), (size.width, size.height)),
-        )
+        content_rect(self.window, self.st.margin)
     }
 
     /// Whether the window or a registered native child has the keyboard. True for the first
@@ -710,6 +730,9 @@ impl<M: 'static> Cx<'_, M> {
     /// [`Event::Press`](super::Event::Press) of the left button on the title row. Nothing when
     /// the system refuses.
     pub fn drag_window(&mut self) {
+        if self.stands_in() {
+            return;
+        }
         let _ = self.window.drag_window();
     }
 
@@ -717,7 +740,11 @@ impl<M: 'static> Cx<'_, M> {
     /// ([`window::title_double_click`]).
     /// In the background ([`Config::background`](super::Config::background)) it neither
     /// activates nor raises the window.
+    /// Nothing for a window that cannot be resized ([`Config::resizable`](super::Config::resizable)).
     pub fn title_double_click(&mut self) {
+        if !self.st.resizable {
+            return;
+        }
         let window = self.window;
         super::run::quietly(self.st.background, || window::title_double_click(window));
     }
@@ -725,7 +752,11 @@ impl<M: 'static> Cx<'_, M> {
     /// Maximizes the window, or restores it when it is maximized (the caption's middle button).
     /// In the background ([`Config::background`](super::Config::background)) it neither
     /// activates nor raises the window.
+    /// Nothing for a window that cannot be resized ([`Config::resizable`](super::Config::resizable)).
     pub fn toggle_maximize(&mut self) {
+        if !self.st.resizable {
+            return;
+        }
         let window = self.window;
         super::run::quietly(self.st.background, || {
             window.set_maximized(!window.is_maximized());
@@ -735,7 +766,17 @@ impl<M: 'static> Cx<'_, M> {
     /// Minimizes the window. In the background
     /// ([`Config::background`](super::Config::background)) on Windows it is minimized without
     /// activating the next window (`SW_SHOWMINNOACTIVE`), so the foreground stays where it was.
+    ///
+    /// A window with an owner has no taskbar button to come back from: its outermost owner is
+    /// minimized, and it goes off the screen with it.
     pub fn minimize(&mut self) {
+        if self.stands_in() {
+            return;
+        }
+        if self.st.owner.is_some() {
+            self.desk.minimize = Some(self.desk.book.root(self.st.key));
+            return;
+        }
         #[cfg(windows)]
         if self.st.background
             && let Some(h) = super::run::hwnd(self.window)
@@ -766,6 +807,9 @@ impl<M: 'static> Cx<'_, M> {
     /// In the background ([`Config::background`](super::Config::background)) it neither activates nor
     /// raises the window.
     pub fn restore(&mut self) {
+        if self.stands_in() {
+            return;
+        }
         let window = self.window;
         #[cfg(windows)]
         if self.st.background
@@ -806,7 +850,16 @@ impl<M: 'static> Cx<'_, M> {
     /// In the background ([`Config::background`](super::Config::background)) it neither
     /// activates nor raises the window. The size the host reports follows by an
     /// [`Event::Resize`](super::Event::Resize).
+    ///
+    /// False too under KDE on Wayland while more than one window is open: KWin is asked by
+    /// process there and would move them all.
     pub fn restore_place(&mut self, saved: &str) -> bool {
+        if self.stands_in() {
+            return false;
+        }
+        if self.has_company() && !super::run::can_hide(self.window) {
+            return false;
+        }
         let window = self.window;
         super::run::quietly(self.st.background, || {
             // One call for both: under KDE on Wayland the move is KWin's, a moment later, and
@@ -821,10 +874,11 @@ impl<M: 'static> Cx<'_, M> {
         self.st.background
     }
 
-    /// Ends the loop after this call: the window closes and [`run`](super::run) returns. A
-    /// message a worker sends after this is dropped ([`Proxy::send`]).
+    /// Ends the loop after this call: every window closes and [`run`](super::run) returns. A
+    /// message a worker sends after this is dropped ([`Proxy::send`]). To close one window and
+    /// go on, see [`close_window`](Self::close_window).
     pub fn exit(&mut self) {
-        self.st.exit = true;
+        self.desk.exit = true;
     }
 
     /// Sets the window's title (the taskbar's, and the default accessibility tree's).
@@ -990,4 +1044,12 @@ impl<M: 'static> Cx<'_, M> {
             true
         }
     }
+}
+
+/// The rectangle of `window`'s content on the desktop, with the shadow's `margin` (device px)
+/// left out ([`Cx::content_rect`]).
+pub(super) fn content_rect(window: &Window, margin: u32) -> Option<mdshared_app::sister::Rect> {
+    let at = window.inner_position().ok()?;
+    let size = window.inner_size();
+    Some(super::margin::Inset { m: margin }.on_screen((at.x, at.y), (size.width, size.height)))
 }

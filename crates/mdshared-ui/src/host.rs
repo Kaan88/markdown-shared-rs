@@ -1,5 +1,5 @@
-//! The window host: the winit loop, the softbuffer present and the timers of ONE window, so
-//! that an application writes its model, its drawing and its reactions, and not the loop that
+//! The window host: the winit loop, the softbuffer present and the timers of a window, or of
+//! several in the one loop ("Several windows" below), so that an application writes its model, its drawing and its reactions, and not the loop that
 //! every application here has rewritten (roadmap W1, at Purge's scope). Behind the feature
 //! `host`; with `a11y` too, on Windows, the host also serves the application's AccessKit tree to
 //! UI Automation.
@@ -185,7 +185,36 @@
 //! ScrollIntoView) is [`Event::Action`]. Elsewhere there is no adapter yet and the nodes are
 //! not asked for.
 //!
-//! Deliberately not here: tabs and several windows (Purge's scope: one window); the Linux
+//! **Several windows.** [`run`] opens the first; [`Cx::open_window`] opens another at any later
+//! moment, from a [`Config`] of its own, in the same loop (winit allows one loop in a process).
+//! There is still one [`App`]: each call says which window it is about with [`Cx::window_key`],
+//! and [`Cx::with_window`] reaches another window from it. Everything a window has is its own:
+//! size and scale, damage, animator, timers, focus, pointer, input method, cursor, backdrop,
+//! accessibility tree and hidden first frame. The font and drawing caches are shared by the
+//! windows that draw with the same fonts. The loop waits for the earliest deadline of them all,
+//! and a window with nothing to do does nothing.
+//!
+//! A window can have an owner ([`Config::owned_by`]): it opens centred over it, is minimized,
+//! hidden and closed with it and, on Windows, stays above it and has no taskbar button. Without
+//! one it is independent. It can be modal to its owner ([`Config::modal_to`]): the owner is told
+//! nothing a person does until the modal window has closed, a plain Escape in it asks it to
+//! close, and closing gives the keyboard back to the owner. A dialog needs none of this when it
+//! is drawn in its window's own pixels ([`dialog`](crate::dialog)).
+//!
+//! [`Event::CloseRequested`] closes nothing: the application answers with [`Cx::close_window`]
+//! (or [`Cx::hide_window`]). [`App::window_closed`] tells of each window that went, and
+//! [`App::last_window_closed`] decides what the last one means: the end, unless it is written
+//! otherwise (an application in the tray goes on, and opens a window again when asked).
+//! A worker's message goes to the application ([`Proxy::send`]) or to one window
+//! ([`Proxy::send_to`]), and is dropped when that one has closed. A window that cannot be opened
+//! is an [`OpenError`] for the call that asked, and changes nothing else.
+//!
+//! While a person moves one window by its frame, Windows runs a loop of its own, in which winit's
+//! deadlines do not come. With other windows open the host keeps them going by a system timer; a
+//! window alone waits, as before. The GTK hosts (`run_gtk`, `run_gtk_native`) keep to one window.
+//!
+//! Deliberately not here: tabs, and a tab torn into a window (the application moves its own
+//! state and opens a window for it); the Linux
 //! shadow without the feature `host-shadow` (above; an application that draws its own window,
 //! as mdview does, wires [`shadow`](crate::shadow) itself); a client margin around native
 //! children; an accessibility adapter on Linux, which would have to add the margin to the
@@ -211,9 +240,10 @@
 //! reported (see `docs/features/host-present-result.md`).
 //!
 //! The parts: `cx` (what the application may ask), `input` (winit's input reduced), `frame`
-//! (the damage, the deadlines, the present), `margin` (the Linux shadow, content and surface), `presents` (the frame counter and the report),
-//! `timers` (the named timers), `layers` (the composition layers, with the feature) and `run`
-//! (the loop).
+//! (the damage, the deadlines, the present), `windows` (keys, places, errors), `desk` (which
+//! windows are open and who owns whom), `pane` (one window and its making), `margin` (the Linux shadow, content and surface), `presents` (the frame counter and the report),
+//! `timers` (the named timers), `layers` (the composition layers, with the feature), `run` and
+//! `turn` (one window's work) and `handler` (the loop).
 
 use std::time::Instant;
 
@@ -229,35 +259,44 @@ pub mod child_window;
 mod children;
 mod cover;
 mod cx;
+mod cx_windows;
+mod desk;
 mod file_drop;
 mod frame;
 #[cfg(all(target_os = "linux", feature = "host-gtk"))]
 mod gtk_loop;
+mod handler;
 mod ime;
 mod input;
 #[cfg(feature = "layers")]
 pub mod layers;
 mod margin;
 mod native_menu;
+mod pane;
 mod presents;
 mod raw_cursor;
 mod resize;
 mod run;
 mod strip;
+#[cfg(all(test, windows))]
+mod test_desktop;
 mod timers;
+mod turn;
+mod windows;
 
 pub use file_drop::FileDrop;
 pub(crate) use timers::NamedTimers;
 
 pub use cx::Cx;
+pub use handler::run;
+#[cfg(all(target_os = "linux", feature = "host-gtk"))]
+pub use handler::run_gtk;
+#[cfg(all(target_os = "linux", feature = "host-gtk"))]
+pub use handler::run_gtk_native;
 #[cfg(feature = "layers")]
 pub use layers::{LayerCapabilities, LayerError, LayerFrame, LayerId, LayerPixels, LayerTarget};
 pub use presents::Presented;
-pub use run::run;
-#[cfg(all(target_os = "linux", feature = "host-gtk"))]
-pub use run::run_gtk;
-#[cfg(all(target_os = "linux", feature = "host-gtk"))]
-pub use run::run_gtk_native;
+pub use windows::{OpenAt, OpenError, WindowKey};
 
 /// One notch of a mouse wheel, in logical px: what a wheel that reports lines (winit's
 /// `LineDelta`) moves per line. mdview counts a notch as this much too.
@@ -419,7 +458,8 @@ pub enum Event {
     /// [`App::timer_fired`](App::timer_fired) instead, with its name.
     Wake(Instant),
     /// The window's close button of the system, Alt+F4 or the taskbar asked to close. The
-    /// window stays open unless the application calls [`Cx::exit`].
+    /// window stays open unless the application calls [`Cx::close_window`] or [`Cx::exit`]. A
+    /// plain Escape in a window that closes on it ([`Config::escape_closes`]) comes as this too.
     CloseRequested,
     /// A file dragged from the system (Explorer, Finder, a file manager) came over the window.
     /// When several are dragged together each comes in an event of its own, one after the
@@ -484,7 +524,7 @@ pub trait App: 'static {
     /// A message from a worker thread, sent with [`Proxy::send`].
     type Message: Send + 'static;
 
-    /// The window exists (hidden, before its first frame): a place to start workers with
+    /// The first window exists (hidden, before its first frame): a place to start workers with
     /// [`Cx::proxy`], ask for a backdrop, read the scale. Nothing by default.
     fn start(&mut self, cx: &mut Cx<'_, Self::Message>) {
         let _ = cx;
@@ -536,6 +576,22 @@ pub trait App: 'static {
     /// by default, and a window whose application leaves it alone behaves as before.
     fn presented(&mut self, cx: &mut Cx<'_, Self::Message>, report: &Presented) {
         let _ = (cx, report);
+    }
+
+    /// The window `key` has closed: by [`Cx::close_window`], with its owner, or because the system
+    /// took it. Told once for each, with the `Cx` of the oldest open window, or of none
+    /// ([`WindowKey::NONE`]). The place to drop what the application kept for it. Not told when
+    /// the application ends ([`Cx::exit`]). Nothing by default.
+    fn window_closed(&mut self, cx: &mut Cx<'_, Self::Message>, key: WindowKey) {
+        let _ = (cx, key);
+    }
+
+    /// No window is open any more, after the last [`window_closed`](Self::window_closed). Ends
+    /// the application by default. One that goes on without a window (a tray icon) writes this
+    /// to do nothing: messages still come, with a `Cx` whose window is [`WindowKey::NONE`], and
+    /// [`Cx::open_window`] works from them. A timer set here ([`Cx::timer_at`]) runs too.
+    fn last_window_closed(&mut self, cx: &mut Cx<'_, Self::Message>) {
+        cx.exit();
     }
 
     /// Whether [`draw`](Self::draw) wants one call per damage rectangle instead of one call for
@@ -630,6 +686,15 @@ pub struct Config {
     background: bool,
     winit_drop_target: bool,
     file_drop_points: bool,
+    /// [`Config::app_id`] was called; else a later window takes the first one's.
+    app_id_given: bool,
+    owner: Option<WindowKey>,
+    modal: bool,
+    resizable: bool,
+    activate: bool,
+    escape_closes: Option<bool>,
+    open_at: Option<OpenAt>,
+    window_icon: Option<&'static [u8]>,
     #[cfg(feature = "layers")]
     layers: bool,
     #[cfg(feature = "layers")]
@@ -659,6 +724,14 @@ impl Config {
             background: false,
             winit_drop_target: true,
             file_drop_points: false,
+            app_id_given: false,
+            owner: None,
+            modal: false,
+            resizable: true,
+            activate: true,
+            escape_closes: None,
+            open_at: None,
+            window_icon: None,
             #[cfg(feature = "layers")]
             layers: false,
             #[cfg(feature = "layers")]
@@ -682,6 +755,7 @@ impl Config {
     /// desktop entry repeats it.
     pub fn app_id(mut self, id: &str) -> Config {
         self.app_id = id.to_string();
+        self.app_id_given = true;
         self
     }
 
@@ -714,6 +788,90 @@ impl Config {
     pub fn corners(mut self, corners: Corners) -> Config {
         self.corners = corners;
         self
+    }
+
+    /// Gives the window an owner, for [`Cx::open_window`]: it opens centred over it
+    /// ([`OpenAt::Owner`]), is minimized, hidden and closed with it, and on Windows stays above
+    /// it and has no taskbar button of its own. The owner still takes input. Nothing for the
+    /// window [`run`] opens.
+    ///
+    /// On Linux and macOS the host does its part of this (the place where the system allows one,
+    /// closing, hiding, no frames while the owner is minimized); staying above the owner is not
+    /// asked of the system there.
+    pub fn owned_by(mut self, owner: WindowKey) -> Config {
+        self.owner = Some(owner);
+        self.modal = false;
+        self
+    }
+
+    /// [`owned_by`](Self::owned_by), and modal: until this window has closed, its owner is told
+    /// nothing a person does (Windows disables it), and a press on it brings this one in front.
+    /// A plain Escape asks this window to close ([`escape_closes`](Self::escape_closes)), and
+    /// closing gives the keyboard back to the owner. While the application hides it
+    /// ([`Cx::hide_window`]) the owner is free.
+    pub fn modal_to(mut self, owner: WindowKey) -> Config {
+        self.owner = Some(owner);
+        self.modal = true;
+        self
+    }
+
+    /// Whether a plain Escape in the window comes as [`Event::CloseRequested`] instead of a key,
+    /// so that the application answers Escape and the close button in one place. On for a modal
+    /// window and off for every other one unless said here. Turn it off for a dialog in which
+    /// Escape first closes something of its own (a menu, a drop-down): it gets the key then.
+    pub fn escape_closes(mut self, on: bool) -> Config {
+        self.escape_closes = Some(on);
+        self
+    }
+
+    /// Whether the window's size may be changed by its edges, by snapping and by maximizing. On
+    /// by default. Off, it keeps [`size`](Self::size), [`Cx::toggle_maximize`] and
+    /// [`Cx::title_double_click`] do nothing, and no edge resizes.
+    pub fn resizable(mut self, on: bool) -> Config {
+        self.resizable = on;
+        self
+    }
+
+    /// Whether showing the window for the first time gives it the keyboard. On by default. Off
+    /// for one that opens by itself (a download that began): on Windows it then comes up without
+    /// taking the keyboard, and takes it from a press as any other. Not
+    /// [`background`](Self::background), which keeps the window from ever taking it.
+    pub fn activate(mut self, on: bool) -> Config {
+        self.activate = on;
+        self
+    }
+
+    /// Where the window opens. Unless said, over its owner, or where the system puts it when it
+    /// has none.
+    pub fn open_at(mut self, at: OpenAt) -> Config {
+        self.open_at = Some(at);
+        self
+    }
+
+    /// A PNG for this window's own icon on Windows (title bar, Alt+Tab, taskbar) and X11, in
+    /// place of the program's. [`icon_png`](Self::icon_png) stays X11's alone.
+    pub fn window_icon(mut self, png: &'static [u8]) -> Config {
+        self.window_icon = Some(png);
+        self
+    }
+
+    /// Whether a plain Escape asks the window to close.
+    fn escape(&self) -> bool {
+        self.escape_closes
+            .unwrap_or(self.modal && self.owner.is_some())
+    }
+
+    /// Fills in what a window opened from another one takes from it when it is not said: the
+    /// app id, the fonts, the dark mode as it is now (`dark`) and the background mode.
+    fn inherit(&mut self, from: &Config, dark: bool) {
+        if !self.app_id_given {
+            self.app_id = from.app_id.clone();
+        }
+        if !self.dark_pinned {
+            self.dark = dark;
+            self.dark_pinned = from.dark_pinned;
+        }
+        self.background |= from.background;
     }
 
     /// Draws the window's text with `fonts` and nothing else: the host makes its `Gfx` with
@@ -888,9 +1046,9 @@ fn env_says_background(value: Option<&std::ffi::OsStr>) -> bool {
         .any(|on| v.eq_ignore_ascii_case(on))
 }
 
-/// The window's `Gfx` for `config`: [`Gfx::with_fonts`](crate::gfx::Gfx::with_fonts) when
-/// [`Config::fonts`] was given, [`Gfx::new`](crate::gfx::Gfx::new) otherwise. The host's only
-/// `Gfx`.
+/// The `Gfx` for a window made with `config`: [`Gfx::with_fonts`](crate::gfx::Gfx::with_fonts) when
+/// [`Config::fonts`] was given, [`Gfx::new`](crate::gfx::Gfx::new) otherwise. The host makes no
+/// other.
 fn gfx_for(config: &Config) -> crate::gfx::Gfx {
     match &config.fonts {
         Some(fonts) => crate::gfx::Gfx::with_fonts(fonts),
@@ -907,6 +1065,8 @@ fn positive(v: f32, default: f32) -> f32 {
 /// What reaches the loop from outside it.
 enum Wake<M> {
     Message(M),
+    /// For one window.
+    MessageTo(WindowKey, M),
     /// AppKit or GTK changed the native focus owner within the host's window.
     #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
     ChildFocus,
@@ -916,7 +1076,8 @@ enum Wake<M> {
     /// The contrast watch saw high contrast switch, or its colours change (Windows).
     Contrast,
     /// Nothing to do: sent by the host to itself so that winit turns its loop once more and
-    /// hands over the events it kept back while a frame was drawn (see `run.rs`, the redraw).
+    /// hands over the events it kept back while a frame was drawn (see `run.rs`, the redraw), and
+    /// by a system timer for the next deadline while a window is being moved (`handler.rs`).
     #[cfg(windows)]
     Turn,
     /// A held layer frame's time limit came ([`Cx::hold_layers`]): sent from a system timer,
@@ -932,7 +1093,7 @@ enum Wake<M> {
     /// An assistive technology arrived while the tree was not kept up to date: it was served
     /// the last one, and the nodes are asked for again.
     #[cfg(all(feature = "a11y", windows))]
-    Refresh,
+    Refresh(WindowKey),
     #[cfg(all(feature = "a11y", windows))]
     Access(accesskit_winit::Event),
 }
@@ -955,13 +1116,20 @@ impl<M: 'static> Clone for Proxy<M> {
 
 impl<M: 'static> Proxy<M> {
     /// Hands `message` to the loop, which passes it to [`App::message`] and wakes if it was
-    /// waiting. False when the loop has ended (the window closed): a worker stops then.
+    /// waiting. The `Cx` is the oldest open window's: the first one's for as long as it is open. False when the loop has ended (the window closed): a worker stops then.
     ///
     /// After [`Cx::exit`] the loop is winding down: a message sent then may still answer true,
     /// but it is dropped, not delivered. A worker that must know its last message arrived has
     /// the application say so before it calls `exit`.
     pub fn send(&self, message: M) -> bool {
         self.0.send_event(Wake::Message(message)).is_ok()
+    }
+
+    /// Hands `message` to the window `window`: [`App::message`] is called with that window's `Cx`.
+    /// It is dropped when the window has closed before it arrives, so a worker may go on sending
+    /// without knowing. False only when the loop has ended.
+    pub fn send_to(&self, window: WindowKey, message: M) -> bool {
+        self.0.send_event(Wake::MessageTo(window, message)).is_ok()
     }
 }
 

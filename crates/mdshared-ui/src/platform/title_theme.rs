@@ -20,6 +20,8 @@
 //! the window (installing the procedure if [`install`] was not called), and from then on the
 //! procedure, after winit has handled a `WM_SETTINGCHANGE`, sets the recorded mode again
 //! ([`platform::style_window`](super::style_window), the DWM attribute the host set it with).
+//! `WM_ENTERSIZEMOVE`, after which it calls [`owner::move_begins`](super::owner::move_begins), is
+//! the one other message it does anything on.
 //! Nothing else is answered or changed: winit still sees the message first and still sends its
 //! `ThemeChanged`. The mode is read after winit's procedure returns, so an application that
 //! follows the system (it calls `Cx::set_dark` from `Event::Theme`) gets the mode it set
@@ -48,7 +50,7 @@ use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, SetLas
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, GetWindowLongPtrW, GetWindowThreadProcessId,
-    SetWindowLongPtrW, WM_NCDESTROY, WM_SETTINGCHANGE, WNDPROC,
+    SetWindowLongPtrW, WM_ENTERSIZEMOVE, WM_NCDESTROY, WM_SETTINGCHANGE, WNDPROC,
 };
 
 /// A window whose procedure was replaced by [`procedure`], the one it replaced (winit's, or
@@ -204,7 +206,10 @@ unsafe extern "system" fn procedure(
             lparam,
         )
     };
-    if reasserts(msg) {
+    if msg == WM_ENTERSIZEMOVE {
+        // Not this module's own: it is the one procedure of ours in front of every host window.
+        super::owner::move_begins();
+    } else if reasserts(msg) {
         // Read now, after winit's procedure: the application may have set another mode inside
         // it (`Cx::set_dark` from `Event::Theme`).
         if let Some(dark) = kept(hwnd as isize) {

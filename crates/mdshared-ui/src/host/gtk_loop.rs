@@ -12,7 +12,7 @@ use winit::error::EventLoopError;
 use winit::event_loop::EventLoop;
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 
-use super::run::Host;
+use super::handler::Host;
 use super::{App, Wake};
 
 pub(super) fn init() -> Result<(), glib::BoolError> {
@@ -33,7 +33,7 @@ pub(super) fn init() -> Result<(), glib::BoolError> {
 }
 
 /// GTK on whichever window system GDK picks (`GDK_BACKEND`, else Wayland where there is one),
-/// for [`run_gtk_native`](super::run::run_gtk_native). Only the thread is checked.
+/// for [`run_gtk_native`](super::handler::run_gtk_native). Only the thread is checked.
 pub(super) fn init_native() -> Result<(), glib::BoolError> {
     if gtk::is_initialized() && !gtk::is_initialized_main_thread() {
         return Err(glib::bool_error!("GTK was initialized on another thread"));

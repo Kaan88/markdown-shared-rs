@@ -1,5 +1,6 @@
-//! Windows: a one-shot timer for a held layer frame ([`Cx::hold_layers`]), so that its time
-//! limit is kept inside the system's own message loops too.
+//! Windows: one-shot timers that come inside the system's own message loops too: one for a held
+//! layer frame ([`Cx::hold_layers`]), so that its time limit is kept there, and one for the
+//! host's next deadline while a person moves one of several windows ([`arm_turn`]).
 //!
 //! The host's loop wakes at its deadlines through winit's `ControlFlow::WaitUntil`, which the
 //! system's modal loops know nothing of: while a person drags the window's border and holds
@@ -24,33 +25,51 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
-/// The timer's id on the host's window. The host sets no other timer of its own there.
-const ID: usize = 0x4d44_4c48; // "MDLH"
+/// The timers' ids on the host's window. The host sets no others of its own there.
+#[cfg(any(feature = "layers", test))]
+const HOLD: usize = 0x4d44_4c48; // "MDLH"
+const TURN: usize = 0x4d44_4c54; // "MDLT"
 
 /// What a timer calls when it fires.
 type Wake = Rc<dyn Fn()>;
 
 thread_local! {
-    /// The wake of each window of this thread that armed a timer once.
-    static WAKES: RefCell<Vec<(isize, Wake)>> = const { RefCell::new(Vec::new()) };
+    /// The wake of each window and timer of this thread that was armed once.
+    static WAKES: RefCell<Vec<((isize, usize), Wake)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Calls `wake` once, on this thread, `after` from now (at least the system's least timer
 /// period, about 10 ms, and rounded up to whole milliseconds), from whichever message loop
 /// the thread is in. `hwnd` is a window of this thread. A timer armed before for the window
 /// is replaced, and its wake with it. False when the system refused the timer.
+#[cfg(any(feature = "layers", test))]
 pub(crate) fn arm(hwnd: isize, after: Duration, wake: Wake) -> bool {
+    set(hwnd, HOLD, after, wake)
+}
+
+/// [`arm`] for the host's next deadline, beside a held frame's timer.
+pub(crate) fn arm_turn(hwnd: isize, after: Duration, wake: Wake) -> bool {
+    set(hwnd, TURN, after, wake)
+}
+
+/// Forgets the wakes of `hwnd`, whose window is about to go: the system ends its timers, and may
+/// give the handle to another window.
+pub(crate) fn forget(hwnd: isize) {
+    WAKES.with(|w| w.borrow_mut().retain(|e| e.0.0 != hwnd));
+}
+
+fn set(hwnd: isize, id: usize, after: Duration, wake: Wake) -> bool {
     WAKES.with(|w| {
         let mut w = w.borrow_mut();
-        match w.iter_mut().find(|e| e.0 == hwnd) {
+        match w.iter_mut().find(|e| e.0 == (hwnd, id)) {
             Some(e) => e.1 = wake,
-            None => w.push((hwnd, wake)),
+            None => w.push(((hwnd, id), wake)),
         }
     });
     let ms = u32::try_from(after.as_micros().div_ceil(1000)).unwrap_or(u32::MAX);
     // SAFETY: `fired` has a timer procedure's signature; the window belongs to this thread
     // (the host's), and a stale handle only makes the call fail.
-    unsafe { SetTimer(hwnd as HWND, ID, ms.max(1), Some(fired)) != 0 }
+    unsafe { SetTimer(hwnd as HWND, id, ms.max(1), Some(fired)) != 0 }
 }
 
 /// The timer procedure: ends the timer and calls the window's wake.
@@ -63,7 +82,7 @@ unsafe extern "system" fn fired(hwnd: HWND, _msg: u32, id: usize, _time: u32) {
     let wake = WAKES.with(|w| {
         w.borrow()
             .iter()
-            .find(|e| e.0 == hwnd as isize)
+            .find(|e| e.0 == (hwnd as isize, id))
             .map(|e| e.1.clone())
     });
     if let Some(wake) = wake {
@@ -150,6 +169,32 @@ mod tests {
         let more = Instant::now() + Duration::from_millis(80);
         pump_until(|| Instant::now() >= more);
         assert_eq!(second.get(), 1);
+        // The two timers of one window do not replace each other, and a forgotten wake is
+        // not called.
+        let (hold, turn) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (a, b) = (hold.clone(), turn.clone());
+        assert!(arm(
+            h,
+            Duration::from_millis(10),
+            Rc::new(move || a.set(a.get() + 1))
+        ));
+        assert!(arm_turn(
+            h,
+            Duration::from_millis(10),
+            Rc::new(move || b.set(b.get() + 1))
+        ));
+        pump_until(|| hold.get() > 0 && turn.get() > 0);
+        assert_eq!((hold.get(), turn.get()), (1, 1));
+        let b = turn.clone();
+        assert!(arm_turn(
+            h,
+            Duration::from_millis(10),
+            Rc::new(move || b.set(b.get() + 1))
+        ));
+        forget(h);
+        let more = Instant::now() + Duration::from_millis(80);
+        pump_until(|| Instant::now() >= more);
+        assert_eq!(turn.get(), 1);
         // SAFETY: the window made above, on this thread.
         unsafe { DestroyWindow(hwnd) };
     }
