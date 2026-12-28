@@ -22,7 +22,7 @@ publish = false
 
 [workspace.dependencies]
 pulldown-cmark = { version = "=0.13.6", default-features = false }
-merman = { version = "=0.9.3", default-features = false, features = [
+merman = { version = "=0.12.2", default-features = false, features = [
     "svg",
     "diagram-flowchart",
     "diagram-sequence",
