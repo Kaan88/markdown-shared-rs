@@ -95,7 +95,7 @@ directory: `host.rs` (the events, the trait, the config, the proxy), `host/cx.rs
   `tests/uia/host.ps1`; it is not run by CI (it needs a desktop). softbuffer 0.4.8, already in the lock, became an
   optional dependency.
 
-Deliberately not here (row W1b): tabs and several windows, the Linux client-drawn shadow and
+Deliberately not here (row W1b; several windows came later, [w1b-several-windows.md](w1b-several-windows.md)): tabs, the Linux client-drawn shadow and
 corners, a backdrop off Windows (it needs a present with alpha), macOS specifics, key releases.
 (Regions with their own damage, named timers and a hidden-but-alive window came later; see the
 K1 section below.)

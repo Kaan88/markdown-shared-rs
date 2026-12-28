@@ -63,12 +63,12 @@ It is the guide. The other pages are the reference, read in this order as you ne
 ## 1. Decide: the host, or a loop of your own
 
 The toolkit draws everything itself into a bitmap of BGRA bytes and has no window loop, except
-one opt-in host for one window, `mdshared_ui::host` (feature `host`). Choose before writing
+one opt-in host, `mdshared_ui::host` (feature `host`). Choose before writing
 anything else; changing later means rewriting the loop.
 
 | Take the host (`host::run`) when | Write your own winit loop when |
 |---|---|
-| The application is one window (dialogs, menus, popups and sheets are drawn inside it). | It has several top-level windows or tabs torn into windows (the host is one window; [ROADMAP](ROADMAP.md) W1b). |
+| The application is one window (dialogs, menus, popups and sheets are drawn inside it), or several top-level ones ([w1b-several-windows](features/w1b-several-windows.md)). | It has tabs torn into windows ([ROADMAP](ROADMAP.md) W1b), or several windows beside GTK. |
 | You want the toolkit to own the loop, the present, the damage, the timers, the first frame, the resize band, the input reduction, the shadow and the accessibility adapter. | It already has a tuned loop that works (mdview, mdedit and mdmix's panel have theirs). |
 | | The toolkit's drawing runs inside another program (mdplay's `ui-rs`, a static library for a foobar2000 shim). |
 
@@ -136,7 +136,7 @@ the toolkit's features are invisible to your `cfg`s.
 
 | Feature (crate) | Turn it on when | What it brings | Platforms |
 |---|---|---|---|
-| `host` (`mdshared-ui`) | The application is one window on the toolkit's loop. | `host::run`, `App`, `Cx`, `Event`, `Config`; softbuffer | all |
+| `host` (`mdshared-ui`) | The application's windows, one or several, are on the toolkit's loop. | `host::run`, `App`, `Cx`, `Event`, `Config`; softbuffer | all |
 | `a11y` (`mdshared-ui`) | Always, for a shipped application. | `a11y::*` (an AccessKit tree from the widgets' models) and, with `host`, `App::accessibility` served to UI Automation | the tree everywhere; the adapter on Windows only |
 | `host-shadow` (`mdshared-ui`) | The application ships on Linux. | The host gives its window the drop shadow (KWin's protocol on KDE Wayland, square corners) | Linux; nothing changes elsewhere |
 | `client-margin` (`mdshared-ui`) | With `host-shadow`, for the shadow and rounded corners on every Wayland desktop (and X11 when forced, or for a `host-gtk` window with X11 children on a compositing window manager such as KWin on XWayland). Needs the two patches below. | The client-drawn margin; `x11rb` | Linux |
