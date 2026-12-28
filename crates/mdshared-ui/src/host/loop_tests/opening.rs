@@ -1,0 +1,204 @@
+//! Opening a window: its first frame, its place, and the attempts that fail.
+
+use super::*;
+
+#[test]
+fn a_window_opened_later_has_its_own_first_frame_before_it_is_seen() {
+    plain(|r| {
+        r.log();
+        let two = r.cx(ONE, |cx| {
+            let two = cx.open_window(titled("two").size(500.0, 100.0)).unwrap();
+            assert_eq!(cx.windows(), [ONE, two]);
+            // It exists, is not shown yet, and can be set up from here.
+            let seen = cx.with_window(two, |cx| (cx.window().is_visible(), cx.size()));
+            assert_eq!(seen, Some((Some(false), (500.0, 100.0))));
+            two
+        });
+        r.settle();
+        let log = r.log();
+        assert!(!log.contains(&(ONE, Said::Drew)), "{log:?}");
+        let two_said: Vec<Said> = log
+            .into_iter()
+            .filter_map(|(k, s)| (k == two).then_some(s))
+            .collect();
+        let at = |s: &Said| two_said.iter().position(|x| x == s).expect("said");
+        assert!(at(&Said::Drew) < at(&Said::Presented(false)));
+        assert!(at(&Said::Presented(false)) < at(&Said::Presented(true)));
+        assert_eq!(count(&two_said, &Said::Started), 0);
+        let h = r.hwnd(two);
+        assert!(system::visible(h));
+        assert_eq!(system::owner(h), 0, "independent");
+        assert_eq!(r.pane(ONE).st.size, (300.0, 200.0));
+        assert_eq!(r.pane(two).st.size, (500.0, 100.0));
+        // The caches are there once.
+        assert_eq!(r.host().fonts.made(), 1);
+    });
+}
+
+#[test]
+fn windows_can_be_opened_from_the_start_call_and_come_after_the_first() {
+    let probe = || Probe {
+        on_start: Some(Box::new(|cx| {
+            cx.open_window(titled("two").owned_by(cx.window_key()))
+                .unwrap();
+        })),
+        ..Probe::default()
+    };
+    real(titled("one"), probe, |r| {
+        let log = r.log();
+        let shown = |k: u64| {
+            log.iter()
+                .position(|e| *e == (WindowKey(k), Said::Presented(true)))
+        };
+        assert!(shown(1).unwrap() < shown(2).unwrap(), "{log:?}");
+        let (one, two) = (r.hwnd(ONE), r.hwnd(WindowKey(2)));
+        assert_eq!(system::owner(two), one);
+    });
+}
+
+#[test]
+fn an_open_that_fails_at_any_step_leaves_nothing_and_the_next_one_works() {
+    // In the background, so that every step is taken.
+    real(titled("one").background(true), Probe::default, |r| {
+        for stage in [
+            Stage::Window,
+            Stage::Background,
+            Stage::Access,
+            Stage::Surface,
+        ] {
+            r.log();
+            let error = r.cx(ONE, move |cx| {
+                FAIL_AT.set(Some(stage));
+                let e = cx.open_window(titled("broken").modal_to(ONE)).unwrap_err();
+                assert_eq!(FAIL_AT.get(), None, "the step was come to");
+                assert_eq!(cx.windows(), [ONE]);
+                assert!(!cx.blocked(), "no dialog stands over it");
+                e
+            });
+            match stage {
+                Stage::Window => assert!(matches!(error, OpenError::Window(_))),
+                Stage::Background => assert_eq!(error, OpenError::Background),
+                Stage::Access => assert_eq!(error, OpenError::Access),
+                Stage::Surface => assert!(matches!(error, OpenError::Surface(_))),
+            }
+            r.settle();
+            let titles = system::titles();
+            assert!(!titles.contains(&"broken".to_string()), "{stage:?}");
+            assert_eq!(r.log(), Vec::new(), "nobody was told of it: {stage:?}");
+            // The others go on, and the next one opens.
+            r.cx(ONE, |cx| cx.request_redraw_all());
+            r.settle();
+            assert_eq!(count(&r.log_of(ONE), &Said::Drew), 1);
+            let next = r.open(titled("next"));
+            assert!(system::titles().contains(&"next".to_string()));
+            assert!(count(&r.log_of(next), &Said::Drew) > 0);
+            r.cx(ONE, move |cx| cx.close_window(next));
+            r.settle();
+            assert!(!system::titles().contains(&"next".to_string()));
+        }
+    });
+}
+
+#[test]
+fn a_first_window_that_cannot_be_made_ends_the_loop_and_the_application_is_not_started() {
+    let probe = || {
+        FAIL_AT.set(Some(Stage::Surface));
+        Probe::default()
+    };
+    real(titled("one"), probe, |r| {
+        assert!(r.ended);
+        assert_eq!(r.log(), Vec::new());
+    });
+}
+
+#[test]
+fn a_window_is_refused_without_its_owner_in_a_draw_after_the_end_and_beside_gtk() {
+    let probe = || Probe {
+        on_draw: Some(Box::new(|cx, ()| {
+            assert_eq!(cx.open_window(titled("no")), Err(OpenError::NotNow));
+            // Nor through another window's `Cx`.
+            for key in cx.windows() {
+                let r = cx.with_window(key, |cx| cx.open_window(titled("no")));
+                assert!(r.is_none_or(|r| r == Err(OpenError::NotNow)));
+            }
+        })),
+        ..Probe::default()
+    };
+    real(titled("one"), probe, |r| {
+        let two = r.open(titled("two"));
+        r.cx(ONE, move |cx| {
+            cx.close_window(two);
+            let late = cx.open_window(titled("no").owned_by(two));
+            assert_eq!(late, Err(OpenError::NoOwner));
+            let never = cx.open_window(titled("no").modal_to(WindowKey::NONE));
+            assert_eq!(never, Err(OpenError::NoOwner));
+        });
+        r.on(|host, el| {
+            host.desk.one_window = true;
+            host.with(el, ONE, |t| {
+                t.call(Instant::now(), |_, cx| {
+                    let r = cx.open_window(titled("no"));
+                    assert_eq!(r, Err(OpenError::OneWindow));
+                });
+            });
+            host.desk.one_window = false;
+        });
+        r.driver.steps.push(Box::new(|host, el| {
+            host.with(el, ONE, |t| {
+                t.call(Instant::now(), |_, cx| {
+                    cx.exit();
+                    let r = cx.open_window(titled("no"));
+                    assert_eq!(r, Err(OpenError::NotNow));
+                });
+            });
+        }));
+        r.settle();
+        assert!(r.ended);
+    });
+}
+
+#[test]
+fn a_window_opens_over_its_owner_and_a_fixed_one_cannot_be_sized() {
+    plain(|r| {
+        r.cx(ONE, |cx| {
+            let to = winit::dpi::PhysicalPosition::new(200, 150);
+            cx.window().set_outer_position(to);
+        });
+        r.settle();
+        let dialog = r.open(
+            titled("two")
+                .size(120.0, 80.0)
+                .owned_by(ONE)
+                .resizable(false),
+        );
+        let middle = |r: &mut Real, key| {
+            let c = r.cx(key, |cx| cx.content_rect()).expect("known on Windows");
+            (c.x + c.w as i32 / 2, c.y + c.h as i32 / 2)
+        };
+        let (a, b) = (middle(r, ONE), middle(r, dialog));
+        assert!(
+            (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1,
+            "{a:?} {b:?}"
+        );
+        let (one, two) = (r.hwnd(ONE), r.hwnd(dialog));
+        assert!(system::sizable(one) && !system::sizable(two));
+        let before = system::rect(two);
+        r.cx(dialog, |cx| {
+            cx.toggle_maximize();
+            cx.title_double_click();
+        });
+        r.settle();
+        assert_eq!(system::rect(two), before);
+        assert!(!r.pane(dialog).st.maximized);
+        // Its edge is a place like any other.
+        r.log();
+        r.event(dialog, moved_to(1.0, 40.0));
+        r.event(dialog, press());
+        let pressed = |s: &Said| matches!(s, Said::Told(Event::Press { .. }));
+        assert!(r.log_of(dialog).iter().any(pressed));
+        // A place asked for is the place taken.
+        let at = r.open(titled("three").open_at(OpenAt::At { x: 40, y: 60 }));
+        let c = r.cx(at, |cx| cx.content_rect()).unwrap();
+        assert_eq!((c.x, c.y), (40, 60));
+    });
+}
