@@ -1,33 +1,35 @@
-//! What the host does for one window during a call of the loop: it reduces the window's events,
-//! calls the application, draws the damage and presents it ([`Turn`]). The loop itself, which
-//! gives each window its turn, is `handler.rs`; the entry points a turn is given are in
-//! `turn.rs`.
+//! What the host does for one window during a call of the loop ([`Turn`]): it calls the
+//! application and then does what was asked (shows the window, sets the cursor, asks for the
+//! accessibility tree). The loop itself, which gives each window its turn, is `handler.rs`; the
+//! entry points a turn is given are in `turn.rs`, the reduction of the window's events in
+//! `reduce.rs`, the frame in `paint.rs`.
 
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 use mdshared_app::backdrop::Backdrop;
-use mdshared_text::Bitmap;
-use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{ResizeDirection, Window};
 
-use super::children::{Children, Plan};
+use super::children::Children;
 use super::cover::DeviceRect;
-use super::cx::{Cx, Shared};
+use super::cx::Cx;
 use super::desk::Desk;
-use super::file_drop::read_point;
-use super::frame::{Damage, DevBox, let_go, let_go_frame, minimized, present, wants_frame};
-use super::input::{button, clean_scale, click_slop, count_press, key, logical, moved, wheel};
-use super::pane::{Fonts, Pane, Win};
-use super::presents::{Presents, Sent};
+use super::frame::{Damage, let_go, let_go_frame, minimized, present, wants_frame};
+use super::input::{clean_scale, logical};
+#[cfg(test)]
+pub(super) use super::paint::{begin_damage, draw_place_present, paint_regions};
+use super::paint::{region_rect, under};
+#[cfg(all(feature = "a11y", windows))]
+use super::pane::Win;
+use super::pane::{Fonts, Pane};
+#[cfg(test)]
+pub(super) use super::reduce::file_event;
 use super::timers::NamedTimers;
-use super::{App, Button, Event, Proxy};
-use crate::anim::Animator;
+use super::{App, Event, Proxy};
 use crate::corners::Corners;
 use crate::cursor::Cursor;
-use crate::gfx::{Gfx, Painter, Rect};
-use crate::keys::Mods;
+use crate::gfx::Rect;
 use crate::{chrome, platform, snap, window};
 
 /// The handle the layers' system side is made on: the `HWND` on Windows, the address of
@@ -125,16 +127,6 @@ pub(super) fn must_style(current: bool, wanted: bool, pinned: bool) -> bool {
     current != wanted || !pinned
 }
 
-/// `d` (device px, x0, y0, x1, y1) as a rectangle in logical px at `scale`.
-fn region_rect(d: (u32, u32, u32, u32), scale: f32) -> Rect {
-    Rect::new(
-        d.0 as f32 / scale,
-        d.1 as f32 / scale,
-        (d.2 - d.0) as f32 / scale,
-        (d.3 - d.1) as f32 / scale,
-    )
-}
-
 /// Queue the exposed area for the next draw and return it for an immediate present if
 /// the visible client still matches the backing bitmap.
 pub(super) fn released_cover_repaint<T>(
@@ -147,85 +139,6 @@ pub(super) fn released_cover_repaint<T>(
     damage.add(region_rect(area, scale));
     let (width, height) = backed_client()?;
     (area.2 <= width && area.3 <= height).then_some(area)
-}
-
-/// Paints `pieces` (device px) into `bmp`, one call each, with the painter clipped to that
-/// piece: the loop [`Host::frame`] runs for an application that draws regions. `draw` is given
-/// the painter, the animator, the piece in logical px and its device clip. The animator's group
-/// is reset before each call, as `begin_frame` does for the one-call frame, so a group set in
-/// one region's draw does not leak into the next.
-#[allow(clippy::too_many_arguments)] // a drawing loop: bitmap, animator, timers and pieces
-pub(super) fn paint_regions(
-    bmp: &mut Bitmap,
-    gfx: &mut Gfx,
-    anim: &mut Animator,
-    timers: &mut NamedTimers,
-    key: Option<crate::frost::Key>,
-    scale: f32,
-    pieces: &[(u32, u32, u32, u32)],
-    mut draw: impl FnMut(&mut Painter, &mut Animator, &mut NamedTimers, Rect, (i32, i32, i32, i32)),
-) {
-    for &dev in pieces {
-        let clip = (dev.0 as i32, dev.1 as i32, dev.2 as i32, dev.3 as i32);
-        let region = region_rect(dev, scale);
-        anim.ungroup();
-        let mut p = Painter::new(bmp, gfx, scale);
-        p.set_frost_key(key);
-        p.clip(region);
-        draw(&mut p, anim, timers, region, clip);
-    }
-}
-
-/// Numbers a draw request even if it clips away, so a caller waiting for it gets a report.
-/// An expose with no draw request can repeat the bitmap without taking a new number.
-pub(super) fn begin_damage(presents: &mut Presents, damage: &Damage) -> Option<u64> {
-    (!damage.is_empty()).then(|| presents.begin())
-}
-
-/// One frame's order: draw every damage piece, work out the children's changes (`plan`), put
-/// this frame's pixels for what those changes uncover and cover on screen (`reveal`, only when
-/// the plan has any), move the children (`place`), then present the damage as always.
-///
-/// The native commits stay outside all damage callbacks. Why the reveal comes before the move,
-/// and why the move still comes before the present: the window's present clips its children
-/// out, so it can write neither under a child that is still in place (a leaving child's old
-/// rectangle, before the move) nor under one that has arrived (an entering child's new
-/// rectangle, after it). Presenting first would leave the leaving child's rectangle stale;
-/// presenting after the move, as before this step was added, leaves the entering child's
-/// rectangle stale and puts the leaving child's rectangle on screen only after the move, and
-/// the compositor can show a frame in between. The reveal writes both rectangles before the
-/// move ([`Children::reveal`](super::children::Children::reveal)); the present after it is
-/// unchanged. A frame whose plan reveals nothing runs exactly draw, place, present. What
-/// `present` answers is what this answers, so the host can report how the present went.
-pub(super) fn draw_place_present<S, R>(
-    state: &mut S,
-    bmp: &mut Bitmap,
-    draw: impl FnOnce(&mut S, &mut Bitmap),
-    plan: impl FnOnce(&mut S) -> Plan,
-    reveal: impl FnOnce(&S, &Plan, &Bitmap),
-    place: impl FnOnce(&mut S, Plan),
-    present: impl FnOnce(&S, &Bitmap) -> R,
-) -> R {
-    draw(state, bmp);
-    let plan = plan(state);
-    if !plan.reveal.is_empty() {
-        reveal(state, &plan, bmp);
-    }
-    place(state, plan);
-    present(state, bmp)
-}
-
-/// What a present lays under the frame's pixels over a slot (`frame::Under`): the content of
-/// the window's layers on Linux's pixel route, nothing elsewhere and in a window without layers.
-fn under(st: &Shared) -> impl Fn(&Bitmap, &mut [u32], usize, usize, DevBox) + '_ {
-    move |bmp, dst, stride, m, r| {
-        #[cfg(all(feature = "layers", target_os = "linux"))]
-        if let Some(layers) = st.layers.as_ref() {
-            layers.lay(bmp, dst, stride, m, r);
-        }
-        #[cfg(not(all(feature = "layers", target_os = "linux")))]
-        let _ = (st, bmp, dst, stride, m, r);
-    }
 }
 
 /// Fires the named timers of one turn: the names due when the turn began (earliest first, set
@@ -484,11 +397,11 @@ impl<A: App> Turn<'_, A> {
         }
     }
 
-    fn has_child_focus_tracking(&self) -> bool {
+    pub(super) fn has_child_focus_tracking(&self) -> bool {
         self.pane.st.children.any() || self.pane.child_focus.pending()
     }
 
-    fn update_focus(&mut self, now: Instant, focused: bool) {
+    pub(super) fn update_focus(&mut self, now: Instant, focused: bool) {
         let changed = self.pane.st.focused != focused;
         self.pane.st.focused = focused;
         if focused {
@@ -509,7 +422,7 @@ impl<A: App> Turn<'_, A> {
 
     /// Brings the Linux shadow in line with the window (`active`: the window has the keyboard);
     /// when what it draws changed, everything is drawn again. Nothing without it.
-    fn sync_shadow(&mut self, active: bool) {
+    pub(super) fn sync_shadow(&mut self, active: bool) {
         let win = &mut self.pane.win;
         if win.shadow.update(&win.window, active) {
             self.pane.st.damage.all();
@@ -558,7 +471,7 @@ impl<A: App> Turn<'_, A> {
     }
 
     /// Released covers, cursor, snap rectangle and input method, after a call or a frame.
-    fn sync_window(&mut self) {
+    pub(super) fn sync_window(&mut self) {
         self.repaint_released_covers();
         self.sync_cursor();
         let win = &self.pane.win;
@@ -622,7 +535,7 @@ impl<A: App> Turn<'_, A> {
     /// The resize direction at `at` (logical px): only for a restored window drawn by us whose size
     /// may be changed, with the pointer seen, and not over the snap rectangle or a place the
     /// application keeps.
-    fn edge(&self, at: (f32, f32)) -> Option<ResizeDirection> {
+    pub(super) fn edge(&self, at: (f32, f32)) -> Option<ResizeDirection> {
         let fixed = !self.pane.st.resizable;
         if fixed || self.pane.st.maximized || chrome::NATIVE_FRAME || !self.pane.pointer_seen {
             return None;
@@ -698,7 +611,7 @@ impl<A: App> Turn<'_, A> {
         self.pane.st.touched = false;
     }
 
-    fn read_window(&mut self) {
+    pub(super) fn read_window(&mut self) {
         self.pane.read_window();
     }
 
@@ -717,7 +630,7 @@ impl<A: App> Turn<'_, A> {
     /// Brings the backdrop in line with the application's wish, the contrast and the focus.
     /// True when the chrome turned frosted or flat: everything is drawn again.
     #[cfg(windows)]
-    fn sync_frost(&mut self) -> bool {
+    pub(super) fn sync_frost(&mut self) -> bool {
         let want =
             crate::tokens::allowed_backdrop(self.pane.st.backdrop, self.pane.st.high_contrast);
         if !self.pane.frost.concerns(want) {
@@ -742,691 +655,8 @@ impl<A: App> Turn<'_, A> {
     /// No backdrop off Windows: the frame is presented without alpha (stock softbuffer), so
     /// keyed-out chrome would be black. The chrome stays flat.
     #[cfg(not(windows))]
-    fn sync_frost(&mut self) -> bool {
+    pub(super) fn sync_frost(&mut self) -> bool {
         false
-    }
-
-    /// Draws the damage and presents it. Nothing while the window cannot be seen: the damage
-    /// waits.
-    fn frame(&mut self, now: Instant) {
-        if self.pane.st.vis.hidden() {
-            return;
-        }
-        // A held layer frame ([`Cx::hold_layers`]) is the last one drawn until it is committed:
-        // the damage waits, so the frame that follows is laid out at the size of its own time.
-        // One whose time has come is committed here too (a redraw the system asks for inside
-        // its sizing loop comes before the loop's own deadline would).
-        #[cfg(all(feature = "layers", windows))]
-        {
-            let _ = self.release_due_layers(now);
-            if self.layers_held() {
-                return;
-            }
-            // A hold asked in a draw is that frame's alone: nothing left over from before.
-            if let Some(layers) = self.pane.st.layers.as_mut() {
-                layers.drop_hold();
-            }
-        }
-        let win = &mut self.pane.win;
-        let s = win.content_size();
-        let (w, h) = (s.0.max(1), s.1.max(1));
-        if win.bmp.width != w || win.bmp.height != h {
-            self.pane.st.children.cancel_covers();
-            let _ = self.pane.st.children.take_cover_damage();
-            win.bmp = Bitmap::new(w, h);
-            self.pane.st.damage.all();
-        }
-        if self.sync_frost() {
-            self.pane.st.damage.all();
-        }
-        let scale = self.pane.st.scale;
-        let damage = self.pane.st.damage.take();
-        let Some(id) = begin_damage(&mut self.pane.st.presents, &damage) else {
-            return;
-        };
-        let Some(union) = damage.device(scale, w, h) else {
-            // The damage fell wholly outside the window: nothing is drawn or presented, but
-            // `after` kept the tree for one, so it is built now. The frame still has its number
-            // and says it presented nothing, so a caller waiting on it is not left waiting.
-            self.report(id, Sent::Nothing, None, false, now);
-            if self.pane.st.touched {
-                self.refresh_tree(false);
-            }
-            return;
-        };
-        let pieces = if damage.collects() {
-            damage.pieces(scale, w, h)
-        } else {
-            Vec::new()
-        };
-        // One call per rectangle only when the application asked for it and there is more than
-        // one; otherwise the old one-call frame with the union, unchanged.
-        let regioned = pieces.len() > 1;
-        self.pane.st.animated.reset();
-        let win = &mut self.pane.win;
-        let Win {
-            window,
-            bmp,
-            surface,
-            shadow,
-            ..
-        } = win;
-        let (app, gfx, anim, timers, proxy) = (
-            &mut *self.app,
-            self.gfx.get(self.pane.st.fonts),
-            &mut self.pane.anim,
-            &mut self.pane.timers,
-            self.proxy,
-        );
-        let desk = &mut *self.desk;
-        let config = &self.pane.config;
-        let key = self.pane.frost.key().copied();
-        // Where the content lies in the surface, for the X11 children's offset and clip.
-        let (margin, radius) = shadow.clip();
-        let presented: &[(u32, u32, u32, u32)] = if regioned { &pieces } else { &[union] };
-        let revealed = std::cell::Cell::new(None);
-        // macOS: the frame's draw (where the application may size its content), the present
-        // (whose own transaction nests in this one) and the layers' work below are one Core
-        // Animation change, so a slot moves and resizes with the window's pixels.
-        #[cfg(all(feature = "layers", target_os = "macos"))]
-        let transaction = self
-            .pane
-            .st
-            .layers
-            .as_ref()
-            .map(|_| crate::platform::layers::Transaction::begin());
-        let sent = draw_place_present(
-            &mut self.pane.st,
-            bmp,
-            |st, bmp| {
-                anim.begin_frame(now);
-                if regioned {
-                    paint_regions(
-                        bmp,
-                        gfx,
-                        anim,
-                        timers,
-                        key,
-                        scale,
-                        presented,
-                        |p, anim, timers, region, clip| {
-                            #[cfg(feature = "layers")]
-                            super::layers::layer_painter(p, st.layers.is_some(), key.is_some());
-                            let mut cx = Cx {
-                                window,
-                                config,
-                                anim,
-                                timers,
-                                proxy,
-                                st,
-                                now,
-                                drawing: Some((clip, key.is_some())),
-                                gfx: None,
-                                desk: &mut *desk,
-                                el: None,
-                            };
-                            app.draw(&mut cx, p, region);
-                        },
-                    );
-                } else {
-                    let clip = (
-                        union.0 as i32,
-                        union.1 as i32,
-                        union.2 as i32,
-                        union.3 as i32,
-                    );
-                    let damage = region_rect(union, scale);
-                    let mut p = Painter::new(bmp, gfx, scale);
-                    p.set_frost_key(key);
-                    p.clip(damage);
-                    #[cfg(feature = "layers")]
-                    super::layers::layer_painter(&mut p, st.layers.is_some(), key.is_some());
-                    let mut cx = Cx {
-                        window,
-                        config,
-                        anim,
-                        timers,
-                        proxy,
-                        st,
-                        now,
-                        drawing: Some((clip, key.is_some())),
-                        gfx: None,
-                        desk: &mut *desk,
-                        el: None,
-                    };
-                    app.draw(&mut cx, &mut p, damage);
-                }
-                st.deadlines.anim = anim.end_frame();
-            },
-            |st| {
-                st.children.set_surface(margin, (w, h), radius);
-                let plan = st.children.plan(scale, (w, h));
-                if plan.has_covers() || st.children.cover_deadline().is_some() {
-                    st.children.prepare_covers(&plan);
-                }
-                plan
-            },
-            |st, plan, bmp| revealed.set(st.children.reveal(plan, bmp, key.as_ref())),
-            |st, plan| st.children.apply_plan(plan),
-            |st, bmp| {
-                // What other presents laid since the last frame (an expose, a released cover,
-                // the content alone) is not this frame's: its figures start here.
-                #[cfg(all(feature = "layers", target_os = "linux"))]
-                if let Some(layers) = st.layers.as_ref() {
-                    layers.forget_laid();
-                }
-                present(surface, bmp, presented, key.as_ref(), shadow, &under(st))
-            },
-        );
-        // Right after the frame's pixels went to the window: the layers move and the front
-        // surface takes this frame's pixels over them, in one composition change.
-        #[cfg(all(feature = "layers", any(windows, target_os = "macos")))]
-        self.layers_after_present(id, presented, key.is_some(), &sent);
-        #[cfg(all(feature = "layers", target_os = "macos"))]
-        drop(transaction);
-        // Linux: the content was laid under the frame in the present itself; the books take
-        // this frame's slots as shown.
-        #[cfg(all(feature = "layers", target_os = "linux"))]
-        self.layers_after_frame(id, presented, &sent);
-        self.sync_window();
-        // Asked for before the frame (and kept for it by `after`), or said during it: the tree
-        // reads the layout just drawn. A redraw asked for while drawing does not count.
-        if self.pane.st.touched {
-            self.refresh_tree(false);
-        }
-        self.report(id, sent, revealed.get(), false, now);
-    }
-
-    /// Brings the composition layers up to the frame just presented
-    /// ([`Layers::after_present`](super::layers::Layers)): nothing without
-    /// [`Config::layers`](super::Config::layers), and nothing for a frame that presented nothing. What the layers ask
-    /// to have drawn again is added to the damage, and a reset of their system side is kept
-    /// for the end of the turn, when the application is told. `keyed` is true while a backdrop
-    /// key is in force, which keeps the front surface to the slots.
-    #[cfg(all(feature = "layers", any(windows, target_os = "macos")))]
-    fn layers_after_present(
-        &mut self,
-        frame: u64,
-        presented: &[(u32, u32, u32, u32)],
-        keyed: bool,
-        sent: &Sent,
-    ) {
-        let win = &self.pane.win;
-        let Some(layers) = self.pane.st.layers.as_mut() else {
-            return;
-        };
-        let h = layer_handle(&win.window);
-        let Some(h) = h.filter(|_| *sent != Sent::Nothing) else {
-            // A hold asked in this frame's draw is this frame's or nothing.
-            layers.drop_hold();
-            return;
-        };
-        // On macOS the window's pixels and the layers are one transaction: a frame at a new
-        // size needs no whole frame on the front.
-        let whole_ok = !keyed && cfg!(windows);
-        let after = layers.after_present(h, frame, &win.bmp, presented, whole_ok);
-        let held = layers.held_until();
-        let scale = self.pane.st.scale;
-        for r in after.redraw {
-            self.pane.st.damage.add(region_rect(r, scale));
-        }
-        if after.reset {
-            self.pane.st.layers_reset = true;
-            self.pane.st.damage.all();
-        }
-        // Only Windows holds ([`Cx::hold_layers`]).
-        #[cfg(windows)]
-        if let Some(until) = held {
-            self.arm_hold_timer(until);
-        }
-        #[cfg(not(windows))]
-        let _ = held;
-    }
-
-    /// Sets a system timer for a held layer frame's instant (`platform::hold_timer`): it is
-    /// dispatched inside the system's modal loops too, where `about_to_wait` and its
-    /// deadline do not come while the pointer is still (a border drag).
-    #[cfg(all(feature = "layers", windows))]
-    pub(super) fn arm_hold_timer(&self, until: Instant) {
-        let Some(h) = hwnd(&self.pane.win.window) else {
-            return;
-        };
-        let proxy = self.proxy.0.clone();
-        let wake: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
-            let _ = proxy.send_event(super::Wake::LayersDue);
-        });
-        // A millisecond more: the system's timer may come a little before the instant.
-        let after = until.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
-        platform::hold_timer::arm(h, after, wake);
-    }
-
-    /// Asks winit for a redraw when there is damage to draw, none is asked for yet, and no
-    /// layer frame is held.
-    pub(super) fn ask_frame(&mut self) {
-        #[cfg(all(feature = "layers", windows))]
-        let held = self.layers_held();
-        #[cfg(not(all(feature = "layers", windows)))]
-        let held = false;
-        if wants_frame(self.pane.st.vis.hidden(), &self.pane.st.damage)
-            && !self.pane.requested
-            && !held
-        {
-            self.pane.requested = true;
-            self.pane.win.window.request_redraw();
-        }
-    }
-
-    /// Whether a layer frame is held ([`Cx::hold_layers`]): no frame is drawn meanwhile.
-    #[cfg(all(feature = "layers", windows))]
-    fn layers_held(&self) -> bool {
-        self.pane
-            .st
-            .layers
-            .as_ref()
-            .is_some_and(|l| l.held_until().is_some())
-    }
-
-    /// Commits a held layer frame ([`Cx::hold_layers`]) whose instant has come, and answers
-    /// the instant of the one still held, if any. A failed commit has the system's side let go
-    /// of and the whole window drawn again; the application is told at the end of the next
-    /// turn, which that redraw brings.
-    #[cfg(all(feature = "layers", windows))]
-    pub(super) fn release_due_layers(&mut self, now: Instant) -> Option<Instant> {
-        let win = &self.pane.win;
-        let layers = self.pane.st.layers.as_mut()?;
-        if layers.due(now) {
-            let size = win.window.inner_size();
-            let window = hwnd(&win.window).map(|h| (h, (size.width, size.height)));
-            if layers.release(window).is_err() {
-                self.pane.st.layers_reset = true;
-                self.pane.st.damage.all();
-            }
-        }
-        self.pane.st.layers.as_ref()?.held_until()
-    }
-
-    /// Linux's pixel route after a frame: the books take its slots as shown, and a slot that
-    /// moved or changed ground where the frame did not draw it is drawn again.
-    #[cfg(all(feature = "layers", target_os = "linux"))]
-    fn layers_after_frame(&mut self, frame: u64, presented: &[(u32, u32, u32, u32)], sent: &Sent) {
-        let win = &self.pane.win;
-        let Some(layers) = self.pane.st.layers.as_mut() else {
-            return;
-        };
-        if *sent == Sent::Nothing {
-            return;
-        }
-        let redraw = layers.after_frame(frame, &win.bmp, presented);
-        let scale = self.pane.st.scale;
-        for r in redraw {
-            self.pane.st.damage.add(region_rect(r, scale));
-        }
-    }
-
-    /// Linux's pixel route: presents what changed in the layers' content since the last turn,
-    /// laid under the frame the window already has, without asking the application to draw.
-    /// Nothing while the window cannot be seen (the change waits for the next frame), and
-    /// nothing from a bitmap of another size than the window's content (a resize whose frame
-    /// is not drawn yet, a bitmap let go of): the changes are dropped and the whole frame that
-    /// is asked for lays every content.
-    #[cfg(all(feature = "layers", target_os = "linux"))]
-    pub(super) fn present_layers(&mut self) {
-        if self.pane.st.vis.hidden() {
-            return;
-        }
-        let win = &mut self.pane.win;
-        let Some(layers) = self.pane.st.layers.as_mut() else {
-            return;
-        };
-        let size = (win.bmp.width, win.bmp.height);
-        let content = win.content_size();
-        let window = (content.0.max(1), content.1.max(1));
-        let rects = layers.take_changes(size, window);
-        if size != window {
-            // The frame that reallocates the bitmap draws everything (`frame`).
-            self.pane.st.damage.all();
-            return;
-        }
-        if rects.is_empty() {
-            return;
-        }
-        let layers = &*layers;
-        let _ = present(
-            &mut win.surface,
-            &win.bmp,
-            &rects,
-            None,
-            &mut win.shadow,
-            &|bmp, dst, stride, m, r| {
-                layers.lay(bmp, dst, stride, m, r);
-            },
-        );
-        // Not a frame: what it laid is not in the next frame's figures.
-        layers.forget_laid();
-    }
-
-    /// Records how frame `id`'s present went and tells the application
-    /// ([`App::presented`]), after everything else the frame did, so a redraw it asks for here
-    /// comes in the next frame. `repeat` is true for the same pixels presented again.
-    fn report(&mut self, id: u64, sent: Sent, reveal: Option<bool>, repeat: bool, now: Instant) {
-        let on_screen = self.pane.st.on_screen;
-        self.pane.st.children.parent_presented(&sent, on_screen);
-        let report =
-            self.pane
-                .st
-                .presents
-                .finish(id, sent, reveal, on_screen, repeat, Instant::now());
-        self.call(now, |app, cx| app.presented(cx, &report));
-    }
-
-    /// Presents the whole bitmap again, as it is, and reports it as a repeat of the last frame.
-    fn present_all(&mut self, now: Instant) {
-        let key = self.pane.frost.key().copied();
-        let win = &mut self.pane.win;
-        let (w, h) = (win.bmp.width, win.bmp.height);
-        let sent = present(
-            &mut win.surface,
-            &win.bmp,
-            &[(0, 0, w, h)],
-            key.as_ref(),
-            &mut win.shadow,
-            &under(&self.pane.st),
-        );
-        let id = self.pane.st.presents.drawn();
-        self.report(id, sent, None, true, now);
-    }
-
-    /// winit's event as the toolkit's, after what the host does with it itself. `None` when
-    /// the application is not told.
-    pub(super) fn reduce(&mut self, now: Instant, event: WindowEvent) -> Option<Event> {
-        let window = self.pane.win.window.clone();
-        self.pane.st.children.cover_window_event(&event);
-        let scale = self.pane.st.scale;
-        if self.pane.child_focus.flush_before_input()
-            && matches!(
-                event,
-                WindowEvent::MouseInput { .. }
-                    | WindowEvent::MouseWheel { .. }
-                    | WindowEvent::KeyboardInput { .. }
-            )
-        {
-            self.settle_child_focus(now);
-        }
-        Some(match event {
-            WindowEvent::CloseRequested => Event::CloseRequested,
-            WindowEvent::RedrawRequested => {
-                // A size taken without a `Resized` (winit on Wayland applies
-                // `request_inner_size` at once and says nothing): handled as one, and the
-                // application told, before this frame lays out in the old size.
-                let surface = window.inner_size();
-                if super::resize::unreported(
-                    self.pane.surface_read,
-                    (surface.width, surface.height),
-                ) && let Some(ev) = self.reduce(now, WindowEvent::Resized(surface))
-                {
-                    self.call(now, |app, cx| app.event(cx, ev));
-                }
-                // One the loop did not ask for is the system's: the window needs all its
-                // pixels again, from the bitmap (mdview's rule), after drawing any damage.
-                let expose = !std::mem::take(&mut self.pane.requested);
-                if self.pane.st.vis.hidden() {
-                    return None;
-                }
-                let content = self.pane.win.content_size();
-                let bmp = (self.pane.win.bmp.width, self.pane.win.bmp.height);
-                if expose && bmp != content {
-                    self.pane.st.damage.all();
-                }
-                self.frame(now);
-                if expose {
-                    self.present_all(now);
-                }
-                // winit 0.30 on Windows keeps back every event that arrives while the
-                // application handles `RedrawRequested` and hands it over only with the next
-                // event of another kind. A size the window took during the frame (a
-                // `request_inner_size` from `draw` or `presented`) is such an event: its
-                // `Resized` would wait, and the window stay at the old layout, until something
-                // else woke the loop. One empty wake turns the loop and brings it.
-                #[cfg(windows)]
-                {
-                    let surface = window.inner_size();
-                    if super::resize::unreported(
-                        self.pane.surface_read,
-                        (surface.width, surface.height),
-                    ) {
-                        let _ = self.proxy.0.send_event(super::Wake::Turn);
-                    }
-                }
-                return None;
-            }
-            WindowEvent::Resized(_) => {
-                // A maximize, a restore or a tile arrives as a resize: the margin first, so the
-                // size read next is the content's.
-                self.sync_shadow(self.pane.st.focused);
-                self.read_window();
-                #[cfg(target_os = "macos")]
-                self.pane.st.children.resize_appkit();
-                if self.pane.st.vis.hidden() {
-                    // Minimized or covered: nothing to lay out, and the size kept is the last
-                    // real one. A tree kept for a frame that will not come now is built at
-                    // once. A window the application hid is not OS-hidden: its new size is
-                    // still delivered, so it can lay out while away.
-                    let tell = self.pane.st.vis.app_hidden() && !self.pane.st.vis.os_hidden();
-                    self.after();
-                    if tell {
-                        let (w, h) = self.pane.st.size;
-                        return Some(Event::Resize { w, h });
-                    }
-                    return None;
-                }
-                self.pane.st.damage.all();
-                // Bounds may have moved with the layout: the tree is asked again.
-                self.pane.st.touched = true;
-                let (w, h) = self.pane.st.size;
-                Event::Resize { w, h }
-            }
-            WindowEvent::ScaleFactorChanged { .. } => {
-                self.sync_shadow(self.pane.st.focused);
-                self.read_window();
-                self.pane.st.damage.all();
-                self.pane.st.children.rescale();
-                // The snap rectangle is sent in device px: again at the new scale; and the
-                // accessibility tree's bounds are device px too.
-                self.pane.snap_sent = None;
-                self.pane.st.touched = true;
-                Event::Scale(self.pane.st.scale)
-            }
-            WindowEvent::Moved(at) => {
-                #[cfg(windows)]
-                let insets = snap::outer_frame_insets(&window, true);
-                #[cfg(not(windows))]
-                let insets = (0, 0);
-                let pos = moved_position((at.x, at.y), insets);
-                return moved(pos, scale, window.is_minimized() == Some(true));
-            }
-            WindowEvent::ThemeChanged(t) => {
-                self.read_contrast(now, false);
-                Event::Theme {
-                    dark: t == winit::window::Theme::Dark,
-                }
-            }
-            WindowEvent::Occluded(occluded) => {
-                if self.pane.st.vis.set_occluded(occluded) {
-                    self.pane.st.damage.all();
-                }
-                // Hidden now, a tree kept for a frame is built at once.
-                self.after();
-                return None;
-            }
-            WindowEvent::Focused(focused) => {
-                #[cfg(all(target_os = "linux", feature = "host-gtk"))]
-                let focused = if !self.has_child_focus_tracking()
-                    && let Some(active) = self
-                        .pane
-                        .st
-                        .children
-                        .menu_server()
-                        .and_then(|s| s.host_has_focus())
-                {
-                    // A GTK seat grab sends winit a FocusOut/FocusIn pair while X
-                    // still directs keyboard input to the very same host window.
-                    if active == self.pane.st.focused {
-                        return None;
-                    }
-                    active
-                } else {
-                    focused
-                };
-                if self.has_child_focus_tracking() {
-                    if !focused {
-                        // winit can call us inside WM_KILLFOCUS, before its new owner has focus.
-                        self.pane.child_focus.losing();
-                        return None;
-                    }
-                    let regained = self.pane.child_focus.gained(self.pane.st.focused);
-                    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
-                    let regained = regained || (self.desk.gtk && self.pane.st.focused);
-                    if regained {
-                        self.settle_child_focus(now);
-                        return None;
-                    }
-                }
-                self.update_focus(now, focused);
-                Event::Focus(focused)
-            }
-            WindowEvent::ModifiersChanged(m) => {
-                let mods = Mods::from_winit(m.state());
-                if self.has_child_focus_tracking() && self.pane.child_focus.modifiers(mods) {
-                    return None;
-                }
-                self.pane.st.mods = mods;
-                Event::Modifiers(mods)
-            }
-            WindowEvent::CursorMoved { position, .. } => {
-                let size = window.inner_size();
-                let (inset, surface) = (self.pane.win.shadow.inset(), (size.width, size.height));
-                // On the shadow's margin, past the resize band: the window is not there (the
-                // compositor lets such presses through to what is behind). A drag keeps going.
-                // Moving out onto it is leaving the window, for hover states.
-                let out = !self.pane.held.any()
-                    && !inset.takes_input(position.x, position.y, surface, scale);
-                let was_out = std::mem::replace(&mut self.pane.pointer_out, out);
-                if out {
-                    if !was_out && self.pane.pointer_seen {
-                        self.pane.pointer_seen = false;
-                        self.pane.cursor.forget();
-                        return Some(Event::PointerLeave);
-                    }
-                    return None;
-                }
-                self.pane.pointer = inset.pointer(position.x, position.y, scale);
-                self.pane.pointer_seen = true;
-                let (x, y) = self.pane.pointer;
-                Event::PointerMove { x, y }
-            }
-            WindowEvent::CursorLeft { .. } => {
-                self.pane.pointer_seen = false;
-                if std::mem::take(&mut self.pane.pointer_out) {
-                    // Moving onto the margin already said PointerLeave.
-                    return None;
-                }
-                self.pane.cursor.forget();
-                Event::PointerLeave
-            }
-            // A press on the margin, or the release of one ([`Swallowed::drops`]). A press
-            // passed on (an edge resize included) forgets a dropped press of its button. A
-            // button the toolkit has no name for goes on to the next arm, which drops it.
-            WindowEvent::MouseInput {
-                state, button: b, ..
-            } if button(b).is_some_and(|b| {
-                self.pane
-                    .swallowed
-                    .drops(self.pane.pointer_out, state.is_pressed(), b)
-            }) =>
-            {
-                return None;
-            }
-            WindowEvent::MouseWheel { .. } if self.pane.pointer_out => return None,
-            WindowEvent::MouseInput {
-                state, button: b, ..
-            } => {
-                let b = button(b)?;
-                let (x, y) = self.pane.pointer;
-                match state {
-                    ElementState::Pressed => {
-                        if b == Button::Left
-                            && let Some(dir) = self.edge(self.pane.pointer)
-                        {
-                            let _ = window.drag_resize_window(dir);
-                            return None;
-                        }
-                        let slop = click_slop(self.pane.double_click_size, scale);
-                        let clicks = count_press(
-                            &mut self.pane.clicks,
-                            &mut self.pane.st.forget_click,
-                            now,
-                            (x, y),
-                            b,
-                            self.pane.double_click,
-                            slop,
-                        );
-                        self.pane.held.press(b);
-                        Event::Press {
-                            x,
-                            y,
-                            button: b,
-                            clicks,
-                        }
-                    }
-                    ElementState::Released => {
-                        self.pane.held.release(b);
-                        Event::Release { x, y, button: b }
-                    }
-                }
-            }
-            WindowEvent::MouseWheel { delta, .. } => wheel(delta, scale, self.pane.st.mods.shift),
-            // Native children can forward input to the parent.
-            // Check the native owner now, since ChildFocus may settle later in this turn.
-            #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
-            WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_)
-                if self.pane.st.children.focused().is_some() =>
-            {
-                return None;
-            }
-            WindowEvent::KeyboardInput {
-                event,
-                is_synthetic: false,
-                ..
-            } if event.state.is_pressed() => key(
-                &event.logical_key,
-                self.pane.st.mods,
-                event.text.as_deref(),
-                event.repeat,
-            ),
-            WindowEvent::Ime(ime) => return self.pane.st.ime.event(ime),
-            WindowEvent::DroppedFile(path) if self.pane.config.file_drop_points => {
-                // Kept until the turn ends; the point is read for the first file only.
-                #[cfg(windows)]
-                let handle = hwnd(&window);
-                #[cfg(not(windows))]
-                let handle = None;
-                self.pane
-                    .drops
-                    .push(path, || read_point(handle, f64::from(scale)));
-                return None;
-            }
-            event => return file_event(event),
-        })
-    }
-}
-
-/// A file dragged from the system as the toolkit's event; `None` for every other event.
-pub(super) fn file_event(event: WindowEvent) -> Option<Event> {
-    match event {
-        WindowEvent::HoveredFile(path) => Some(Event::FileHovered(path)),
-        WindowEvent::HoveredFileCancelled => Some(Event::FileHoverCancelled),
-        WindowEvent::DroppedFile(path) => Some(Event::FileDropped(path)),
-        _ => None,
     }
 }
 
