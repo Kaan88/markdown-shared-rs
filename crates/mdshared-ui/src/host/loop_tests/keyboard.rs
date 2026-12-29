@@ -69,9 +69,20 @@ fn a_dialog_closed_from_the_one_over_it_leaves_the_keyboard_to_the_owner_that_st
         let b = r.open(titled("B").modal_to(ONE));
         let c = r.open(titled("C").modal_to(b));
         let owner = r.hwnd(ONE);
-        answer(r, c, move |cx| {
-            cx.close_window(b);
+        assert_eq!(system::active(), r.hwnd(c), "the person works in it");
+        // Read when the host has done its part and before the two are destroyed, which winit does
+        // by a message: the system then picks a window by itself, and may pick the right one.
+        let given = r.on(move |host, el| {
+            host.with(el, c, |t| {
+                t.call(Instant::now(), |_, cx| {
+                    cx.close_window(b);
+                });
+            });
+            host.settle(el);
+            system::active()
         });
+        assert_eq!(given, owner, "the host gives it to the owner");
+        r.settle();
         assert_eq!(r.cx(ONE, |cx| cx.windows()), [ONE]);
         assert!(system::enabled(owner));
         assert_eq!(system::active(), owner);
