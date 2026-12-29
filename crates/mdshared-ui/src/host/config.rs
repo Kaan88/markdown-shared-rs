@@ -3,8 +3,6 @@
 //!
 //! Deliberately not here: the making itself (`pane.rs`).
 
-use std::borrow::Cow;
-
 // The doc comments link to these.
 #[cfg(feature = "layers")]
 #[allow(unused_imports)]
@@ -44,7 +42,7 @@ pub struct Config {
     pub(super) activate: bool,
     pub(super) escape_closes: Option<bool>,
     pub(super) open_at: Option<OpenAt>,
-    pub(super) window_icon: Option<Cow<'static, [u8]>>,
+    pub(super) window_icon: Option<winit::window::Icon>,
     #[cfg(feature = "layers")]
     pub(super) layers: bool,
     #[cfg(feature = "layers")]
@@ -229,10 +227,12 @@ impl Config {
     /// A PNG for this window's own icon on Windows (title bar, Alt+Tab, taskbar) and X11, in
     /// place of the program's. [`icon_png`](Self::icon_png) stays X11's alone.
     ///
-    /// The bytes may be the program's own (`include_bytes!`) or made while it runs (a `Vec<u8>`:
-    /// the icon of the file a window is about).
-    pub fn window_icon(mut self, png: impl Into<Cow<'static, [u8]>>) -> Config {
-        self.window_icon = Some(png.into());
+    /// The bytes may be the program's own (`include_bytes!`) or made while it runs (the icon of the
+    /// file a window is about). They are decoded here, so that a program that never asks for an
+    /// icon does not carry the decoder. A picture that does not decode is left out.
+    pub fn window_icon(mut self, png: &[u8]) -> Config {
+        self.window_icon = mdshared_text::decode_png_rgba(png)
+            .and_then(|(rgba, w, h)| winit::window::Icon::from_rgba(rgba, w, h).ok());
         self
     }
 

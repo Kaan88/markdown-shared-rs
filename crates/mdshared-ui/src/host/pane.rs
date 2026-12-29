@@ -386,14 +386,11 @@ fn attributes(config: &Config) -> winit::window::WindowAttributes {
 }
 
 /// The window's own icon ([`Config::window_icon`]) on Windows (title bar, Alt+Tab, taskbar) and
-/// X11. A picture that does not decode is left out.
+/// X11.
 fn with_icon(
     attrs: winit::window::WindowAttributes,
-    png: Option<&[u8]>,
+    icon: Option<winit::window::Icon>,
 ) -> winit::window::WindowAttributes {
-    let icon = png
-        .and_then(mdshared_text::decode_png_rgba)
-        .and_then(|(rgba, w, h)| winit::window::Icon::from_rgba(rgba, w, h).ok());
     let Some(icon) = icon else {
         return attrs;
     };
@@ -484,7 +481,7 @@ pub(super) fn open<M: Send + 'static>(
         None => attrs,
     };
     let attrs = window::identify(attrs, &c.app_id, c.icon_png);
-    let attrs = with_icon(attrs, c.window_icon.as_deref());
+    let attrs = with_icon(attrs, c.window_icon.clone());
     // Linux with `host-shadow`: transparent and grown by the margin on the client route.
     let asked = attrs.inner_size;
     let attrs = HostShadow::prepare(attrs, c.corners, c.native_children, o.gtk, el);
@@ -697,9 +694,21 @@ mod tests {
 
     #[test]
     fn an_icon_that_is_no_picture_is_left_out() {
-        let attrs = with_icon(Window::default_attributes(), Some(b"not a png"));
-        assert!(attrs.window_icon.is_none());
-        let attrs = with_icon(Window::default_attributes(), None);
-        assert!(attrs.window_icon.is_none());
+        let made = |config: Config| with_icon(Window::default_attributes(), config.window_icon);
+        let broken = made(Config::new("a").window_icon(b"not a png"));
+        assert!(broken.window_icon.is_none());
+        assert!(made(Config::new("a")).window_icon.is_none());
+        // One made while the program runs.
+        let mut picture = Bitmap::new(16, 16);
+        picture.pixels.fill(200);
+        let file = std::env::temp_dir().join(format!("mdshared-icon-{}.png", std::process::id()));
+        picture.write_png(&file).unwrap();
+        let bytes: Vec<u8> = std::fs::read(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert!(
+            made(Config::new("a").window_icon(&bytes))
+                .window_icon
+                .is_some()
+        );
     }
 }
