@@ -582,24 +582,38 @@ fn the_other_windows_deadlines_come_while_one_is_held_by_its_frame() {
     plain(|r| {
         let two = r.open(titled("two"));
         let h = r.hwnd(ONE);
-        r.cx(two, |cx| {
-            cx.timer_at("a", Instant::now() + Duration::from_millis(40));
-            cx.timer_at("b", Instant::now() + Duration::from_millis(80));
-        });
-        r.log();
-        // Not only that they come: that they come in time, inside the hold.
+        // Not only that they come: that they come inside the hold, which lasts until they have.
         let seen = Rc::new(RefCell::new(Vec::new()));
         let to = seen.clone();
         r.host().app.on_timer = Some(Box::new(move |_, name| {
             to.borrow_mut().push((name, system::holding()));
         }));
-        platform::owner::MOVING.set(true);
-        system::hold_frame(h, Duration::from_millis(400));
-        // One turn: the whole of the hold is inside it.
-        let begun = Instant::now();
-        r.pump(Duration::from_millis(20));
-        assert!(begun.elapsed() >= Duration::from_millis(400));
-        platform::owner::MOVING.set(false);
+        for attempt in 1.. {
+            assert!(
+                attempt <= 50,
+                "the hold never began before the timers were due"
+            );
+            seen.borrow_mut().clear();
+            r.log();
+            let due = Instant::now() + Duration::from_millis(50 * attempt);
+            r.cx(two, move |cx| {
+                cx.timer_at("a", due);
+                cx.timer_at("b", due + Duration::from_millis(40));
+            });
+            platform::owner::MOVING.set(true);
+            let both = seen.clone();
+            system::hold_frame(h, move || both.borrow().len() == 2);
+            // One turn: the whole of the hold is inside it.
+            r.until("the hold", |_| system::hold_began().is_some());
+            platform::owner::MOVING.set(false);
+            if system::hold_began().is_some_and(|began| began < due) {
+                break;
+            }
+            // On a machine this busy the timers did not have to wait for the hold: once more,
+            // with more time.
+            let both = seen.clone();
+            r.until("both timers", move |_| both.borrow().len() == 2);
+        }
         let timer = |n: &str| (two, Said::Timer(n.into()));
         assert_eq!(r.log(), [timer("a"), timer("b")]);
         assert_eq!(*seen.borrow(), [("a".into(), true), ("b".into(), true)]);

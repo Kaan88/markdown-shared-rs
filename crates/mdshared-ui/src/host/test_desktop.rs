@@ -8,7 +8,7 @@
 //! Deliberately not here: the loop and the application of the tests (`loop_tests.rs`), which need
 //! no system call of their own.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ptr::null;
 use std::time::{Duration, Instant};
 
@@ -152,8 +152,12 @@ pub(super) fn titles() -> Vec<String> {
 const HOLD: u32 = WM_APP + 77;
 
 thread_local! {
-    /// The procedure in front of which `hold_frame` put its own, and how long its loop runs.
-    static HELD: Cell<(isize, Duration)> = const { Cell::new((0, Duration::ZERO)) };
+    /// The procedure in front of which `hold_frame` put its own.
+    static HELD: Cell<isize> = const { Cell::new(0) };
+    /// What the person who holds the frame waits for.
+    static UNTIL: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+    /// When the loop of `hold_frame` began last.
+    static BEGAN: Cell<Option<Instant>> = const { Cell::new(None) };
     /// The loop of `hold_frame` runs now.
     static HOLDING: Cell<bool> = const { Cell::new(false) };
 }
@@ -163,17 +167,24 @@ pub(super) fn holding() -> bool {
     HOLDING.get()
 }
 
-/// Has the window behave for `long` as while a person holds its frame without moving it: its
-/// procedure runs a message loop of its own, begun with `WM_ENTERSIZEMOVE` and ended with
-/// `WM_EXITSIZEMOVE`. It begins with the thread's next message, outside every call of the host's,
-/// as the real one does.
-pub(super) fn hold_frame(h: isize, long: Duration) {
+/// When the loop that [`hold_frame`] asked for began; `None` when it has not.
+pub(super) fn hold_began() -> Option<Instant> {
+    BEGAN.get()
+}
+
+/// Has the window behave as while a person holds its frame without moving it, until `until` says
+/// so (ten seconds at most): its procedure runs a message loop of its own, begun with
+/// `WM_ENTERSIZEMOVE` and ended with `WM_EXITSIZEMOVE`. It begins with the thread's next message,
+/// outside every call of the host's, as the real one does.
+pub(super) fn hold_frame(h: isize, until: impl Fn() -> bool + 'static) {
     let window = h as HWND;
+    BEGAN.set(None);
+    UNTIL.set(Some(Box::new(until)));
     // SAFETY: a window of this thread; `hold_procedure` has a window procedure's signature and passes
     // every message but its own on to the procedure it replaced, which it puts back.
     unsafe {
         let prev = GetWindowLongPtrW(window, GWLP_WNDPROC);
-        HELD.set((prev, long));
+        HELD.set(prev);
         SetWindowLongPtrW(
             window,
             GWLP_WNDPROC,
@@ -189,7 +200,7 @@ unsafe extern "system" fn hold_procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let (prev, long) = HELD.get();
+    let prev = HELD.get();
     if msg != HOLD {
         // SAFETY: `prev` is the procedure `hold_frame` read from this window.
         return unsafe {
@@ -207,18 +218,20 @@ unsafe extern "system" fn hold_procedure(
         SetWindowLongPtrW(h, GWLP_WNDPROC, prev);
         SendMessageW(h, WM_ENTERSIZEMOVE, 0, 0);
     }
+    let until = UNTIL.take().unwrap_or_else(|| Box::new(|| true));
+    BEGAN.set(Some(Instant::now()));
     HOLDING.set(true);
-    pump_for(long);
+    pump_until(&*until);
     HOLDING.set(false);
     // SAFETY: a message without pointers.
     unsafe { SendMessageW(h, WM_EXITSIZEMOVE, 0, 0) };
     0
 }
 
-/// Handles this thread's messages for `long`, as the system's own loops do.
-fn pump_for(long: Duration) {
-    let end = Instant::now() + long;
-    while Instant::now() < end {
+/// Handles this thread's messages until `until`, as the system's own loops do.
+fn pump_until(until: &dyn Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !until() && Instant::now() < end {
         // SAFETY: `msg` is live; the messages are this thread's own.
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
