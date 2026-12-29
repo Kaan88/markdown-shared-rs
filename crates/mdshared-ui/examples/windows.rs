@@ -43,6 +43,8 @@ enum Msg {
     Progress(f32),
     /// The tray icon was clicked, if this example had one.
     ComeBack,
+    /// The time of `--seconds` is up.
+    End,
 }
 
 /// What a button does.
@@ -246,7 +248,12 @@ impl App for Downloads {
         self.main = Some(cx.window_key());
         let now = cx.now();
         if let Some(s) = self.seconds {
-            cx.timer_at("end", now + Duration::from_secs(s));
+            // Not a timer of this window, which would go with it: a message to the application.
+            let proxy = cx.proxy();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(s));
+                proxy.send(Msg::End);
+            });
         }
         if self.script {
             for (n, step) in SCRIPT.iter().enumerate() {
@@ -262,14 +269,6 @@ impl App for Downloads {
     }
 
     fn timer_fired(&mut self, cx: &mut Cx<'_, Msg>, name: &str) {
-        if name == "end" {
-            println!("end after {} frames", self.frames);
-            if let Some(then) = self.frames_when_ready {
-                println!("{} of them while idle", self.frames - then);
-            }
-            cx.exit();
-            return;
-        }
         if name == "ready" {
             self.frames_when_ready = Some(self.frames);
             println!("ready");
@@ -340,6 +339,13 @@ impl App for Downloads {
                 *done = to;
                 cx.request_redraw_all();
                 cx.accessibility_changed();
+            }
+            Msg::End => {
+                println!("end after {} frames", self.frames);
+                if let Some(then) = self.frames_when_ready {
+                    println!("{} of them while idle", self.frames - then);
+                }
+                cx.exit();
             }
             // No window is open, so this comes with `WindowKey::NONE`; opening one works. No
             // `Event::Theme` came meanwhile either: the mode is read again.
