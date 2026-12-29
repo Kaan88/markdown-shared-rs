@@ -389,6 +389,12 @@ impl<A: App> Turn<'_, A> {
             window.set_visible(true)
         });
         self.pane.st.on_screen = true;
+        // winit shows a window made without the keyboard without giving it one every time, not only
+        // the first. Shown again by the application it is a window like any other. Before the
+        // keyboard is read below.
+        if cfg!(windows) && assume_active && !first && !self.pane.config.activate {
+            self.activate();
+        }
         self.present_all(now);
         let win = &self.pane.win;
         let has = win.window.has_focus();

@@ -454,6 +454,51 @@ fn a_window_that_opens_by_itself_leaves_the_keyboard_where_it_is() {
 }
 
 #[test]
+fn a_window_that_opened_by_itself_has_the_keyboard_when_it_is_shown_again() {
+    plain(|r| {
+        let one = r.hwnd(ONE);
+        let two = r.open(titled("file.zip").activate(false));
+        let h = r.hwnd(two);
+        assert_eq!(system::active(), one);
+        for _ in 0..2 {
+            r.cx(two, |cx| cx.hide_window());
+            system::activate(one);
+            r.settle();
+            r.cx(ONE, move |cx| {
+                cx.with_window(two, |cx| cx.show_window());
+            });
+            r.settle();
+            assert!(system::visible(h));
+            assert_eq!(system::active(), h);
+        }
+        // Hidden before it was ever seen: the later show is its first, and leaves the keyboard.
+        system::activate(one);
+        let three = r
+            .cx(ONE, |cx| {
+                let key = cx.open_window(titled("three").activate(false))?;
+                cx.with_window(key, |cx| cx.hide_window());
+                Ok::<_, OpenError>(key)
+            })
+            .unwrap();
+        r.settle();
+        r.cx(three, |cx| cx.show_window());
+        r.settle();
+        let h = r.hwnd(three);
+        assert!(system::visible(h));
+        assert_eq!(system::active(), one);
+        // One in the background never takes it.
+        let quiet = r.open(titled("four").activate(false).background(true));
+        r.cx(quiet, |cx| cx.hide_window());
+        r.settle();
+        r.cx(quiet, |cx| cx.show_window());
+        r.settle();
+        let h = r.hwnd(quiet);
+        assert!(system::visible(h));
+        assert_eq!(system::active(), one);
+    });
+}
+
+#[test]
 fn an_owned_window_minimized_and_then_asked_forward_is_seen() {
     plain(|r| {
         let two = r.open(titled("two").owned_by(ONE));
