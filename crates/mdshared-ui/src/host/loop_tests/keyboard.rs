@@ -1,0 +1,361 @@
+//! Which window has the keyboard after another one closed, was hidden or came back, and that
+//! nothing the application hid or minimized comes back by it.
+
+use super::*;
+
+/// What a person does who presses "Yes" in the dialog `key`: `f`, in a call that came with it.
+fn answer(r: &mut Real, key: WindowKey, f: impl FnOnce(&mut Cx<'_, Job>) + 'static) {
+    assert_eq!(system::active(), r.hwnd(key), "the person works in it");
+    r.cx(key, f);
+    r.settle();
+}
+
+#[test]
+fn a_dialog_that_closes_gives_the_keyboard_back_to_its_owner() {
+    plain(|r| {
+        let dialog = r.open(titled("two").modal_to(ONE));
+        let owner = r.hwnd(ONE);
+        answer(r, dialog, move |cx| {
+            cx.close_window(dialog);
+        });
+        assert!(system::enabled(owner));
+        assert_eq!(system::active(), owner);
+    });
+}
+
+#[test]
+fn an_owner_hidden_by_the_dialog_that_closes_stays_hidden() {
+    plain(|r| {
+        let dialog = r.open(titled("Keep running in the tray?").modal_to(ONE));
+        let owner = r.hwnd(ONE);
+        r.log();
+        answer(r, dialog, move |cx| {
+            cx.with_window(ONE, |cx| cx.hide_window());
+            cx.close_window(dialog);
+        });
+        assert!(!system::visible(owner), "it came back");
+        assert_ne!(system::active(), owner, "keys would go to a hidden window");
+        assert!(r.cx(ONE, |cx| cx.hidden()));
+        assert!(system::enabled(owner), "ready for when it is shown");
+        assert_eq!(count(&r.log_of(ONE), &Said::Drew), 0);
+        // Shown again by the application it is there, and takes input.
+        r.cx(ONE, |cx| cx.show_window());
+        r.settle();
+        assert!(system::visible(owner));
+        assert_eq!(system::active(), owner);
+    });
+}
+
+#[test]
+fn an_owner_minimized_while_its_dialog_closes_stays_minimized() {
+    plain(|r| {
+        let dialog = r.open(titled("two").modal_to(ONE));
+        let owner = r.hwnd(ONE);
+        answer(r, dialog, move |cx| {
+            cx.with_window(ONE, |cx| cx.minimize());
+            cx.close_window(dialog);
+        });
+        assert!(system::minimized(owner));
+        assert!(system::enabled(owner));
+        system::restore(owner);
+        r.settle();
+        assert!(!system::minimized(owner) && system::visible(owner));
+    });
+}
+
+#[test]
+fn a_dialog_closed_from_the_one_over_it_leaves_the_keyboard_to_the_owner_that_stays() {
+    plain(|r| {
+        let b = r.open(titled("B").modal_to(ONE));
+        let c = r.open(titled("C").modal_to(b));
+        let owner = r.hwnd(ONE);
+        answer(r, c, move |cx| {
+            cx.close_window(b);
+        });
+        assert_eq!(r.cx(ONE, |cx| cx.windows()), [ONE]);
+        assert!(system::enabled(owner));
+        assert_eq!(system::active(), owner);
+        // The same with the nearest owner that stays hidden: nothing comes back.
+        let b = r.open(titled("B").modal_to(ONE));
+        let c = r.open(titled("C").modal_to(b));
+        answer(r, c, move |cx| {
+            cx.with_window(ONE, |cx| cx.hide_window());
+            cx.close_window(b);
+        });
+        assert!(!system::visible(owner));
+    });
+}
+
+#[test]
+fn a_dialog_that_closes_behind_another_window_takes_the_keyboard_from_nobody() {
+    plain(|r| {
+        let dialog = r.open(titled("two").modal_to(ONE));
+        let free = r.open(titled("three"));
+        let other = r.hwnd(free);
+        assert_eq!(system::active(), other);
+        r.cx(free, move |cx| cx.close_window(dialog));
+        r.settle();
+        assert_eq!(system::active(), other);
+    });
+}
+
+#[test]
+fn a_dialog_that_takes_the_place_of_another_has_the_keyboard() {
+    plain(|r| {
+        let first = r.open(titled("step 1").modal_to(ONE));
+        r.log();
+        answer(r, first, move |cx| {
+            cx.open_window(titled("step 2").modal_to(ONE)).unwrap();
+            cx.close_window(first);
+        });
+        let second = WindowKey(3);
+        let (owner, h) = (r.hwnd(ONE), r.hwnd(second));
+        assert!(system::visible(h) && !system::enabled(owner));
+        assert_eq!(system::active(), h);
+    });
+}
+
+#[test]
+fn a_dialog_that_closes_beside_another_one_leaves_the_keyboard_to_that_one() {
+    plain(|r| {
+        let first = r.open(titled("first").modal_to(ONE));
+        let second = r.open(titled("second").modal_to(ONE));
+        r.log();
+        answer(r, second, move |cx| {
+            cx.close_window(second);
+        });
+        assert_eq!(system::active(), r.hwnd(first));
+        let owner = r.hwnd(ONE);
+        assert!(!system::enabled(owner));
+        // Not by way of the owner, which would light up for a moment.
+        let log = r.log_of(ONE);
+        assert_eq!(count(&log, &Said::Told(Event::Focus(true))), 0, "{log:?}");
+    });
+}
+
+#[test]
+fn a_dialog_the_application_hides_gives_the_keyboard_to_its_owner() {
+    plain(|r| {
+        let dialog = r.open(titled("two").modal_to(ONE));
+        let (owner, h) = (r.hwnd(ONE), r.hwnd(dialog));
+        answer(r, dialog, |cx| cx.hide_window());
+        assert!(system::enabled(owner) && !system::visible(h));
+        assert_eq!(system::active(), owner);
+        // Both hidden, in either order: neither comes back.
+        r.cx(dialog, |cx| cx.show_window());
+        r.settle();
+        answer(r, dialog, |cx| {
+            cx.hide_window();
+            cx.with_window(ONE, |cx| cx.hide_window());
+        });
+        assert!(!system::visible(owner) && !system::visible(h));
+    });
+}
+
+#[test]
+fn a_window_that_comes_back_with_its_owner_leaves_the_keyboard_to_it() {
+    plain(|r| {
+        let tool = r.open(titled("tool").owned_by(ONE));
+        let owner = r.hwnd(ONE);
+        r.cx(ONE, |cx| cx.hide_window());
+        r.settle();
+        r.cx(ONE, |cx| cx.show_window());
+        r.settle();
+        let h = r.hwnd(tool);
+        assert!(system::visible(owner) && system::visible(h));
+        assert_eq!(system::active(), owner);
+        // A dialog over it is the one to go on in.
+        let dialog = r.open(titled("dialog").modal_to(ONE));
+        r.cx(ONE, |cx| cx.hide_window());
+        r.settle();
+        r.cx(ONE, |cx| cx.show_window());
+        r.settle();
+        assert_eq!(system::active(), r.hwnd(dialog));
+    });
+}
+
+#[test]
+fn a_window_brought_forward_is_seen_with_its_owners_and_has_the_keyboard() {
+    plain(|r| {
+        let two = r.open(titled("two").owned_by(ONE));
+        let (owner, h) = (r.hwnd(ONE), r.hwnd(two));
+        for away in [(|cx| cx.hide_window()) as fn(&mut Cx<'_, Job>), |cx| {
+            cx.minimize()
+        }] {
+            r.cx(ONE, away);
+            r.settle();
+            let free = r.open(titled("free"));
+            r.cx(free, move |cx| assert!(cx.bring_forward(two)));
+            r.settle();
+            assert!(system::visible(owner) && !system::minimized(owner));
+            assert!(system::visible(h));
+            assert_eq!(system::active(), h);
+            r.cx(ONE, move |cx| cx.close_window(free));
+            r.settle();
+        }
+    });
+}
+
+#[test]
+fn a_window_hidden_after_it_was_asked_forward_stays_hidden() {
+    plain(|r| {
+        let two = r.open(titled("two"));
+        r.cx(two, |cx| {
+            cx.bring_forward(ONE);
+            cx.with_window(ONE, |cx| cx.hide_window());
+        });
+        r.settle();
+        let h = r.hwnd(ONE);
+        assert!(!system::visible(h));
+    });
+}
+
+#[test]
+fn a_press_on_a_blocked_window_brings_its_dialog_and_shows_nothing_that_was_hidden() {
+    plain(|r| {
+        let dialog = r.open(titled("two").modal_to(ONE));
+        let free = r.open(titled("three"));
+        let (one, two) = (r.hwnd(ONE), r.hwnd(dialog));
+        assert_eq!(system::active(), r.hwnd(free));
+        r.event(ONE, press());
+        r.settle();
+        assert_eq!(system::active(), two);
+        // The press and the hide in one turn: the application's word is the later one.
+        r.on(move |host, el| {
+            host.with(el, ONE, |t| {
+                t.window_event(press());
+                t.call(Instant::now(), |_, cx| cx.hide_window());
+            });
+        });
+        r.settle();
+        assert!(!system::visible(one));
+        // One that was on its way when the application hid the window.
+        r.event(ONE, press());
+        r.settle();
+        assert!(!system::visible(one) && !system::visible(two));
+        assert!(r.cx(ONE, |cx| cx.hidden()));
+    });
+}
+
+#[test]
+fn a_dialog_shown_in_the_call_that_closes_another_is_the_one_to_go_on_in() {
+    plain(|r| {
+        let first = r.open(titled("first").modal_to(ONE).activate(false));
+        r.cx(first, |cx| cx.hide_window());
+        r.settle();
+        let second = r.open(titled("second").modal_to(ONE));
+        r.log();
+        answer(r, second, move |cx| {
+            cx.with_window(first, |cx| cx.show_window());
+            cx.close_window(second);
+        });
+        let (owner, h) = (r.hwnd(ONE), r.hwnd(first));
+        assert!(system::visible(h) && !system::enabled(owner));
+        assert_eq!(system::active(), h);
+        let log = r.log_of(ONE);
+        assert_eq!(count(&log, &Said::Told(Event::Focus(true))), 0, "{log:?}");
+    });
+}
+
+#[test]
+fn a_window_opened_by_a_dialog_that_hides_has_the_keyboard() {
+    plain(|r| {
+        let dialog = r.open(titled("two").modal_to(ONE));
+        answer(r, dialog, |cx| {
+            cx.hide_window();
+            cx.open_window(titled("three")).unwrap();
+        });
+        assert_eq!(system::active(), r.hwnd(WindowKey(3)));
+    });
+}
+
+#[test]
+fn a_dialog_shown_again_in_the_call_that_hid_it_still_blocks_its_owner() {
+    plain(|r| {
+        let dialog = r.open(titled("two").modal_to(ONE));
+        let (owner, h) = (r.hwnd(ONE), r.hwnd(dialog));
+        // From its own call, and from its owner's.
+        for from in [dialog, ONE] {
+            r.cx(from, move |cx| {
+                cx.with_window(dialog, |cx| {
+                    cx.hide_window();
+                    cx.show_window();
+                });
+            });
+            r.settle();
+            assert!(system::visible(h) && !system::enabled(owner));
+            assert!(r.pane(ONE).st.blocked);
+            assert_eq!(system::active(), h);
+        }
+    });
+}
+
+#[test]
+fn a_dialog_over_a_window_that_goes_with_its_own_owner_passes_the_keyboard_up() {
+    plain(|r| {
+        let list = r.open(titled("list").owned_by(ONE));
+        let dialog = r.open(titled("dialog").modal_to(list));
+        answer(r, dialog, move |cx| {
+            cx.with_window(list, |cx| cx.hide_window());
+        });
+        let h = r.hwnd(dialog);
+        assert!(!system::visible(h), "it went with its owner");
+        assert_eq!(system::active(), r.hwnd(ONE));
+    });
+}
+
+#[test]
+fn an_open_that_fails_leaves_its_owner_enabled_and_with_the_keyboard() {
+    plain(|r| {
+        let owner = r.hwnd(ONE);
+        for stage in [Stage::Window, Stage::Surface] {
+            r.cx(ONE, move |cx| {
+                FAIL_AT.set(Some(stage));
+                assert!(cx.open_window(titled("broken").modal_to(ONE)).is_err());
+            });
+            r.settle();
+            assert!(system::enabled(owner), "{stage:?}");
+            assert_eq!(system::active(), owner, "{stage:?}");
+        }
+    });
+}
+
+#[test]
+fn a_window_that_opens_by_itself_leaves_the_keyboard_where_it_is() {
+    plain(|r| {
+        let one = r.hwnd(ONE);
+        for _ in 0..3 {
+            let key = r.open(titled("file.zip").activate(false));
+            let h = r.hwnd(key);
+            assert!(system::visible(h));
+            assert_eq!(system::active(), one);
+            assert!(!r.pane(key).st.focused);
+            // Closing it changes nothing either.
+            r.cx(key, move |cx| cx.close_window(key));
+            r.settle();
+            assert_eq!(system::active(), one);
+        }
+    });
+}
+
+#[test]
+fn an_owned_window_minimized_and_then_asked_forward_is_seen() {
+    plain(|r| {
+        let two = r.open(titled("two").owned_by(ONE));
+        let (owner, h) = (r.hwnd(ONE), r.hwnd(two));
+        // The later word counts, whichever it is.
+        r.cx(two, move |cx| {
+            cx.minimize();
+            cx.bring_forward(two);
+        });
+        r.settle();
+        assert!(!system::minimized(owner) && system::visible(h));
+        assert_eq!(system::active(), h);
+        r.cx(two, move |cx| {
+            cx.bring_forward(two);
+            cx.minimize();
+        });
+        r.settle();
+        assert!(system::minimized(owner));
+    });
+}

@@ -256,18 +256,31 @@ impl<A: App> Host<A> {
             self.with(el, key, |t| t.link(now, blocked, away));
             return true;
         }
+        // Before a new window is shown, which has the keyboard from then on.
+        if let Some(key) = self.desk.next.take() {
+            let front = self.desk.book.front_of(key);
+            self.with(el, front, |t| t.activate());
+            return true;
+        }
         let fresh = self.desk.panes().find(|p| p.fresh).map(|p| p.st.key);
         if let Some(key) = fresh {
             self.with(el, key, |t| t.first_show(now));
             return true;
         }
-        if let Some(key) = self.desk.forward.take() {
+        if let Some(forward) = self.desk.forward.take() {
             // Its owners first, so that it does not come up over nothing; the modal window over
             // it, if there is one, is the one that is to be in front.
-            let front = self.desk.book.front_of(key);
+            let front = self.desk.book.front_of(forward.key);
             for k in self.desk.book.chain(front) {
-                self.with(el, k, |t| t.bring_forward(now, k == front));
+                self.with(el, k, |t| t.bring_back(now, forward.show));
             }
+            self.desk.raise = Some(front);
+            return true;
+        }
+        // Now that those that go with their owners are on the screen again: one that is not
+        // would have the keyboard unseen.
+        if let Some(key) = self.desk.raise.take() {
+            self.with(el, key, |t| t.activate());
             return true;
         }
         false
@@ -280,6 +293,18 @@ impl<A: App> Host<A> {
         if self.desk.book.len() < 2 && self.desk.panes().all(|p| !p.st.blocked) {
             return None;
         }
+        self.note_away();
+        let book = &self.desk.book;
+        self.desk
+            .panes()
+            .find(|p| {
+                book.blocked(p.st.key) != p.st.blocked || book.owner_away(p.st.key) != p.owner_away
+            })
+            .map(|p| p.st.key)
+    }
+
+    /// Writes into the book which windows are out of sight now.
+    fn note_away(&mut self) {
         let away: Vec<(WindowKey, Away)> = self
             .desk
             .panes()
@@ -297,25 +322,23 @@ impl<A: App> Host<A> {
         for (key, away) in away {
             self.desk.fonts_due |= self.desk.book.set_away(key, away);
         }
-        let book = &self.desk.book;
-        self.desk
-            .panes()
-            .find(|p| {
-                book.blocked(p.st.key) != p.st.blocked || book.owner_away(p.st.key) != p.owner_away
-            })
-            .map(|p| p.st.key)
     }
 
-    /// Closes the window `key` for good. Its owner is let go of first and given the keyboard if
-    /// this window had it: with the owner still disabled when the window goes, the system would
-    /// hand the keyboard to another application.
+    /// Closes the window `key` for good. The nearest owner that stays open is let go of first
+    /// and given the keyboard if this window had it: with that owner still disabled when the
+    /// window goes, the system would hand the keyboard to another application. The owner is not
+    /// shown and not restored for it: an application may close a dialog to go into the tray.
     fn close(&mut self, el: &ActiveEventLoop, key: WindowKey) {
         let now = Instant::now();
+        // As it is now: the call that asked for this may have hidden another dialog.
+        self.note_away();
         let front = self.with(el, key, |t| t.in_front()).unwrap_or(false);
-        let owner = self.desk.book.owner(key);
-        let pane = self.desk.take(key);
+        // Not the direct owner alone: closed from the dialog over it, that one goes next, and no
+        // longer has the keyboard to pass on.
+        let heir = self.desk.book.heir(key);
+        let pane = self.desk.part(key);
         self.desk.book.remove(key);
-        if let Some(owner) = owner.filter(|o| self.desk.book.is_open(*o)) {
+        if let Some(owner) = heir {
             let (blocked, away) = (
                 self.desk.book.blocked(owner),
                 self.desk.book.owner_away(owner),
@@ -324,7 +347,7 @@ impl<A: App> Host<A> {
             let next = self.desk.book.front_of(owner);
             self.with(el, owner, |t| t.link(now, blocked, away));
             if front {
-                self.with(el, next, |t| t.bring_forward(now, true));
+                self.with(el, next, |t| t.activate());
             }
         }
         if let Some(pane) = pane {

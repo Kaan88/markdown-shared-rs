@@ -54,6 +54,15 @@ pub(crate) fn move_begins() {
 pub(crate) fn in_front(hwnd: isize) -> bool {
     // SAFETY: no arguments; the answer may be null, which is no window's handle.
     let front = unsafe { GetForegroundWindow() };
+    #[cfg(test)]
+    let front = if front.is_null() {
+        // The desktop of the loop's tests is never shown and has no foreground window: the
+        // thread's active window is what would be it.
+        // SAFETY: no arguments; the answer may be null.
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() }
+    } else {
+        front
+    };
     hwnd != 0 && front as isize == hwnd
 }
 

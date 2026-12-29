@@ -28,6 +28,8 @@ use crate::keys::{KeyName, Mods};
 
 #[path = "loop_tests/closing.rs"]
 mod closing;
+#[path = "loop_tests/keyboard.rs"]
+mod keyboard;
 #[path = "loop_tests/opening.rs"]
 mod opening;
 #[path = "loop_tests/owners.rs"]
@@ -386,7 +388,7 @@ impl Drop for Real<'_> {
                     host.desk.book.close(key);
                 }
                 host.settle(el);
-                if let Some(pane) = host.desk.take(WindowKey::NONE) {
+                if let Some(pane) = host.desk.part(WindowKey::NONE) {
                     host.leave(*pane);
                 }
             });

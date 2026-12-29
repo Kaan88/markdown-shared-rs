@@ -9,7 +9,10 @@
 //!
 //! Deliberately not here: the system's calls (`pane.rs`, `platform/owner.rs`) and the loop.
 
+use std::rc::Rc;
 use std::time::Instant;
+
+use winit::window::Window;
 
 use super::config::Inherited;
 use super::pane::Pane;
@@ -25,6 +28,19 @@ pub(super) enum Away {
     Minimized,
     /// Hidden by the application. The host takes the windows it owns off the screen with it.
     Hidden,
+}
+
+impl Away {
+    /// Whether the windows it owns are off the screen too. A minimized window takes them along
+    /// only where the system does that itself (`system`: Windows). Elsewhere they stay where they
+    /// are, and so go on: drawn, and taking input.
+    pub(super) fn takes_along(self, system: bool) -> bool {
+        match self {
+            Away::No => false,
+            Away::Minimized => system,
+            Away::Hidden => true,
+        }
+    }
 }
 
 /// One open window, as the book knows it.
@@ -117,6 +133,20 @@ impl Book {
         std::iter::successors(self.owner(key), |k| self.owner(*k))
     }
 
+    /// The nearest owner of `key` that stays open: the window to go on in when `key` closes. The
+    /// owners between may be closing with it.
+    pub(super) fn heir(&self, key: WindowKey) -> Option<WindowKey> {
+        self.owners(key).find(|o| self.is_open(*o))
+    }
+
+    /// The nearest owner of `key` that is in sight, for a window that goes off the screen.
+    pub(super) fn owner_in_sight(&self, key: WindowKey) -> Option<WindowKey> {
+        let seen = |o: &WindowKey| {
+            self.entry(*o).is_some_and(|e| e.away == Away::No) && self.owner_away(*o) == Away::No
+        };
+        self.owners(key).find(seen)
+    }
+
     /// `key` and its owners, the outermost first: the order they are brought back in.
     pub(super) fn chain(&self, key: WindowKey) -> Vec<WindowKey> {
         let mut chain: Vec<WindowKey> = std::iter::once(key).chain(self.owners(key)).collect();
@@ -194,6 +224,25 @@ pub(super) struct Leaving {
     pub(super) gone: bool,
 }
 
+/// What stays on the desk of a window that a call works in, for a call that needs the system's
+/// window of it meanwhile (as the owner of one that opens).
+struct Out {
+    key: WindowKey,
+    window: Rc<Window>,
+    margin: u32,
+    /// Let go of meanwhile ([`Desk::free`]).
+    freed: bool,
+}
+
+/// A window to bring in front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Forward {
+    pub(super) key: WindowKey,
+    /// The application asked: a window it hid is shown. Else a person pressed a blocked window,
+    /// which shows nothing the application hid.
+    pub(super) show: bool,
+}
+
 /// The windows between calls. The one a call works in is taken out for as long as it lasts
 /// ([`take`](Desk::take), [`put`](Desk::put)), so that the call can reach the others here.
 #[derive(Default)]
@@ -207,6 +256,8 @@ pub(super) struct Desk {
     /// ([`Cx::app_window`](super::Cx::app_window)). Never shown, not in the book, made when it is
     /// first needed.
     stand_in: Option<Box<Pane>>,
+    /// The windows that are taken out now.
+    out: Vec<Out>,
     /// What a window opened while none is open takes over: the first window's app id and
     /// background mode, and the dark mode set last.
     pub(super) kept: Inherited,
@@ -222,7 +273,13 @@ pub(super) struct Desk {
     /// The application draws its damage piece by piece.
     pub(super) collect: bool,
     /// The window to bring in front at the end of the call.
-    pub(super) forward: Option<WindowKey>,
+    pub(super) forward: Option<Forward>,
+    /// The window that was brought back and gets the keyboard once the others hang together with
+    /// it again.
+    pub(super) raise: Option<WindowKey>,
+    /// A window with the keyboard went off the screen, or one that came back with its owner took
+    /// it: this one, or the modal window over it, is to have it.
+    pub(super) next: Option<WindowKey>,
     /// The window to minimize at the end of the call: the outermost owner of the one that asked.
     pub(super) minimize: Option<WindowKey>,
     /// Closed, and the application not told yet.
@@ -245,6 +302,18 @@ impl Desk {
     /// Takes the window `key` out to work in it. `None` when it is not here: closed, or a call
     /// is at work in it already.
     pub(super) fn take(&mut self, key: WindowKey) -> Option<Box<Pane>> {
+        let pane = self.part(key)?;
+        self.out.push(Out {
+            key,
+            window: pane.win.window.clone(),
+            margin: pane.st.margin,
+            freed: false,
+        });
+        Some(pane)
+    }
+
+    /// Takes the window `key` out for good: it closes.
+    pub(super) fn part(&mut self, key: WindowKey) -> Option<Box<Pane>> {
         if key == WindowKey::NONE {
             return self.stand_in.take();
         }
@@ -253,8 +322,13 @@ impl Desk {
     }
 
     /// Puts a window back, or a new one in.
-    pub(super) fn put(&mut self, pane: Box<Pane>) {
+    pub(super) fn put(&mut self, mut pane: Box<Pane>) {
         let key = pane.st.key;
+        if let Some(i) = self.out.iter().position(|o| o.key == key)
+            && self.out.remove(i).freed
+        {
+            pane.st.blocked = false;
+        }
         if key == WindowKey::NONE {
             self.stand_in = Some(pane);
             return;
@@ -275,6 +349,48 @@ impl Desk {
 
     pub(super) fn stand_in(&self) -> Option<&Pane> {
         self.stand_in.as_deref()
+    }
+
+    /// The system's window of `key` and the shadow's margin around its content, also while a call
+    /// works in it; the stand-in's for [`WindowKey::NONE`].
+    pub(super) fn window(&self, key: WindowKey) -> Option<(&Window, u32)> {
+        let here = if key == WindowKey::NONE {
+            self.stand_in()
+        } else {
+            self.pane(key)
+        };
+        here.map(|p| (&*p.win.window, p.st.margin)).or_else(|| {
+            let out = self.out.iter().find(|o| o.key == key)?;
+            Some((&*out.window, out.margin))
+        })
+    }
+
+    /// Lets go of the window `key` at once, before the modal window over it leaves the screen: a
+    /// window with the keyboard that goes while its owner is disabled leaves the keyboard to
+    /// another application. The rest is the host's, when it finds that nothing blocks it.
+    pub(super) fn free(&mut self, key: WindowKey) {
+        #[cfg(windows)]
+        if let Some((window, _)) = self.window(key) {
+            use winit::platform::windows::WindowExtWindows;
+            window.set_enable(true);
+        }
+        if let Some(out) = self.out.iter_mut().find(|o| o.key == key) {
+            out.freed = true;
+        } else if let Some(pane) = self.panes.iter_mut().find(|p| p.st.key == key) {
+            pane.st.blocked = false;
+        }
+    }
+
+    /// The application hides or minimizes `key` now: it is not to come back by an earlier wish to
+    /// bring it, or a window it owns, in front.
+    pub(super) fn stay_away(&mut self, key: WindowKey) {
+        let book = &self.book;
+        if self
+            .forward
+            .is_some_and(|f| book.chain(f.key).contains(&key))
+        {
+            self.forward = None;
+        }
     }
 
     /// Whether another window that shares the font set `fonts` can be seen, so that its caches

@@ -69,6 +69,14 @@ pub(super) fn quietly<R>(background: bool, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Whether the person is working in this window: it, or a native child of it, has the keyboard.
+pub(super) fn in_front(w: &Window) -> bool {
+    #[cfg(windows)]
+    return hwnd(w).is_some_and(platform::owner::in_front);
+    #[cfg(not(windows))]
+    w.has_focus()
+}
+
 /// The dark title-bar mode and the corners (Windows; nothing elsewhere).
 pub(super) fn style(w: &Window, dark: bool, corners: Corners) {
     #[cfg(windows)]

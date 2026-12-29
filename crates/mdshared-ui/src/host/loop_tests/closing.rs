@@ -175,3 +175,45 @@ fn windows_that_open_windows_and_close_each_other_come_to_rest() {
         assert_eq!(log.last().map(|(_, s)| s), Some(&Said::NoneLeft));
     });
 }
+
+#[test]
+fn a_panic_caught_in_another_windows_call_leaves_that_window_open() {
+    plain(|r| {
+        let dialog = r.open(titled("two").modal_to(ONE));
+        r.cx(ONE, move |cx| {
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                cx.with_window(dialog, |_| std::panic::resume_unwind(Box::new("stop")))
+            }));
+            assert!(caught.is_err());
+            assert!(cx.is_open(dialog));
+            assert!(cx.with_window(dialog, |_| ()).is_some(), "it is lost");
+        });
+        r.settle();
+        r.cx(ONE, move |cx| cx.close_window(dialog));
+        r.settle();
+        let owner = r.hwnd(ONE);
+        assert!(system::enabled(owner));
+    });
+}
+
+#[test]
+fn the_window_for_a_second_launch_is_made_once_also_from_another_windows_call() {
+    staying(|r| {
+        r.cx(ONE, |cx| cx.close_window(ONE));
+        r.settle();
+        let same = r.on(|host, el| {
+            let mut same = false;
+            host.with_app(el, |t| {
+                t.call(Instant::now(), |_, cx| {
+                    let h = crate::host::run::hwnd(cx.app_window().unwrap());
+                    let two = cx.open_window(titled("two")).unwrap();
+                    let again =
+                        cx.with_window(two, |cx| crate::host::run::hwnd(cx.app_window().unwrap()));
+                    same = again == Some(h);
+                });
+            });
+            same
+        });
+        assert!(same, "a second one was made, and the first is gone");
+    });
+}

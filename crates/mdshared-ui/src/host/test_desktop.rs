@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, IsWindowEnabled};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DestroyWindow, DispatchMessageW, EnumThreadWindows, GW_OWNER, GWL_STYLE,
-    GWLP_WNDPROC, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsWindow,
+    GWLP_WNDPROC, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic, IsWindow,
     IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SW_MINIMIZE, SW_RESTORE,
     SendMessageW, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_APP, WM_CLOSE, WM_DPICHANGED,
     WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WNDPROC, WS_THICKFRAME,
@@ -54,6 +54,20 @@ pub(super) fn visible(h: isize) -> bool {
 pub(super) fn exists(h: isize) -> bool {
     // SAFETY: as in `enabled`.
     unsafe { IsWindow(h as HWND) != 0 }
+}
+
+pub(super) fn minimized(h: isize) -> bool {
+    // SAFETY: as in `enabled`.
+    unsafe { IsIconic(h as HWND) != 0 }
+}
+
+/// The window of this thread that has the keyboard, 0 for none. A desktop that is not shown has
+/// no foreground window, but each thread on it has an active one, which showing a window and
+/// `SetForegroundWindow` change as they change the foreground on a desktop that is shown. (A hide
+/// does not: on a shown desktop the system then activates another window.)
+pub(super) fn active() -> isize {
+    // SAFETY: no arguments; the answer may be null.
+    unsafe { GetActiveWindow() as isize }
 }
 
 /// The window's owner as the system knows it; 0 for none.

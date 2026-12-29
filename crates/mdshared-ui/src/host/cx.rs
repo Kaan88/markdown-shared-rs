@@ -250,6 +250,7 @@ impl<M: 'static> Cx<'_, M> {
             return;
         }
         if !self.st.vis.app_hidden() {
+            self.leave_owner();
             self.st.children.hide_parent(&mut self.st.vis);
             self.st.show = false;
             let window = self.window;
@@ -487,11 +488,13 @@ impl<M: 'static> Cx<'_, M> {
     /// activating the next window (`SW_SHOWMINNOACTIVE`), so the foreground stays where it was.
     ///
     /// A window with an owner has no taskbar button to come back from: its outermost owner is
-    /// minimized, and it goes off the screen with it.
+    /// minimized, and on Windows it goes off the screen with it. Elsewhere it stays where it is and
+    /// goes on working.
     pub fn minimize(&mut self) {
         if self.stands_in() {
             return;
         }
+        self.desk.stay_away(self.st.key);
         if self.st.owner.is_some() {
             self.desk.minimize = Some(self.desk.book.root(self.st.key));
             return;

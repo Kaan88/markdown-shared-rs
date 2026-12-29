@@ -11,8 +11,8 @@ use winit::window::Window;
 use super::Config;
 use super::config::Inherited;
 use super::cx::Cx;
-use super::desk::Desk;
-use super::pane::{self, Opening};
+use super::desk::{Away, Desk, Forward};
+use super::pane::{self, Opening, Pane};
 use super::windows::{OpenError, WindowKey};
 
 impl<M: Send + 'static> Cx<'_, M> {
@@ -22,8 +22,15 @@ impl<M: Send + 'static> Cx<'_, M> {
     ///
     /// The window exists when this returns, still hidden: put it in the application's books and
     /// set it up with [`with_window`](Cx::with_window) (a backdrop, a timer). Its first frame is
-    /// drawn and it is shown when the call this was asked in has returned. An application that
-    /// must come up behind what the person is doing says so ([`Config::activate`]).
+    /// drawn and it is shown when the call this was asked in has returned. One that opens by itself
+    /// while the person works elsewhere does not take the keyboard with
+    /// [`Config::activate`]`(false)`.
+    ///
+    /// **Over an owner that is hidden or minimized** ([`Config::owned_by`], [`Config::modal_to`])
+    /// it is shown only when the owner is seen again: a question asked in a dialog over a window in
+    /// the tray would wait there unseen. [`bring_forward`](Cx::bring_forward) with the new key
+    /// shows both, or the window is opened without an owner. (Off Windows a minimized owner does
+    /// not keep it back.)
     ///
     /// What `config` leaves unsaid is taken from the window this call came with: the fonts, the
     /// app id, the dark mode as it is now with whether it is kept ([`set_dark`](Cx::set_dark)),
@@ -66,25 +73,23 @@ impl<M: Send + 'static> Cx<'_, M> {
             self.st.fonts
         };
         let key = self.desk.book.next_key();
-        let owner = config.owner.and_then(|o| {
-            if o == self.st.key {
-                let window = self.window;
-                Some((window, super::cx::content_rect(window, self.st.margin)))
-            } else {
-                let p = self.desk.pane(o)?;
-                let window = &*p.win.window;
-                Some((window, super::cx::content_rect(window, p.st.margin)))
+        // Also one that a call further out is at work in (`Desk::window`): without the system's
+        // window of it the new one could lie behind the owner it blocks.
+        let owner = match config.owner {
+            Some(o) => {
+                let (window, margin) = self.desk.window(o).ok_or(OpenError::NoOwner)?;
+                Some((window, super::cx::content_rect(window, margin)))
             }
-        });
+            None => None,
+        };
         let modal = config.modal;
         let owned_by = config.owner;
         let opening = Opening {
             key,
             owner,
             fonts,
-
             collect: self.desk.collect,
-            gtk: false,
+            gtk: super::handler::gtk(self.desk),
         };
         let pane = pane::open(el, self.proxy, config, opening)?;
         self.desk.book.add(key, owned_by, modal);
@@ -110,7 +115,8 @@ impl<M: Send + 'static> Cx<'_, M> {
         if self.st.key == WindowKey::NONE {
             return Ok(self.window);
         }
-        if self.desk.stand_in().is_none() {
+        // Also while a call further out is at work in it.
+        if self.desk.window(WindowKey::NONE).is_none() {
             if self.desk.one_window {
                 return Err(OpenError::OneWindow);
             }
@@ -120,8 +126,8 @@ impl<M: Send + 'static> Cx<'_, M> {
             super::handler::stand_in(self.desk, fonts, el, self.proxy)?;
         }
         self.desk
-            .stand_in()
-            .map(|p| &*p.win.window)
+            .window(WindowKey::NONE)
+            .map(|(window, _)| window)
             .ok_or(OpenError::NotNow)
     }
 }
@@ -175,7 +181,11 @@ impl<M: 'static> Cx<'_, M> {
         if !self.desk.book.is_open(key) {
             return None;
         }
-        let mut pane = self.desk.take(key)?;
+        let mut lent = Lent {
+            pane: Some(self.desk.take(key)?),
+            desk: &mut *self.desk,
+        };
+        let pane = lent.pane.as_deref_mut()?;
         let r = f(&mut Cx {
             window: &pane.win.window,
             config: &pane.config,
@@ -186,13 +196,28 @@ impl<M: 'static> Cx<'_, M> {
             now: self.now,
             drawing: None,
             gfx: self.gfx.as_deref_mut(),
-            desk: &mut *self.desk,
+            desk: &mut *lent.desk,
             // `None` during a draw, so that no window is made then from this `Cx` either.
             el: self.el,
         });
-        pane.visited = true;
-        self.desk.put(pane);
         Some(r)
+    }
+
+    /// Before the application hides this window: an owner it blocked is free from here on, and is
+    /// given the keyboard if this window has it.
+    pub(super) fn leave_owner(&mut self) {
+        let key = self.st.key;
+        self.desk.stay_away(key);
+        let Some(owner) = self.st.owner else {
+            return;
+        };
+        if super::run::in_front(self.window) {
+            self.desk.next = Some(owner);
+        }
+        self.desk.fonts_due |= self.desk.book.set_away(key, Away::Hidden);
+        if !self.desk.book.blocked(owner) {
+            self.desk.free(owner);
+        }
     }
 
     /// Closes the window `key` when this call has returned, and before it every window it owns.
@@ -218,7 +243,12 @@ impl<M: 'static> Cx<'_, M> {
     pub fn bring_forward(&mut self, key: WindowKey) -> bool {
         let open = self.desk.book.is_open(key);
         if open {
-            self.desk.forward = Some(key);
+            self.desk.forward = Some(Forward { key, show: true });
+            // A `minimize` earlier in this call waits for its end when an owner is to go: the
+            // later word counts.
+            if self.desk.minimize == Some(self.desk.book.root(key)) {
+                self.desk.minimize = None;
+            }
         }
         open
     }
@@ -233,6 +263,23 @@ impl<M: 'static> Cx<'_, M> {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(super) fn has_company(&self) -> bool {
         desk_has_company(self.desk)
+    }
+}
+
+/// The window a [`Cx::with_window`] works in. It goes back on the desk also when the closure
+/// panics and the application catches that: lost, it would be gone from the screen while the book
+/// calls it open, and a modal one would block its owner for good.
+struct Lent<'a> {
+    desk: &'a mut Desk,
+    pane: Option<Box<Pane>>,
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        if let Some(mut pane) = self.pane.take() {
+            pane.visited = true;
+            self.desk.put(pane);
+        }
     }
 }
 

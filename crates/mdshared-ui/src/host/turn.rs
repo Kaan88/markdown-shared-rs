@@ -10,8 +10,8 @@ use std::time::Instant;
 use winit::event::{ElementState, Ime, WindowEvent};
 
 use super::cx::Cx;
-use super::desk::Away;
-use super::run::{Turn, can_hide, fire_due_timers, quietly};
+use super::desk::{Away, Forward};
+use super::run::{Turn, can_hide, fire_due_timers, in_front, quietly};
 use super::{App, Event};
 use crate::keys::KeyName;
 
@@ -124,10 +124,14 @@ impl<A: App> Turn<'_, A> {
             return;
         }
         self.pane.owner_away = owner_away;
-        let seen = self.pane.st.vis.set_owner_gone(owner_away != Away::No);
+        let gone = owner_away.takes_along(cfg!(windows));
+        let seen = self.pane.st.vis.set_owner_gone(gone);
         let on = self.pane.st.shown && !self.pane.st.vis.app_hidden();
         if owner_away == Away::Hidden && on && can_hide(&self.pane.win.window) {
             // The system hides owned windows with a minimized owner, not with a hidden one.
+            if self.in_front() {
+                self.desk.next = self.desk.book.owner_in_sight(self.pane.st.key);
+            }
             self.pane.st.children.cancel_covers();
             let window = &self.pane.win.window;
             quietly(self.pane.st.background, || window.set_visible(false));
@@ -135,31 +139,52 @@ impl<A: App> Turn<'_, A> {
             self.pane.st.focused = false;
             self.pane.put_away = true;
         }
-        if owner_away == Away::No {
+        if !gone {
             if seen {
                 self.pane.st.damage.all();
             }
             if std::mem::take(&mut self.pane.put_away) && !self.pane.st.vis.app_hidden() {
+                self.keep_front();
                 self.reveal(now, false);
             }
         }
         self.after();
     }
 
-    /// Brings the window back (shown, and not minimized) and, with `front`, in front with the
-    /// keyboard. In the background it is only brought back.
-    pub(super) fn bring_forward(&mut self, now: Instant, front: bool) {
-        if self.pane.st.vis.app_hidden() {
+    /// Before this window comes back on the screen with its owner, which the system takes for a
+    /// reason to give it the keyboard: an owner that has it keeps it (or the modal window over
+    /// the owner has it).
+    fn keep_front(&mut self) {
+        if self.desk.next.is_some() {
+            return;
+        }
+        let desk = &*self.desk;
+        let front = |k: &super::WindowKey| desk.window(*k).is_some_and(|(w, _)| in_front(w));
+        self.desk.next = desk.book.chain(self.pane.st.key).into_iter().rfind(front);
+    }
+
+    /// Brings the window back: not minimized and, with `show`, shown if the application hid it.
+    pub(super) fn bring_back(&mut self, now: Instant, show: bool) {
+        if show && self.pane.st.vis.app_hidden() {
             self.show(now);
         }
-        if self.pane.win.window.is_minimized() == Some(true) {
+        if !self.pane.st.vis.app_hidden() && self.pane.win.window.is_minimized() == Some(true) {
             // Only a minimized window: `restore` would also make a maximized one smaller.
             self.call(now, |_, cx| cx.restore());
         }
-        if !front || self.pane.st.background || self.pane.st.vis.gone() && !cfg!(windows) {
+    }
+
+    /// Puts the window in front with the keyboard, if it can be seen. It shows and restores
+    /// nothing: a window the application hid or a person minimized is left as it is, which is
+    /// what a dialog that closes wants of its owner. In the background it does nothing.
+    pub(super) fn activate(&mut self) {
+        let window = &self.pane.win.window;
+        let unseen = !self.pane.st.on_screen
+            || window.is_visible() == Some(false)
+            || window.is_minimized() == Some(true);
+        if self.closing() || self.pane.st.background || unseen {
             return;
         }
-        let window = &self.pane.win.window;
         #[cfg(windows)]
         if let Some(h) = super::run::hwnd(window)
             && !crate::platform::owner::in_front(h)
@@ -173,11 +198,7 @@ impl<A: App> Turn<'_, A> {
     /// Whether the person is working in this window: it, or a native child of it, has the
     /// keyboard.
     pub(super) fn in_front(&self) -> bool {
-        #[cfg(windows)]
-        return super::run::hwnd(&self.pane.win.window)
-            .is_some_and(crate::platform::owner::in_front);
-        #[cfg(not(windows))]
-        self.pane.win.window.has_focus()
+        in_front(&self.pane.win.window)
     }
 
     /// One event of the window.
@@ -203,7 +224,7 @@ impl<A: App> Turn<'_, A> {
                     WindowEvent::CloseRequested | WindowEvent::Focused(true)
                 )
             {
-                self.desk.forward = Some(key);
+                self.desk.forward = Some(Forward { key, show: false });
             }
             // Files held over the window since before, and let go of now: they are not taken, and
             // no cancel comes after a drop.

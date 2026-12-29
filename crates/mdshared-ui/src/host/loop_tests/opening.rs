@@ -241,6 +241,39 @@ fn a_first_window_below_the_usual_least_size_opens_as_before_unless_its_size_is_
     });
 }
 
+#[test]
+fn a_dialog_opened_through_another_window_has_the_owner_that_was_asked_for() {
+    plain(|r| {
+        r.cx(ONE, |cx| {
+            let to = winit::dpi::PhysicalPosition::new(200, 150);
+            cx.window().set_outer_position(to);
+        });
+        r.settle();
+        let free = r.open(titled("two").open_at(OpenAt::At { x: 0, y: 0 }));
+        // In the first window's own call, by way of the other one.
+        let dialog = r.cx(ONE, move |cx| {
+            cx.with_window(free, |cx| {
+                let config = titled("dialog").size(120.0, 80.0).modal_to(ONE);
+                cx.open_window(config).unwrap()
+            })
+            .unwrap()
+        });
+        r.settle();
+        let (one, h) = (r.hwnd(ONE), r.hwnd(dialog));
+        assert_eq!(system::owner(h), one, "it stays above the window it blocks");
+        assert!(!system::enabled(one));
+        let middle = |r: &mut Real, key| {
+            let c = r.cx(key, |cx| cx.content_rect()).expect("known on Windows");
+            (c.x + c.w as i32 / 2, c.y + c.h as i32 / 2)
+        };
+        let (a, b) = (middle(r, ONE), middle(r, dialog));
+        assert!(
+            (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1,
+            "{a:?} {b:?}"
+        );
+    });
+}
+
 /// Closes the first window of an application that stays, does `then` in a message that comes
 /// while no window is open, and answers the key it gives.
 fn reopened(r: &mut Real, then: fn(&mut Cx<'_, Job>) -> WindowKey) -> WindowKey {
@@ -313,6 +346,20 @@ fn a_window_opened_from_one_whose_mode_was_set_later_keeps_that_mode_too() {
         let three = r.open(titled("three"));
         let h = r.hwnd(three);
         assert_eq!(platform::title_theme::kept(h), Some(true));
+    });
+}
+
+#[test]
+fn a_window_opened_while_none_is_open_stays_in_the_background_with_the_first_one() {
+    real(titled("one").background(true), stays, |r| {
+        let two = reopened(r, |cx| {
+            assert!(cx.background());
+            cx.open_window(titled("two")).unwrap()
+        });
+        assert!(r.cx(two, |cx| cx.background()));
+        let h = r.hwnd(two);
+        assert!(system::visible(h));
+        assert_ne!(system::active(), h, "it took the keyboard");
     });
 }
 
