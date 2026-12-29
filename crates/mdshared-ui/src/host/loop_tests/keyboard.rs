@@ -251,6 +251,27 @@ fn a_window_brought_forward_is_seen_with_its_owners_and_has_the_keyboard() {
 }
 
 #[test]
+fn a_window_opened_over_a_minimized_owner_and_asked_forward_has_the_keyboard() {
+    plain(|r| {
+        let owner = r.hwnd(ONE);
+        for config in [titled("two").owned_by(ONE), titled("two").modal_to(ONE)] {
+            r.cx(ONE, |cx| cx.minimize());
+            r.settle();
+            let two = r.open(config);
+            let h = r.hwnd(two);
+            assert!(system::minimized(owner) && !system::visible(h), "it waits");
+            r.cx(two, move |cx| assert!(cx.bring_forward(two)));
+            r.settle();
+            assert!(system::visible(h) && !system::minimized(owner));
+            assert_eq!(system::active(), h);
+            r.cx(ONE, move |cx| cx.close_window(two));
+            r.settle();
+            assert_eq!(system::active(), owner);
+        }
+    });
+}
+
+#[test]
 fn a_window_hidden_after_it_was_asked_forward_stays_hidden() {
     plain(|r| {
         let two = r.open(titled("two"));

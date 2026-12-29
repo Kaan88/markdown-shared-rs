@@ -171,6 +171,9 @@ impl<A: App> Turn<'_, A> {
         if !self.pane.st.vis.app_hidden() && self.pane.win.window.is_minimized() == Some(true) {
             // Only a minimized window: `restore` would also make a maximized one smaller.
             self.call(now, |_, cx| cx.restore());
+            // The `Resized` that says so comes later. A window it owns, opened meanwhile, is to be
+            // on the screen before it is given the keyboard.
+            self.read_window();
         }
     }
 
