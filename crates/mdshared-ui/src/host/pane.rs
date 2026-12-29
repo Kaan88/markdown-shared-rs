@@ -102,6 +102,8 @@ pub(super) struct Pane {
     /// The surface's size, device px, when the host last read it: a different one at a redraw is
     /// a size the window took without a `Resized` ([`super::resize`]).
     pub(super) surface_read: (u32, u32),
+    /// Files are held over the window, as far as it was told.
+    pub(super) hovered: bool,
     /// The files of the drop that is arriving ([`Config::file_drop_points`]).
     pub(super) drops: DropBatch,
     #[cfg(all(feature = "a11y", windows))]
@@ -625,6 +627,7 @@ pub(super) fn open<M: Send + 'static>(
         outer_resize,
         requested: false,
         surface_read: (0, 0),
+        hovered: false,
         drops: DropBatch::default(),
         #[cfg(all(feature = "a11y", windows))]
         access,

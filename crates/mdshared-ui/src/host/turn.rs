@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, Ime, WindowEvent};
 
 use super::cx::Cx;
 use super::desk::Away;
@@ -28,12 +28,22 @@ pub(super) struct Worked {
 /// Whether `event` is something a person did to the window, which a window with a modal one
 /// over it is not told. Windows sends a disabled window none of the mouse and keys itself; the
 /// other systems do.
+///
+/// What only ends a thing begun before is told: files that leave the window, a composition that
+/// is committed, emptied or stopped. Kept back, the window would show a drop that is over, and
+/// lose what was typed.
 pub(super) fn is_input(event: &WindowEvent) -> bool {
+    if let WindowEvent::Ime(ime) = event {
+        return match ime {
+            Ime::Enabled => true,
+            Ime::Preedit(text, _) => !text.is_empty(),
+            Ime::Commit(_) | Ime::Disabled => false,
+        };
+    }
     matches!(
         event,
         WindowEvent::CloseRequested
             | WindowEvent::KeyboardInput { .. }
-            | WindowEvent::Ime(_)
             | WindowEvent::CursorMoved { .. }
             | WindowEvent::CursorEntered { .. }
             | WindowEvent::CursorLeft { .. }
@@ -47,7 +57,6 @@ pub(super) fn is_input(event: &WindowEvent) -> bool {
             | WindowEvent::RotationGesture { .. }
             | WindowEvent::DroppedFile(_)
             | WindowEvent::HoveredFile(_)
-            | WindowEvent::HoveredFileCancelled
     )
 }
 
@@ -196,9 +205,23 @@ impl<A: App> Turn<'_, A> {
             {
                 self.desk.forward = Some(key);
             }
+            // Files held over the window since before, and let go of now: they are not taken, and
+            // no cancel comes after a drop.
+            if matches!(event, WindowEvent::DroppedFile(_))
+                && std::mem::take(&mut self.pane.hovered)
+            {
+                self.tell(Instant::now(), Event::FileHoverCancelled);
+            }
             if is_input(&event) {
                 return;
             }
+        }
+        match event {
+            WindowEvent::HoveredFile(_) => self.pane.hovered = true,
+            WindowEvent::HoveredFileCancelled | WindowEvent::DroppedFile(_) => {
+                self.pane.hovered = false;
+            }
+            _ => {}
         }
         // A press in the window takes the keyboard back from a native child. With layers, a
         // press on a layer's content with nothing drawn over it is the content's, and does not.
@@ -405,7 +428,10 @@ mod tests {
         for input in [
             press,
             WindowEvent::CloseRequested,
-            WindowEvent::HoveredFileCancelled,
+            WindowEvent::HoveredFile("a".into()),
+            WindowEvent::DroppedFile("a".into()),
+            WindowEvent::Ime(Ime::Enabled),
+            WindowEvent::Ime(Ime::Preedit("a".into(), None)),
             WindowEvent::CursorLeft {
                 device_id: DeviceId::dummy(),
             },
@@ -421,6 +447,11 @@ mod tests {
             WindowEvent::Resized(winit::dpi::PhysicalSize::new(3, 4)),
             WindowEvent::Moved(winit::dpi::PhysicalPosition::new(3, 4)),
             WindowEvent::Destroyed,
+            // What ends a thing a person began before.
+            WindowEvent::HoveredFileCancelled,
+            WindowEvent::Ime(Ime::Preedit(String::new(), None)),
+            WindowEvent::Ime(Ime::Commit("a".into())),
+            WindowEvent::Ime(Ime::Disabled),
         ] {
             assert!(!is_input(&system), "{system:?}");
         }

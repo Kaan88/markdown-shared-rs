@@ -160,3 +160,56 @@ fn an_owned_window_goes_and_comes_with_an_owner_the_application_hides() {
         r.cx(ONE, |cx| assert!(!cx.bring_forward(WindowKey(99))));
     });
 }
+
+#[test]
+fn a_dialog_ends_what_was_under_way_in_its_owner() {
+    use winit::event::Ime;
+    plain(|r| {
+        r.cx(ONE, |cx| {
+            cx.set_ime_focus(Some(Rect::new(5.0, 5.0, 1.0, 15.0)));
+        });
+        let file = std::path::PathBuf::from("a.zip");
+        let preedit = |text: &str| WindowEvent::Ime(Ime::Preedit(text.into(), None));
+        r.event(ONE, preedit("ka"));
+        r.event(ONE, WindowEvent::HoveredFile(file.clone()));
+        let dialog = r.open(titled("two").modal_to(ONE));
+        r.log();
+        // What ends a thing the window was told of is told still.
+        r.event(ONE, WindowEvent::HoveredFileCancelled);
+        r.event(ONE, preedit(""));
+        r.event(ONE, WindowEvent::Ime(Ime::Commit("ka".into())));
+        r.event(ONE, WindowEvent::Ime(Ime::Disabled));
+        let told = |r: &mut Real| -> Vec<Event> {
+            let of = |s| match s {
+                Said::Told(e) if !matches!(e, Event::Focus(_)) => Some(e),
+                _ => None,
+            };
+            r.log_of(ONE).into_iter().filter_map(of).collect()
+        };
+        assert_eq!(
+            told(r),
+            [
+                Event::FileHoverCancelled,
+                Event::Preedit(None),
+                Event::Text("ka".into()),
+                Event::ImeDisabled,
+            ]
+        );
+        // What begins one is not.
+        r.event(ONE, WindowEvent::HoveredFile(file.clone()));
+        r.event(ONE, WindowEvent::DroppedFile(file.clone()));
+        r.event(ONE, WindowEvent::Ime(Ime::Enabled));
+        r.event(ONE, preedit("ka"));
+        assert_eq!(told(r), []);
+        // A drag that was over it before the dialog and drops now: the files are not taken, and
+        // the highlight ends.
+        r.cx(dialog, |cx| cx.hide_window());
+        r.event(ONE, WindowEvent::HoveredFile(file.clone()));
+        r.cx(dialog, |cx| cx.show_window());
+        told(r);
+        for _ in 0..2 {
+            r.event(ONE, WindowEvent::DroppedFile(file.clone()));
+        }
+        assert_eq!(told(r), [Event::FileHoverCancelled]);
+    });
+}
