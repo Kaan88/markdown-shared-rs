@@ -491,6 +491,36 @@ fn a_window_in_the_background_takes_the_keyboard_by_nothing_the_application_does
 }
 
 #[test]
+fn a_window_of_a_fixed_size_has_the_place_asked_for_also_on_a_monitor_of_another_scale() {
+    plain(|r| {
+        for fixed in [false, true] {
+            let two = r.open(titled("two").resizable(!fixed));
+            let to = if r.pane(two).st.scale == 2.0 {
+                1.0
+            } else {
+                2.0
+            };
+            let h = r.hwnd(two);
+            let rect = mdshared_app::sister::Rect {
+                x: 40,
+                y: 60,
+                w: 420,
+                h: 260,
+            };
+            // The size asked for brings the window over to the other monitor, and winit then sizes
+            // it once more by the new scale.
+            system::change_dpi_when_sized(h, (96.0 * to) as u32);
+            r.cx(two, move |cx| assert!(crate::place::set(cx.window(), rect)));
+            r.settle();
+            assert_eq!(r.pane(two).st.scale, to);
+            // As `set` takes it: winit has the content of a fixed one lie a pixel lower.
+            let now = r.cx(two, |cx| crate::place::outer(cx.window()));
+            assert_eq!(now, Some(rect), "fixed {fixed}");
+        }
+    });
+}
+
+#[test]
 fn a_host_that_keeps_to_one_window_opens_another_after_it_has_closed() {
     staying(|r| {
         r.host().desk.one_window = true;

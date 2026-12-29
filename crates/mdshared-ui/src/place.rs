@@ -143,12 +143,28 @@ pub(crate) fn set_then_maximize(window: &Window, rect: Rect, maximize: bool) -> 
 
 /// The move and resize of [`set`] where the window system does it at once (not Wayland).
 fn set_now(window: &Window, rect: Rect) {
-    use winit::dpi::{PhysicalPosition, PhysicalSize};
     window.set_maximized(false);
     #[cfg(windows)]
     if crate::snap::has_outer_resize(window) && set_now_outer_frame(window, rect) {
         return;
     }
+    place_outer(window, rect);
+    // On the way to a monitor of another scale winit sizes the window by the new scale, and may
+    // move it, in a message inside one of the two calls: once more, now that it is there. Only on
+    // Windows, where both calls are done when they return.
+    #[cfg(windows)]
+    {
+        let (at, size) = (window.outer_position(), window.outer_size());
+        let there = at.is_ok_and(|at| (at.x, at.y) == (rect.x, rect.y));
+        if !there || (size.width, size.height) != (rect.w, rect.h) {
+            place_outer(window, rect);
+        }
+    }
+}
+
+/// Moves the window's outer rectangle to `rect`, then sizes it.
+fn place_outer(window: &Window, rect: Rect) {
+    use winit::dpi::{PhysicalPosition, PhysicalSize};
     // The rectangle is the outer one; the size asked for is the inner one.
     let (outer, inner) = (window.outer_size(), window.inner_size());
     let frame_w = outer.width.saturating_sub(inner.width);

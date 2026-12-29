@@ -22,9 +22,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DestroyWindow, DispatchMessageW, EnumThreadWindows, GW_OWNER, GWL_STYLE,
     GWLP_WNDPROC, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic, IsWindow,
     IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SC_RESTORE, SW_MINIMIZE,
-    SW_RESTORE, SendMessageW, SetWindowLongPtrW, ShowWindow, SwitchToThisWindow, TranslateMessage,
-    WM_APP, WM_CLOSE, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_SYSCOMMAND, WNDPROC,
-    WS_THICKFRAME,
+    SW_RESTORE, SWP_NOSIZE, SendMessageW, SetWindowLongPtrW, ShowWindow, SwitchToThisWindow,
+    TranslateMessage, WINDOWPOS, WM_APP, WM_CLOSE, WM_DPICHANGED, WM_ENTERSIZEMOVE,
+    WM_EXITSIZEMOVE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WNDPROC, WS_THICKFRAME,
 };
 
 /// Moves this thread, which must not have a window yet, to a desktop that is never shown. Panics
@@ -153,6 +153,58 @@ pub(super) fn change_dpi(h: isize, dpi: u32) {
     let both = (dpi | dpi << 16) as usize;
     // SAFETY: the rectangle lives through the call, which returns when the window has handled it.
     unsafe { SendMessageW(h as HWND, WM_DPICHANGED, both, &raw const r as LPARAM) };
+}
+
+thread_local! {
+    /// The procedure in front of which `change_dpi_when_sized` put its own, and the dots per inch.
+    static SIZED: Cell<(isize, u32)> = const { Cell::new((0, 0)) };
+}
+
+/// The next time the window is given a size, tells it in the middle of that call that it is on a
+/// monitor of `dpi` now: what the system does when the size takes the greater part of the window
+/// over the edge between two monitors.
+pub(super) fn change_dpi_when_sized(h: isize, dpi: u32) {
+    // SAFETY: a window of this thread; `sized_procedure` has a window procedure's signature and
+    // passes every message on to the procedure it replaced, which it puts back.
+    unsafe {
+        let prev = GetWindowLongPtrW(h as HWND, GWLP_WNDPROC);
+        SIZED.set((prev, dpi));
+        SetWindowLongPtrW(
+            h as HWND,
+            GWLP_WNDPROC,
+            sized_procedure as *const () as usize as isize,
+        );
+    }
+}
+
+unsafe extern "system" fn sized_procedure(
+    h: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let (prev, dpi) = SIZED.get();
+    // SAFETY: for this message `lparam` points at the WINDOWPOS of the change.
+    let sized = msg == WM_WINDOWPOSCHANGED
+        && unsafe { (*(lparam as *const WINDOWPOS)).flags & SWP_NOSIZE == 0 };
+    if sized {
+        // SAFETY: the window's own procedure goes back before anything else runs.
+        unsafe { SetWindowLongPtrW(h, GWLP_WNDPROC, prev) };
+    }
+    // SAFETY: `prev` is the procedure `change_dpi_when_sized` read from this window.
+    let result = unsafe {
+        CallWindowProcW(
+            std::mem::transmute::<isize, WNDPROC>(prev),
+            h,
+            msg,
+            wparam,
+            lparam,
+        )
+    };
+    if sized {
+        change_dpi(h as isize, dpi);
+    }
+    result
 }
 
 /// Asks the window for its accessibility tree, as a screen reader's first question does. True
