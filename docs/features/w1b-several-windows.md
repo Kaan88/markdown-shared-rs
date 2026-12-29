@@ -70,12 +70,24 @@ fn last_window_closed(&mut self, _: &mut Cx<Msg>) {} // goes on in the tray; the
   Windows the system beeps or flashes, as for any disabled window). What only ends a thing begun
   before is told all the same: files that leave the window, a committed or emptied composition, the
   end of the input method.
+- **The disabled owner on Windows.** winit writes a window's whole style anew after a show, a hide
+  and a maximize, without the bit that says disabled; the host's window procedure keeps it. And the
+  system ignores a restore command for a disabled window, so the host restores a minimized owner
+  itself when the command comes (the taskbar button's menu, `SwitchToThisWindow`); its dialog comes
+  up with it.
 - **Who gets the keyboard.** When a modal window closes, is hidden or goes with its owner, the
   nearest owner that stays open is enabled first and then given the keyboard, if the modal window
   had it; with another modal window over that owner, this other one gets it. **An owner is only
   activated, never shown or restored:** a dialog that asks "keep running in the tray?" can hide its
   owner and close itself in one call. Of `hide_window`, `minimize` and `bring_forward` in one call
   the later counts.
+- **A window made with `activate(false)`** is not activated by its first show, also when it opens
+  maximized (`OpenAt::Saved`), nor by coming back with its owner. `Cx::show_window` after a hide
+  gives it the keyboard, as any window. winit maximizes and shows a maximized window with
+  `SW_MAXIMIZE`, which activates whatever the window's flags and style say, so the host refuses that
+  activation by a hook of the thread for as long as its own call lasts. The same holds for every
+  such call on a window in the background. A window put back maximized is on the screen for a moment
+  before its first frame, as with `Cx::restore_place` before.
 - **With no window open** the calls to the application come with `WindowKey::NONE`. Behind them is
   a hidden window that is made then and never shown; what is asked of it does nothing.
 - **A second launch.** `handover::listen` belongs to a window, and that window may close. Listen on
@@ -113,6 +125,9 @@ the keyboard.
 | Hide a window that has an owner and a dialog over itself | The dialog goes too, the outer owner is active |
 | Hide the owner, show it | Its owned windows are back; the owner is active, or its dialog |
 | Hide or minimize the owner, `bring_forward` a window it owns | Both are seen, the owned window is active |
+| Minimize the owner, open a window it owns or a dialog, `bring_forward` it | Both are seen, the new window is active |
+| Minimize an owner with a dialog (opened before or after), restore the owner from outside | Both are seen, the owner is disabled, the dialog is active |
+| With a dialog open: hide, show, maximize, un-maximize, minimize, restore the owner | It stays disabled after each; it is enabled when the dialog closes, is hidden or is destroyed by the system |
 | `bring_forward` a window, hide it | It stays hidden |
 | `minimize` in an owned window, `bring_forward` it | It is seen and active |
 | `bring_forward` an owned window, `minimize` in it | The owner is minimized |
@@ -120,6 +135,11 @@ the keyboard.
 | Press on a blocked window, hide it; or hide it while the press is on its way | It stays hidden, and so does its dialog |
 | An open over an owner that fails | The owner is enabled and active |
 | A window with `activate(false)` opens and closes | The active window stays the same |
+| The same with a saved place, normal or maximized, or in the background | The active window stays the same |
+| Hide a window with `activate(false)`, show it | It is active |
+| Hide it before it was ever seen, show it | The active window stays the same: that show is its first |
+| Hide and show the owner of a window with `activate(false)` | The owner is active the whole time |
+| Maximize, hide, show, minimize, restore a window in the background | The active window stays the same |
 | Ask to show or redraw a window and close it in one call; close it in its own first draw | It is never on the screen |
 
 ## Measured
@@ -159,8 +179,12 @@ and 58.1 ms at `11712487` (medians; the middle half 56.8 to 59.1 and 57.2 to 59.
   goes from one window to the other on a visible desktop, and never to another program, has not been
   seen.
 - The rules were broken one at a time: 21 for the feature, 44 for the corrections after its first
-  review. Every break of a rule that is in the code now is noticed by a test. Checks that could not
+  review, 14 for those after the second. Every break of a rule that is in the code now is noticed by a test. Checks that could not
   be broken visibly because another one did the same were taken out.
+- winit sends no focus events on that desktop either. Where the host answers one (a blocked owner
+  that is given the keyboard passes it to its dialog) the test gives it the event.
+- A monitor of another scale is not there in the tests: they send the change of scale in the middle
+  of the call that places a window of a fixed size, as the system does.
 - **Not seen by a person:** anything on a visible desktop. That covers the look, Mica, snap layouts,
   two monitors of different scale, the taskbar buttons and the keyboard.
 - **Linux:** the host's tests that open no window were run (`host`, and `host-shadow`); `host-gtk`
