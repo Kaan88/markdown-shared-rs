@@ -272,6 +272,46 @@ fn a_window_opened_over_a_minimized_owner_and_asked_forward_has_the_keyboard() {
 }
 
 #[test]
+fn a_minimized_owner_comes_back_with_its_dialog_when_the_person_restores_it() {
+    plain(|r| {
+        let owner = r.hwnd(ONE);
+        let ways = [
+            system::ask_to_restore as fn(isize),
+            system::switch_to,
+            system::restore,
+        ];
+        for (i, restore) in ways.into_iter().enumerate() {
+            // The dialog was there when the owner was minimized, or opened after that.
+            for late in [false, true] {
+                let case = format!("way {i}, late {late}");
+                let modal = || titled("two").modal_to(ONE);
+                let early = (!late).then(|| r.open(modal()));
+                r.cx(ONE, |cx| cx.minimize());
+                r.settle();
+                let dialog = early.unwrap_or_else(|| r.open(modal()));
+                let h = r.hwnd(dialog);
+                assert!(system::minimized(owner) && !system::visible(h), "{case}");
+                assert!(!system::enabled(owner), "{case}");
+                restore(owner);
+                r.settle();
+                assert!(!system::minimized(owner), "{case}: the owner is restored");
+                assert!(system::visible(h), "{case}: and the dialog shown");
+                assert!(!system::enabled(owner), "{case}");
+                // What winit says of the owner on a desktop that is shown, where the restore gives
+                // it the keyboard.
+                r.event(ONE, WindowEvent::Focused(true));
+                r.settle();
+                assert_eq!(system::active(), h, "{case}");
+                r.cx(ONE, move |cx| cx.close_window(dialog));
+                r.settle();
+                assert!(system::enabled(owner), "{case}");
+                assert_eq!(system::active(), owner, "{case}");
+            }
+        }
+    });
+}
+
+#[test]
 fn a_window_hidden_after_it_was_asked_forward_stays_hidden() {
     plain(|r| {
         let two = r.open(titled("two"));

@@ -19,9 +19,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, IsWindowE
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DestroyWindow, DispatchMessageW, EnumThreadWindows, GW_OWNER, GWL_STYLE,
     GWLP_WNDPROC, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic, IsWindow,
-    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SW_MINIMIZE, SW_RESTORE,
-    SendMessageW, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_APP, WM_CLOSE, WM_DPICHANGED,
-    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WNDPROC, WS_THICKFRAME,
+    IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SC_RESTORE, SW_MINIMIZE,
+    SW_RESTORE, SendMessageW, SetWindowLongPtrW, ShowWindow, SwitchToThisWindow, TranslateMessage,
+    WM_APP, WM_CLOSE, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_SYSCOMMAND, WNDPROC,
+    WS_THICKFRAME,
 };
 
 /// Moves this thread, which must not have a window yet, to a desktop that is never shown. Panics
@@ -116,6 +117,19 @@ pub(super) fn minimize(h: isize) {
 pub(super) fn restore(h: isize) {
     // SAFETY: as in `enabled`.
     unsafe { ShowWindow(h as HWND, SW_RESTORE) };
+}
+
+/// Asks the window to come back from being minimized, as its taskbar button's menu does. It does so
+/// with the thread's next messages.
+pub(super) fn ask_to_restore(h: isize) {
+    // SAFETY: a message without pointers.
+    unsafe { PostMessageW(h as HWND, WM_SYSCOMMAND, SC_RESTORE as WPARAM, 0) };
+}
+
+/// Switches to the window, as Alt+Tab and the taskbar button do.
+pub(super) fn switch_to(h: isize) {
+    // SAFETY: as in `enabled`.
+    unsafe { SwitchToThisWindow(h as HWND, 1) };
 }
 
 /// Tells the window that it is on a monitor of `dpi` now, as a move there does, and suggests the

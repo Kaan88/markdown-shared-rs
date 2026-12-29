@@ -20,13 +20,16 @@
 //! the window (installing the procedure if [`install`] was not called), and from then on the
 //! procedure, after winit has handled a `WM_SETTINGCHANGE`, sets the recorded mode again
 //! ([`platform::style_window`](super::style_window), the DWM attribute the host set it with).
-//! Being the one procedure of ours in front of every host window, it does two things more:
+//! Being the one procedure of ours in front of every host window, it does three things more:
 //!
 //! - after `WM_ENTERSIZEMOVE` it calls [`owner::move_begins`](super::owner::move_begins);
 //! - at `WM_STYLECHANGING` it leaves a disabled window disabled. winit knows nothing of
 //!   `WS_DISABLED` and writes the whole style again after a show, a hide and a maximize, which would
 //!   give the owner of an open modal window its input back. `EnableWindow`, with which the host
-//!   disables and enables, writes no style in this way and is not held up.
+//!   disables and enables, writes no style in this way and is not held up;
+//! - after a `WM_SYSCOMMAND` that asks for a restore it restores a window that is disabled and still
+//!   minimized. The system ignores the command for a disabled window, so the owner of an open modal
+//!   window could not be brought back by its taskbar button's menu, and its dialog neither.
 //!
 //! Nothing else is answered or changed: winit still sees the message first and still sends its
 //! `ThemeChanged`. The mode is read after winit's procedure returns, so an application that
@@ -54,10 +57,12 @@ use std::cell::RefCell;
 
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, SetLastError, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GWL_STYLE, GWLP_WNDPROC, GetWindowLongPtrW,
-    GetWindowThreadProcessId, STYLESTRUCT, SetWindowLongPtrW, WM_ENTERSIZEMOVE, WM_NCDESTROY,
-    WM_SETTINGCHANGE, WM_STYLECHANGING, WNDPROC, WS_DISABLED,
+    GetWindowThreadProcessId, IsIconic, SC_RESTORE, STYLESTRUCT, SW_RESTORE, SetWindowLongPtrW,
+    ShowWindow, WM_ENTERSIZEMOVE, WM_NCDESTROY, WM_SETTINGCHANGE, WM_STYLECHANGING, WM_SYSCOMMAND,
+    WNDPROC, WS_DISABLED,
 };
 
 /// A window whose procedure was replaced by [`procedure`], the one it replaced (winit's, or
@@ -184,6 +189,17 @@ fn assert_mode(hwnd: isize, dark: bool) {
     super::style_window(hwnd, dark);
 }
 
+/// Restores `hwnd`, a window of this thread, if it is minimized and disabled: what the system does
+/// itself for an enabled one, maximized again if it was.
+fn restore_disabled(hwnd: HWND) {
+    // SAFETY: a window of this thread; no call takes a pointer.
+    unsafe {
+        if IsIconic(hwnd) != 0 && IsWindowEnabled(hwnd) == 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+    }
+}
+
 /// The window procedure in front of winit's for a window whose title-bar mode is kept.
 ///
 /// # Safety
@@ -229,6 +245,8 @@ unsafe extern "system" fn procedure(
         if let Some(dark) = kept(hwnd as isize) {
             assert_mode(hwnd as isize, dark);
         }
+    } else if msg == WM_SYSCOMMAND && wparam & 0xFFF0 == SC_RESTORE as usize {
+        restore_disabled(hwnd);
     } else if msg == WM_NCDESTROY {
         ENTRIES.with(|e| e.borrow_mut().retain(|x| x.hwnd != hwnd as isize));
     }
@@ -615,7 +633,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_style_written_anew_leaves_a_disabled_window_disabled_and_an_enabled_one_enabled() {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
         let hwnd = window();
         assert!(install(hwnd as isize));
         // SAFETY: a live window of this thread; no call takes a pointer.
