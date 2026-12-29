@@ -26,7 +26,7 @@ required-features = ["full"]
 # updater's checks and the digests of the files `moves` and `runs` write. Reviewed crates in place
 # of our own cryptography.
 hmac = { version = "=0.13.0", default-features = false, optional = true }
-notify = { version = "=9.0.0", default-features = false, optional = true }
+notify = { version = "=9.0.1", default-features = false, optional = true }
 sha2 = { version = "=0.11.3", default-features = false, optional = true }
 
 # Use the workspace's existing libc version for Unix file flags and handle operations.
