@@ -218,7 +218,13 @@ impl<M: 'static> Cx<'_, M> {
     /// the next one, so re-arming at [`now`](Self::now) cannot spin the loop.
     ///
     /// A name is just a string the application chooses; setting it twice moves that one timer.
-    /// Timers keep running while the window is hidden ([`hide_window`](Self::hide_window)).
+    /// Timers keep running while the window is hidden ([`hide_window`](Self::hide_window)), and go
+    /// with it when it closes: a timer belongs to the window of the call that set it
+    /// ([`window_key`](Self::window_key)), and there is none of the application as a whole. In
+    /// [`App::message`](super::App::message) that window is the oldest open one, whichever that is
+    /// then, so an application with several windows sets a timer by
+    /// [`with_window`](Self::with_window) in the window it is for, and for one that must outlive
+    /// them all has a thread of its own send a message ([`Proxy::send`]).
     pub fn timer_at(&mut self, name: &str, at: Instant) {
         self.timers.set(name, at);
     }

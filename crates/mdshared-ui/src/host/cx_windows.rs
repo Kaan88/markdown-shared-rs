@@ -43,7 +43,7 @@ impl<M: Send + 'static> Cx<'_, M> {
     /// succeed. Not from [`draw`](super::App::draw) or
     /// [`accessibility`](super::App) ([`OpenError::NotNow`]).
     pub fn open_window(&mut self, mut config: Config) -> Result<WindowKey, OpenError> {
-        if self.desk.one_window {
+        if self.desk.one_window && self.desk.book.len() > 0 {
             return Err(OpenError::OneWindow);
         }
         let no_window = self.stands_in();

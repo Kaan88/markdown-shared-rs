@@ -3,6 +3,8 @@
 //!
 //! Deliberately not here: the making itself (`pane.rs`).
 
+use std::borrow::Cow;
+
 // The doc comments link to these.
 #[cfg(feature = "layers")]
 #[allow(unused_imports)]
@@ -42,7 +44,7 @@ pub struct Config {
     pub(super) activate: bool,
     pub(super) escape_closes: Option<bool>,
     pub(super) open_at: Option<OpenAt>,
-    pub(super) window_icon: Option<&'static [u8]>,
+    pub(super) window_icon: Option<Cow<'static, [u8]>>,
     #[cfg(feature = "layers")]
     pub(super) layers: bool,
     #[cfg(feature = "layers")]
@@ -208,8 +210,10 @@ impl Config {
 
     /// Whether showing the window for the first time gives it the keyboard. On by default. Off
     /// for one that opens by itself (a download that began): on Windows it then comes up without
-    /// taking the keyboard, and takes it from a press as any other. Not
-    /// [`background`](Self::background), which keeps the window from ever taking it.
+    /// taking the keyboard, and takes it from a press as any other. It can still come up over the
+    /// window the person works in; [`background`](Self::background) puts it behind that one, and
+    /// keeps it from ever taking the keyboard. Leave it on for a modal window: its owner takes no
+    /// input any more, so a person who types would type to nobody.
     pub fn activate(mut self, on: bool) -> Config {
         self.activate = on;
         self
@@ -224,8 +228,11 @@ impl Config {
 
     /// A PNG for this window's own icon on Windows (title bar, Alt+Tab, taskbar) and X11, in
     /// place of the program's. [`icon_png`](Self::icon_png) stays X11's alone.
-    pub fn window_icon(mut self, png: &'static [u8]) -> Config {
-        self.window_icon = Some(png);
+    ///
+    /// The bytes may be the program's own (`include_bytes!`) or made while it runs (a `Vec<u8>`:
+    /// the icon of the file a window is about).
+    pub fn window_icon(mut self, png: impl Into<Cow<'static, [u8]>>) -> Config {
+        self.window_icon = Some(png.into());
         self
     }
 

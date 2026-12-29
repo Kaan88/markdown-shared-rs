@@ -60,12 +60,7 @@ fn windows_can_be_opened_from_the_start_call_and_come_after_the_first() {
 fn an_open_that_fails_at_any_step_leaves_nothing_and_the_next_one_works() {
     // In the background, so that every step is taken.
     real(titled("one").background(true), Probe::default, |r| {
-        for stage in [
-            Stage::Window,
-            Stage::Background,
-            Stage::Access,
-            Stage::Surface,
-        ] {
+        for stage in [Stage::Window, Stage::Background, Stage::Surface] {
             r.log();
             let error = r.cx(ONE, move |cx| {
                 FAIL_AT.set(Some(stage));
@@ -78,7 +73,6 @@ fn an_open_that_fails_at_any_step_leaves_nothing_and_the_next_one_works() {
             match stage {
                 Stage::Window => assert!(matches!(error, OpenError::Window(_))),
                 Stage::Background => assert_eq!(error, OpenError::Background),
-                Stage::Access => assert_eq!(error, OpenError::Access),
                 Stage::Surface => assert!(matches!(error, OpenError::Surface(_))),
             }
             r.settle();
@@ -380,5 +374,24 @@ fn a_window_asked_for_past_the_edge_is_moved_onto_the_work_area() {
             crate::place::work_area_of(&on)
         });
         assert_eq!(same, work);
+    });
+}
+
+#[test]
+fn a_host_that_keeps_to_one_window_opens_another_after_it_has_closed() {
+    staying(|r| {
+        r.host().desk.one_window = true;
+        r.cx(ONE, |cx| {
+            let beside = cx.open_window(titled("no"));
+            assert_eq!(beside, Err(OpenError::OneWindow));
+        });
+        let two = reopened(r, |cx| cx.open_window(titled("two")).unwrap());
+        let h = r.hwnd(two);
+        assert!(system::visible(h));
+        r.cx(two, |cx| {
+            let beside = cx.open_window(titled("no"));
+            assert_eq!(beside, Err(OpenError::OneWindow));
+        });
+        r.host().desk.one_window = false;
     });
 }

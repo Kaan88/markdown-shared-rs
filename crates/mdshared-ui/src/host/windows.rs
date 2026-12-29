@@ -57,8 +57,6 @@ pub enum OpenError {
     /// The window could not be kept in the background
     /// ([`Config::background`](super::Config::background)).
     Background,
-    /// The window's accessibility adapter could not be made.
-    Access,
     /// The window's drawing surface could not be made; softbuffer's message.
     Surface(String),
     /// The owner named by [`Config::owned_by`](super::Config::owned_by) or
@@ -67,7 +65,8 @@ pub enum OpenError {
     /// Asked at a moment when no window can be made: during `draw` or `accessibility`, or after
     /// [`Cx::exit`](super::Cx::exit). Ask from an event, a message or a timer.
     NotNow,
-    /// The host runs GTK beside it (`run_gtk`, `run_gtk_native`) and keeps to one window.
+    /// The host runs GTK beside it (`run_gtk`, `run_gtk_native`) and keeps to one window at a
+    /// time. Once that one has closed, another can be opened.
     OneWindow,
 }
 
@@ -76,7 +75,6 @@ impl std::fmt::Display for OpenError {
         match self {
             OpenError::Window(e) => write!(f, "no window: {e}"),
             OpenError::Background => f.write_str("the window could not be kept in the background"),
-            OpenError::Access => f.write_str("no accessibility adapter"),
             OpenError::Surface(e) => write!(f, "no surface: {e}"),
             OpenError::NoOwner => f.write_str("the owner window is not open"),
             OpenError::NotNow => f.write_str("a window cannot be opened during this call"),
@@ -192,7 +190,6 @@ mod tests {
         let all = [
             OpenError::Window("a".into()),
             OpenError::Background,
-            OpenError::Access,
             OpenError::Surface("b".into()),
             OpenError::NoOwner,
             OpenError::NotNow,
@@ -200,7 +197,7 @@ mod tests {
         ];
         let mut texts: Vec<String> = all.iter().map(ToString::to_string).collect();
         assert_eq!(texts[0], "no window: a");
-        assert_eq!(texts[3], "no surface: b");
+        assert_eq!(texts[2], "no surface: b");
         texts.sort();
         texts.dedup();
         assert_eq!(texts.len(), all.len());

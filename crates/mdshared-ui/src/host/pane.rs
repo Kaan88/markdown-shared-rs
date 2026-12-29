@@ -238,7 +238,6 @@ impl Fonts {
 pub(super) enum Stage {
     Window,
     Background,
-    Access,
     Surface,
 }
 
@@ -485,7 +484,7 @@ pub(super) fn open<M: Send + 'static>(
         None => attrs,
     };
     let attrs = window::identify(attrs, &c.app_id, c.icon_png);
-    let attrs = with_icon(attrs, c.window_icon);
+    let attrs = with_icon(attrs, c.window_icon.as_deref());
     // Linux with `host-shadow`: transparent and grown by the margin on the client route.
     let asked = attrs.inner_size;
     let attrs = HostShadow::prepare(attrs, c.corners, c.native_children, o.gtk, el);
@@ -536,9 +535,6 @@ pub(super) fn open<M: Send + 'static>(
         return Err(OpenError::Background);
     }
     put(&window, c, o.owner);
-    if injected(Stage::Access) {
-        return Err(OpenError::Access);
-    }
     #[cfg(all(feature = "a11y", windows))]
     let access: Shared11y = {
         let root = crate::a11y::id("mdshared-ui host window");
