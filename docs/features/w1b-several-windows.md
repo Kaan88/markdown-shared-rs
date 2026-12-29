@@ -6,7 +6,9 @@ application that lives on in the tray) and planned for mdfile, whose spike S6 li
 the way. Example: `examples/windows.rs`.
 
 An application with one window changes nothing: `host::run(config, app)`, `App`, `Cx` and `Proxy`
-are as they were, and the host tests that existed before are unchanged.
+are as they were, and the host tests that existed before are unchanged. One thing differs in a rare
+case: when the system, and not the application, destroys the only window, the program now ends
+(`App::last_window_closed`, which ends it by default). Before, its loop went on with no window.
 
 ## Use
 
@@ -32,9 +34,9 @@ fn last_window_closed(&mut self, _: &mut Cx<Msg>) {} // goes on in the tray; the
 
 ## What was added
 
-- **`Cx`**: `open_window(Config) -> Result<WindowKey, OpenError>`, `close_window`,
-  `bring_forward`, `window_key`, `windows`, `is_open`, `owner`, `blocked`, `with_window(key, |cx| ..)`
-  (everything a call may ask of its own window, asked of another), `app_window`.
+- **`Cx`**: `open_window(Config) -> Result<WindowKey, OpenError>`, `close_window`, `bring_forward`,
+  `window_key`, `windows`, `is_open`, `owner`, `blocked`, `with_window(key, |cx| ..)` (everything a
+  call may ask of its own window, asked of another), `app_window`.
 - **`Config`**: `owned_by`, `modal_to`, `open_at(OpenAt)` (`System`, `Owner`, `Centre`, `At`,
   `Saved`), `resizable`, `activate`, `escape_closes`, `window_icon`.
 - **`App`**: `window_closed`, `last_window_closed`, both with a default. **`Proxy`**: `send_to`.
@@ -48,16 +50,32 @@ fn last_window_closed(&mut self, _: &mut Cx<Msg>) {} // goes on in the tray; the
 - **A window is made at once and shown after the call.** So a failure is the answer of the call that
   asked, nothing is left of the attempt, and the application can set the window up
   (`with_window`) before its first frame.
+- **Size.** A least size that is not said is no larger than the size, so a window of 400 by 180
+  opens at that. The first window of a program, when it can be resized, still opens at 520 by 360
+  or more, as it always did.
+- **What a later window takes over** when its config does not say it: the fonts, the app id, the
+  background mode, and the dark mode as it is now with whether it is kept. While no window is open
+  it is what the first window had, with the dark mode set last. No `Event::Theme` comes then, so an
+  application that follows the system gives `Config::dark`.
+- **Timers belong to a window** and go with it when it closes. For a time that must outlive every
+  window a thread of the application's own sends a message.
 - **The loop waits for the earliest deadline of all windows**, and a window with nothing to do does
   nothing.
 - **An owned window** opens centred over its owner, is minimized, hidden and closed with it, and on
   Windows stays above it without a taskbar button. `Cx::minimize` in it minimizes its outermost
-  owner. Nothing is drawn in it while an owner is out of sight.
+  owner. Nothing is drawn in it while an owner is out of sight. Off Windows the system leaves it on
+  the screen when its owner is minimized, so there it goes on being drawn and taking input.
 - **A modal window's owner** is disabled (Windows) and told nothing a person does, on every system.
   A press it held is reported lost. A press on it brings the modal window forward (off Windows; on
-  Windows the system beeps or flashes, as for any disabled window). When the modal window closes, the owner is
-  enabled first and then given the keyboard, if the modal window had it. A modal window the
-  application hides frees its owner.
+  Windows the system beeps or flashes, as for any disabled window). What only ends a thing begun
+  before is told all the same: files that leave the window, a committed or emptied composition, the
+  end of the input method.
+- **Who gets the keyboard.** When a modal window closes, is hidden or goes with its owner, the
+  nearest owner that stays open is enabled first and then given the keyboard, if the modal window
+  had it; with another modal window over that owner, this other one gets it. **An owner is only
+  activated, never shown or restored:** a dialog that asks "keep running in the tray?" can hide its
+  owner and close itself in one call. Of `hide_window`, `minimize` and `bring_forward` in one call
+  the later counts.
 - **With no window open** the calls to the application come with `WindowKey::NONE`. Behind them is
   a hidden window that is made then and never shown; what is asked of it does nothing.
 - **A second launch.** `handover::listen` belongs to a window, and that window may close. Listen on
@@ -69,38 +87,82 @@ fn last_window_closed(&mut self, _: &mut Cx<Msg>) {} // goes on in the tray; the
   `focus_window` does. When the system refuses, it flashes the taskbar button.
 
 Deliberately not here: tabs, and tabs torn into windows; staying above the owner on Linux and macOS;
-several windows in `run_gtk` and `run_gtk_native`, where `open_window` answers
-`OpenError::OneWindow`.
+several windows at a time in `run_gtk` and `run_gtk_native`, where `open_window` answers
+`OpenError::OneWindow` while one is open.
+
+## Orders that were checked
+
+Each is a test with real windows on Windows (`host/loop_tests/`). "Active" is the window that has
+the keyboard.
+
+| Asked, in this order | What is there afterwards |
+|---|---|
+| Close the dialog | The owner is enabled and active |
+| Hide the owner, close its dialog | The owner stays hidden, is enabled and not active; shown later, it is active |
+| Minimize the owner, close its dialog | The owner stays minimized and is enabled |
+| A dialog C over a dialog B over the main window: close B from C | Both are gone, the main window is enabled and active |
+| The same, the main window hidden first | It stays hidden |
+| Close a dialog while the person works in another window | That other window stays active |
+| Open a second dialog, close the first | The owner stays disabled, the second is active |
+| Two dialogs over one owner, close the one in front | The other is active; the owner is never told it had the keyboard |
+| Show a hidden dialog, close the other one | The one shown is active; the owner stays disabled |
+| Hide the dialog | The owner is enabled and active |
+| Hide the dialog, hide the owner | Both stay hidden |
+| Hide the dialog, show it again in the same call (from its own call and from its owner's) | It is there and active, the owner is disabled |
+| Hide the dialog, open an independent window | The new window is active |
+| Hide a window that has an owner and a dialog over itself | The dialog goes too, the outer owner is active |
+| Hide the owner, show it | Its owned windows are back; the owner is active, or its dialog |
+| Hide or minimize the owner, `bring_forward` a window it owns | Both are seen, the owned window is active |
+| `bring_forward` a window, hide it | It stays hidden |
+| `minimize` in an owned window, `bring_forward` it | It is seen and active |
+| `bring_forward` an owned window, `minimize` in it | The owner is minimized |
+| Press on a blocked window | Its dialog is active |
+| Press on a blocked window, hide it; or hide it while the press is on its way | It stays hidden, and so does its dialog |
+| An open over an owner that fails | The owner is enabled and active |
+| A window with `activate(false)` opens and closes | The active window stays the same |
+| Ask to show or redraw a window and close it in one call; close it in its own first draw | It is never on the screen |
 
 ## Measured
 
-`examples/windows.rs --measure N`, release, `host,a11y`, windows of 400 by 180 beside a main one
-of 520 by 300 at scale 1, on a desktop that is not shown, five runs for three and ten windows
-and three for one:
+Release, `host,a11y`, scale 1, on Windows, on a desktop that is not shown. Other builds were running
+on the PC. Earlier numbers here were of windows of 520 by 360: the least size kept them from the 400
+by 180 they asked for.
 
-| Windows | Private bytes | Working set | Processor time in 4 idle seconds |
-|---|---|---|---|
-| 1 | 8.0 to 8.2 MiB | 37.7 MiB | 0 ms |
-| 3 | 11.0 to 11.1 MiB | 40.8 MiB | 0 ms |
-| 10 | 21.3 to 21.4 MiB | 51.1 MiB | 0 ms |
+`examples/windows.rs --measure N` at `a7c7cf97`: windows of 400 by 180 beside a main one of 520 by
+300, five runs each.
 
-About 1.5 MiB for each further window of this size. From the request to the first frame on the
-screen: 5.5 to 12 ms in most runs. In others single windows took up to 182 ms; other builds were
-running on the PC then, which is the likely reason but was not proven.
+| Windows | Private bytes | Working set | Processor time in 4 idle seconds | Frames drawn while idle |
+|---|---|---|---|---|
+| 1 | 8.1 to 8.2 MiB | 37.7 to 37.8 MiB | 0 ms | 0 |
+| 3 | 9.2 to 9.3 MiB | 39.0 to 39.1 MiB | 0 ms | 0 |
+| 10 | 13.4 to 13.5 MiB | 43.2 to 43.4 MiB | 0 ms | 0 |
+
+About 0.6 MiB for each further window of this size. From the request to its first frame on the
+screen: 4.6 to 10.7 ms over 55 windows.
+
+**Against the base** (`faaaef1b`), one plain window of 520 by 360 that draws a line of text, from
+the start of `main` to the first frame on the screen, 40 runs each, taken in turns: 58.1 ms before
+and 58.1 ms at `11712487` (medians; the middle half 56.8 to 59.1 and 57.2 to 59.1). That program is
+3,599,360 bytes before and 3,694,592 after.
 
 ## Checked
 
-- `host/loop_tests.rs`: the real loop with real windows, on a desktop of its own that is never shown
-  (`CreateDesktopW`), so a test run opens nothing in the person's way and reads no real keyboard.
-  Among them: a failure at every step of a later open, the earliest deadline whichever window has
-  it, timers of other windows while a frame is held, no frame asked for while an owner is minimized,
-  input to a blocked window, late messages, a window the system destroys, a scale change of one
-  window, a tree for each window. `desk_tests.rs` checks who closes and who is blocked against
-  random input.
-- 21 rules were broken one at a time. Tests noticed 20; the last was a check that could never act,
-  and it was removed.
-- **Not seen by a person:** anything on a visible desktop. That covers the look, Mica, snap layouts, two
-  monitors of different scale, the taskbar buttons, and the keyboard going back to the owner: a
-  desktop that is not shown has no foreground window, so no test can see that.
+- `host/loop_tests.rs` and `host/loop_tests/`: the real loop with real windows, on a desktop of its
+  own that is never shown (`CreateDesktopW`), so a test run opens nothing in the person's way and
+  reads no real keyboard. Besides the orders above: a failure at every step of a later open, the
+  earliest deadline whichever window has it, timers of other windows while a frame is held, no frame
+  asked for while an owner is minimized, input to a blocked window, late messages, a window the
+  system destroys, a scale change of one window, a tree for each window. `desk_tests.rs` checks who
+  closes and who is blocked against random input.
+- Such a desktop has no foreground window. The tests read the active window of the loop's thread in
+  its place, which showing and activating a window change in the same way. That the keyboard really
+  goes from one window to the other on a visible desktop, and never to another program, has not been
+  seen.
+- The rules were broken one at a time: 21 for the feature, 44 for the corrections after its first
+  review. Every break of a rule that is in the code now is noticed by a test. Checks that could not
+  be broken visibly because another one did the same were taken out.
+- **Not seen by a person:** anything on a visible desktop. That covers the look, Mica, snap layouts,
+  two monitors of different scale, the taskbar buttons and the keyboard.
 - **Linux and macOS:** type-checked with Clippy only (Linux also with `host-shadow` and `host-gtk`).
-  No window was opened there.
+  No window was opened there. That owned windows go on there while their owner is minimized is
+  tested as a rule only.

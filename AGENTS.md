@@ -19,7 +19,7 @@ control panel), `mdmail`, Claude Switch and Purge. The
 The toolkit draws everything itself. There is no native widget and no GPU: a software painter
 (`mdshared_ui::gfx::Painter`) draws a whole frame into a `Bitmap` of BGRA bytes, which the
 application shows with softbuffer. **There is no window loop here**, except the opt-in window
-host `mdshared_ui::host` (feature `host`, one window). Each application owns its
+host `mdshared_ui::host` (feature `host`, one window or several). Each other application owns its
 winit 0.30 loop, redraws only on events (`ControlFlow::Wait` / `WaitUntil`), and calls into
 these crates for geometry, state and drawing. An idle window does no work; keep it so.
 
@@ -40,7 +40,7 @@ these crates for geometry, state and drawing. An idle window does no work; keep 
 | `mdshared-md-render` | Headless page layout and drawing, and HTML export | `mdshared-md-core`, `mdshared-md-engine-proto`, `mdshared-text`, `mdshared-highlight` |
 | `mdshared-md-preview` | The page drawn for another window: the wire format, and with `server` the loop that answers it | `mdshared-text`; with `server` also `mdshared-md-core`, `mdshared-md-render` |
 
-`mdshared-ui` depends on winit only for types (`Window`, key events); it never runs a loop.
+`mdshared-ui` depends on winit for types (`Window`, key events); only its `host` feature runs a loop.
 `mdshared-term`, `mdshared-pty` and `mdshared-fetch` depend on none of the other crates, on purpose.
 
 ## How the applications use it

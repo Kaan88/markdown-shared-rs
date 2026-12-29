@@ -598,6 +598,9 @@ pub trait App: 'static {
     /// the application by default. One that goes on without a window (a tray icon) writes this
     /// to do nothing: messages still come, with a `Cx` whose window is [`WindowKey::NONE`], and
     /// [`Cx::open_window`] works from them. A timer set here ([`Cx::timer_at`]) runs too.
+    ///
+    /// It comes also when the system, and not the application, destroyed the only window. So an
+    /// application that does not write this ends then as well, and does not go on unseen.
     fn last_window_closed(&mut self, cx: &mut Cx<'_, Self::Message>) {
         cx.exit();
     }
