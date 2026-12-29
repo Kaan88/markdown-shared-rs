@@ -14,6 +14,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
+use super::config::Inherited;
 use super::desk::{Away, Desk, earliest};
 use super::pane::{self, Fonts, Opening, Pane};
 use super::run::Turn;
@@ -445,7 +446,17 @@ impl<A: App> Host<A> {
     }
 
     /// Makes the first window. The rest of the loop is for an application that has one.
-    fn open_first(&mut self, el: &ActiveEventLoop, config: Config) -> Result<(), OpenError> {
+    fn open_first(&mut self, el: &ActiveEventLoop, mut config: Config) -> Result<(), OpenError> {
+        if !config.resizable {
+            // Another one is at least 520 by 360 unless it says less, as it always was.
+            config.fit_min_size();
+        }
+        self.desk.kept = Inherited {
+            app_id: config.app_id.clone(),
+            dark: config.dark,
+            dark_pinned: config.dark_pinned,
+            background: config.background,
+        };
         let key = self.desk.book.next_key();
         let opening = Opening {
             key,
@@ -483,7 +494,7 @@ pub(super) fn stand_in<M: Send + 'static>(
     if desk.stand_in().is_some() {
         return Ok(());
     }
-    let mut config = Config::new("");
+    let mut config = Config::new("").app_id(&desk.kept.app_id);
     // It takes no part in anything a person does.
     config.activate = false;
     config.resizable = false;
@@ -503,6 +514,7 @@ pub(super) fn stand_in<M: Send + 'static>(
     let mut pane = pane::open(el, proxy, config, opening)?;
     pane.fresh = false;
     pane.st.focused = false;
+    pane.st.background = desk.kept.background;
     pane.st.vis.set_app_hidden(true);
     desk.put(pane);
     Ok(())

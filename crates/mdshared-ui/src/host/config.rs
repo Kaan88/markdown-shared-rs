@@ -19,6 +19,8 @@ pub struct Config {
     pub(super) title: String,
     pub(super) size: (f32, f32),
     pub(super) min_size: (f32, f32),
+    /// Which sides of `min_size` the application said.
+    pub(super) min_size_given: (bool, bool),
     pub(super) app_id: String,
     pub(super) icon_png: Option<&'static [u8]>,
     pub(super) dark: bool,
@@ -47,6 +49,16 @@ pub struct Config {
     pub(super) layers_software: bool,
 }
 
+/// What a window opened later takes over from the one it is opened from, apart from the fonts.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Inherited {
+    pub(super) app_id: String,
+    /// The mode as it is now, and whether the application chose it.
+    pub(super) dark: bool,
+    pub(super) dark_pinned: bool,
+    pub(super) background: bool,
+}
+
 /// The environment variable [`Config::background_from_env`] reads: `1`, `true`, `yes` or `on`
 /// (any case, spaces around ignored) keep the window in the background.
 pub const BACKGROUND_ENV: &str = "MDSHARED_BACKGROUND";
@@ -59,6 +71,7 @@ impl Config {
             title: title.to_string(),
             size: (900.0, 640.0),
             min_size: (520.0, 360.0),
+            min_size_given: (false, false),
             app_id: title.to_string(),
             icon_png: None,
             dark: false,
@@ -91,10 +104,25 @@ impl Config {
         self
     }
 
-    /// The smallest it may be made, logical px. Not a positive number: the default.
+    /// The smallest it may be made, logical px. Not a positive number: the default, 520 by 360.
+    ///
+    /// The default is no larger than [`size`](Self::size) for a window of [`Cx::open_window`] and
+    /// for one that is not [`resizable`](Self::resizable), so that a small one opens as small as
+    /// it was asked for. The window [`run`] opens is at least 520 by 360 unless this says less.
     pub fn min_size(mut self, w: f32, h: f32) -> Config {
         self.min_size = (positive(w, 520.0), positive(h, 360.0));
+        self.min_size_given = (w.is_finite() && w > 0.0, h.is_finite() && h > 0.0);
         self
+    }
+
+    /// Makes a least size that was not said no larger than the size.
+    pub(super) fn fit_min_size(&mut self) {
+        if !self.min_size_given.0 {
+            self.min_size.0 = self.min_size.0.min(self.size.0);
+        }
+        if !self.min_size_given.1 {
+            self.min_size.1 = self.min_size.1.min(self.size.1);
+        }
     }
 
     /// The Linux app id and X11 class ([`window::identify`](crate::window::identify)); the
@@ -207,14 +235,13 @@ impl Config {
             .unwrap_or(self.modal && self.owner.is_some())
     }
 
-    /// Fills in what a window opened from another one takes from it when it is not said: the
-    /// app id, the fonts, the dark mode as it is now (`dark`) and the background mode.
-    pub(super) fn inherit(&mut self, from: &Config, dark: bool) {
+    /// Fills in what a window opened later takes over when it is not said.
+    pub(super) fn inherit(&mut self, from: Inherited) {
         if !self.app_id_given {
-            self.app_id = from.app_id.clone();
+            self.app_id = from.app_id;
         }
         if !self.dark_pinned {
-            self.dark = dark;
+            self.dark = from.dark;
             self.dark_pinned = from.dark_pinned;
         }
         self.background |= from.background;

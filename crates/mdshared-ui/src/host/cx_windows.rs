@@ -9,6 +9,7 @@
 use winit::window::Window;
 
 use super::Config;
+use super::config::Inherited;
 use super::cx::Cx;
 use super::desk::Desk;
 use super::pane::{self, Opening};
@@ -25,8 +26,11 @@ impl<M: Send + 'static> Cx<'_, M> {
     /// must come up behind what the person is doing says so ([`Config::activate`]).
     ///
     /// What `config` leaves unsaid is taken from the window this call came with: the fonts, the
-    /// app id, the dark mode and the background mode. `size`, `min_size`, the corners and the
-    /// others are the config's.
+    /// app id, the dark mode as it is now with whether it is kept ([`set_dark`](Cx::set_dark)),
+    /// and the background mode. While no window is open, that is what the first window had, with
+    /// the dark mode set last in any; no [`Event::Theme`](super::Event::Theme) comes then, so an
+    /// application that follows the system gives [`Config::dark`]. `size`, `min_size`, the corners
+    /// and the others are the config's.
     ///
     /// On an error nothing is left of the attempt, the other windows go on, and a later call may
     /// succeed. Not from [`draw`](super::App::draw) or
@@ -35,6 +39,7 @@ impl<M: Send + 'static> Cx<'_, M> {
         if self.desk.one_window {
             return Err(OpenError::OneWindow);
         }
+        let no_window = self.stands_in();
         let (Some(el), Some(fonts)) = (self.el, self.gfx.as_deref_mut()) else {
             return Err(OpenError::NotNow);
         };
@@ -44,7 +49,17 @@ impl<M: Send + 'static> Cx<'_, M> {
         if config.owner.is_some_and(|o| !self.desk.book.is_open(o)) {
             return Err(OpenError::NoOwner);
         }
-        config.inherit(self.config, self.st.dark);
+        config.inherit(if no_window {
+            self.desk.kept.clone()
+        } else {
+            Inherited {
+                app_id: self.config.app_id.clone(),
+                dark: self.st.dark,
+                dark_pinned: self.st.dark_pinned,
+                background: self.st.background,
+            }
+        });
+        config.fit_min_size();
         let fonts = if config.fonts.is_some() {
             fonts.index(&config)
         } else {

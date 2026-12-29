@@ -55,6 +55,8 @@ pub(super) struct Shared {
     pub(super) vis: Visibility,
     pub(super) mods: Mods,
     pub(super) dark: bool,
+    /// The application chose `dark`, at the window's making or since ([`Cx::set_dark`]).
+    pub(super) dark_pinned: bool,
     pub(super) corners: Corners,
     pub(super) high_contrast: bool,
     pub(super) damage: Damage,
@@ -723,6 +725,10 @@ impl<M: 'static> Cx<'_, M> {
             self.st.dark = dark;
             super::run::style(self.window, dark, self.st.corners);
         }
+        self.st.dark_pinned = true;
+        // For a window opened while none is open.
+        self.desk.kept.dark = dark;
+        self.desk.kept.dark_pinned = true;
         super::run::keep_dark(self.window, dark);
     }
 

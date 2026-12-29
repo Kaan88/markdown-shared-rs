@@ -307,6 +307,7 @@ fn shared<M: Send + 'static>(
         vis: Visibility::default(),
         mods: Mods::default(),
         dark: config.dark,
+        dark_pinned: config.dark_pinned,
         corners: config.corners,
         high_contrast: false,
         damage: Damage::with_pieces(o.collect),

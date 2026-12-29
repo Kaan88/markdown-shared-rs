@@ -11,6 +11,7 @@
 
 use std::time::Instant;
 
+use super::config::Inherited;
 use super::pane::Pane;
 use super::windows::WindowKey;
 
@@ -206,6 +207,9 @@ pub(super) struct Desk {
     /// ([`Cx::app_window`](super::Cx::app_window)). Never shown, not in the book, made when it is
     /// first needed.
     stand_in: Option<Box<Pane>>,
+    /// What a window opened while none is open takes over: the first window's app id and
+    /// background mode, and the dark mode set last.
+    pub(super) kept: Inherited,
     #[cfg(all(feature = "a11y", windows))]
     pub(super) leaving: Vec<Leaving>,
     /// The application asked to end ([`Cx::exit`](super::Cx::exit)).

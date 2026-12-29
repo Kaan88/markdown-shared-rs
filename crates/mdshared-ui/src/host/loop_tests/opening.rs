@@ -204,6 +204,119 @@ fn a_window_opens_over_its_owner_and_a_fixed_one_cannot_be_sized() {
 }
 
 #[test]
+fn a_small_window_opens_at_the_size_asked_for_without_a_least_size() {
+    plain(|r| {
+        let size = |r: &mut Real, config: Config| {
+            let key = r.open(config);
+            let size = r.pane(key).st.size;
+            let c = r.cx(key, |cx| cx.content_rect()).expect("known on Windows");
+            let scale = r.pane(key).st.scale;
+            assert_eq!(size, (c.w as f32 / scale, c.h as f32 / scale));
+            r.cx(ONE, move |cx| cx.close_window(key));
+            size
+        };
+        let small = || Config::new("small").size(400.0, 180.0);
+        assert_eq!(size(r, small().resizable(false)), (400.0, 180.0));
+        assert_eq!(size(r, small()), (400.0, 180.0));
+        let owned = small().owned_by(ONE);
+        assert_eq!(size(r, owned.resizable(false)), (400.0, 180.0));
+        assert_eq!(size(r, small().modal_to(ONE)), (400.0, 180.0));
+        // One side below the usual least size, the other above it.
+        let wide = Config::new("wide").size(700.0, 100.0);
+        assert_eq!(size(r, wide), (700.0, 100.0));
+        // A least size that is said is kept, also a larger one than the size.
+        let said = small().min_size(450.0, 200.0);
+        assert_eq!(size(r, said), (450.0, 200.0));
+    });
+}
+
+#[test]
+fn a_first_window_below_the_usual_least_size_opens_as_before_unless_its_size_is_fixed() {
+    let small = || Config::new("one").size(400.0, 180.0);
+    real(small(), Probe::default, |r| {
+        assert_eq!(r.pane(ONE).st.size, (520.0, 360.0));
+    });
+    real(small().resizable(false), Probe::default, |r| {
+        assert_eq!(r.pane(ONE).st.size, (400.0, 180.0));
+    });
+}
+
+/// Closes the first window of an application that stays, does `then` in a message that comes
+/// while no window is open, and answers the key it gives.
+fn reopened(r: &mut Real, then: fn(&mut Cx<'_, Job>) -> WindowKey) -> WindowKey {
+    r.cx(ONE, |cx| cx.close_window(ONE));
+    r.settle();
+    let key = r.on(move |host, el| {
+        let mut key = None;
+        host.with_app(el, |t| {
+            t.call(Instant::now(), |_, cx| {
+                assert_eq!(cx.window_key(), WindowKey::NONE);
+                key = Some(then(cx));
+            });
+        });
+        key.unwrap()
+    });
+    r.settle();
+    key
+}
+
+fn stays() -> Probe {
+    Probe {
+        stays: true,
+        ..Probe::default()
+    }
+}
+
+#[test]
+fn a_window_opened_while_none_is_open_has_the_first_ones_app_id() {
+    real(titled("one").app_id("inbound"), stays, |r| {
+        let two = reopened(r, |cx| cx.open_window(titled("two")).unwrap());
+        assert_eq!(r.pane(two).config.app_id, "inbound");
+        let other = titled("three").app_id("other");
+        let three = r.cx(two, |cx| cx.open_window(other)).unwrap();
+        assert_eq!(r.pane(three).config.app_id, "other", "its own is its own");
+    });
+    // Without one the title stands for it, the first window's.
+    real(titled("one"), stays, |r| {
+        let two = reopened(r, |cx| cx.open_window(titled("two")).unwrap());
+        assert_eq!(r.pane(two).config.app_id, "one");
+    });
+}
+
+#[test]
+fn a_window_opened_while_none_is_open_has_the_dark_mode_in_force_and_keeps_it() {
+    real(titled("one"), stays, |r| {
+        // The hidden window that stands in is made before the mode changes.
+        r.cx(ONE, |cx| {
+            cx.app_window().unwrap();
+            cx.set_dark(true);
+        });
+        let two = reopened(r, |cx| cx.open_window(titled("two")).unwrap());
+        assert!(r.pane(two).st.dark);
+        let h = r.hwnd(two);
+        assert_eq!(platform::title_theme::kept(h), Some(true));
+        // One that says its own mode has it.
+        let light = titled("three").dark(false);
+        let three = r.cx(two, |cx| cx.open_window(light)).unwrap();
+        let h = r.hwnd(three);
+        assert_eq!(platform::title_theme::kept(h), Some(false));
+    });
+}
+
+#[test]
+fn a_window_opened_from_one_whose_mode_was_set_later_keeps_that_mode_too() {
+    plain(|r| {
+        let two = r.open(titled("two"));
+        let h = r.hwnd(two);
+        assert_eq!(platform::title_theme::kept(h), None, "nobody chose one");
+        r.cx(ONE, |cx| cx.set_dark(true));
+        let three = r.open(titled("three"));
+        let h = r.hwnd(three);
+        assert_eq!(platform::title_theme::kept(h), Some(true));
+    });
+}
+
+#[test]
 fn a_window_asked_for_past_the_edge_is_moved_onto_the_work_area() {
     plain(|r| {
         let work = r
