@@ -127,6 +127,8 @@ objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std
 
 # The window of examples/purge_shape.rs; the applications bring their own.
 [target.'cfg(windows)'.dev-dependencies]
+# The host's loop tests: a desktop of their own, so that their windows are never on the person's.
+windows-sys = { version = "0.59", features = ["Win32_System_StationsAndDesktops"] }
 softbuffer = { version = "=0.4.8", default-features = false }
 # examples/webview_child.rs only: a WebView2 as a registered native child, the engine an
 # application such as a mail client would bring. Its default features are Linux's WebKitGTK.
@@ -217,6 +219,10 @@ required-features = ["host"]
 
 [[example]]
 name = "host"
+required-features = ["host"]
+
+[[example]]
+name = "windows"
 required-features = ["host"]
 
 [[example]]

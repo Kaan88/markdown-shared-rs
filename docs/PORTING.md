@@ -63,12 +63,12 @@ It is the guide. The other pages are the reference, read in this order as you ne
 ## 1. Decide: the host, or a loop of your own
 
 The toolkit draws everything itself into a bitmap of BGRA bytes and has no window loop, except
-one opt-in host for one window, `mdshared_ui::host` (feature `host`). Choose before writing
+one opt-in host, `mdshared_ui::host` (feature `host`). Choose before writing
 anything else; changing later means rewriting the loop.
 
 | Take the host (`host::run`) when | Write your own winit loop when |
 |---|---|
-| The application is one window (dialogs, menus, popups and sheets are drawn inside it). | It has several top-level windows or tabs torn into windows (the host is one window; [ROADMAP](ROADMAP.md) W1b). |
+| The application is one window (dialogs, menus, popups and sheets are drawn inside it), or several top-level ones ([w1b-several-windows](features/w1b-several-windows.md)). | It has tabs torn into windows ([ROADMAP](ROADMAP.md) W1b), or several windows beside GTK. |
 | You want the toolkit to own the loop, the present, the damage, the timers, the first frame, the resize band, the input reduction, the shadow and the accessibility adapter. | It already has a tuned loop that works (mdview, mdedit and mdmix's panel have theirs). |
 | | The toolkit's drawing runs inside another program (mdplay's `ui-rs`, a static library for a foobar2000 shim). |
 
@@ -136,7 +136,7 @@ the toolkit's features are invisible to your `cfg`s.
 
 | Feature (crate) | Turn it on when | What it brings | Platforms |
 |---|---|---|---|
-| `host` (`mdshared-ui`) | The application is one window on the toolkit's loop. | `host::run`, `App`, `Cx`, `Event`, `Config`; softbuffer | all |
+| `host` (`mdshared-ui`) | The application's windows, one or several, are on the toolkit's loop. | `host::run`, `App`, `Cx`, `Event`, `Config`; softbuffer | all |
 | `a11y` (`mdshared-ui`) | Always, for a shipped application. | `a11y::*` (an AccessKit tree from the widgets' models) and, with `host`, `App::accessibility` served to UI Automation | the tree everywhere; the adapter on Windows only |
 | `host-shadow` (`mdshared-ui`) | The application ships on Linux. | The host gives its window the drop shadow (KWin's protocol on KDE Wayland, square corners) | Linux; nothing changes elsewhere |
 | `client-margin` (`mdshared-ui`) | With `host-shadow`, for the shadow and rounded corners on every Wayland desktop (and X11 when forced, or for a `host-gtk` window with X11 children on a compositing window manager such as KWin on XWayland). Needs the two patches below. | The client-drawn margin; `x11rb` | Linux |
@@ -215,6 +215,8 @@ These hold for every module and every application ([../AGENTS.md](../AGENTS.md#s
 | `damage_regions` | Once, before `start` | Answer true to get one `draw` per rectangle instead of one for their union. |
 | `accessibility` | When an assistive technology is listening (feature `a11y`) | Add every node, every time; answer the focused one. |
 | `raw` | Every winit event, before the host reduces it | Only for what the host does not reduce: touch, pen, key releases. |
+| `window_closed` | A window has closed | Drop what you kept for its key; stop its worker. |
+| `last_window_closed` | No window is open any more, also when the system destroyed the only one | Nothing: the application ends. Write it to do nothing if it goes on in the tray. |
 
 `Cx`, given with every call, is how you ask the host for things: redraws
 (`request_redraw`, `request_redraw_all`, `animating`), time (`now`, `wake_at`, `timer_at`,
@@ -246,8 +248,15 @@ accessibility (`accessibility_changed`). Each is documented where it is defined,
 - `cx.wake_at(instant)` is one anonymous wake (`Event::Wake`); `cx.timer_at(name, instant)` is
   a named timer you can move or cancel (`App::timer_fired`). Use names for anything with its
   own life (an autosave, a toast's end, a field's caret: `FieldInput::timer_name`).
-- A worker reaches the loop only through `Proxy::send`, which answers false once the window is
-  gone (stop then). For one background task with cancel and progress use
+- **A timer belongs to a window, not to the application:** the one the call that set it came
+  with (`cx.window_key()`), and it goes when that window closes. With several windows, set it in
+  the window it is for: `cx.with_window(key, |cx| cx.timer_at(..))`. In `App::message` the window
+  is the oldest open one, whichever that is then. For a time that must outlive every window (a
+  daily check, an end after N seconds) a thread of your own sleeps and sends a message
+  (`examples/windows.rs`, `--seconds`).
+- A worker reaches the loop only through `Proxy::send`, which answers false once the application
+  has ended (stop then), or `Proxy::send_to` for one window (dropped by the host once that window has
+  closed; it still answers true, so stop its worker in `App::window_closed`). For one background task with cancel and progress use
   `mdshared_app::job`; for many small ones (thumbnails, sizes) `mdshared_app::pool`, which drops
   stale work by generation.
 - Never block the loop's thread: file dialogs (`platform::pick_*_async`), portal reads and
@@ -306,7 +315,11 @@ a port done.
    something changes that no redraw shows. Only Windows has an adapter today, but the tree is
    built and tested everywhere.
 9. **Close on `CloseRequested`** with `cx.exit()`, or hide to a tray with `cx.hide_window()`
-   (a no-op on Wayland, where the window keeps drawing; plan for it).
+   (a no-op on Wayland, where the window keeps drawing; plan for it). With several windows answer
+   it with `cx.close_window(cx.window_key())`. A dialog that asks "keep running in the tray?" may
+   hide its owner and close itself in one call: the owner stays hidden. While the owner is hidden,
+   or minimized on Windows, a new dialog over it is not seen either: bring it forward
+   (`cx.bring_forward(key)` shows both) or open it without an owner.
 10. **Let test runs stay in the background:** `Config::background_from_env()` reads
     `MDSHARED_BACKGROUND=1`, so automated runs never take the user's keyboard or come in front.
 11. **Keep the window's place between runs with `window_state::Saver`:** the settings key and

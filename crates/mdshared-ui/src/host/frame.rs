@@ -245,12 +245,38 @@ pub(super) struct Visibility {
     minimized: bool,
     /// The application hid the window on purpose.
     app: bool,
+    /// A window that owns this one is minimized or hidden, and this one is off the screen with it.
+    owner: bool,
 }
 
 impl Visibility {
     /// True while the window is covered, minimized, or hidden by the application.
     pub(super) fn hidden(self) -> bool {
-        self.occluded || self.minimized || self.app
+        self.occluded || self.gone()
+    }
+
+    /// True while it is off the screen for a reason that lasts: minimized or hidden, by itself or
+    /// with its owner. A covered window is not.
+    pub(super) fn gone(self) -> bool {
+        self.minimized || self.app || self.owner
+    }
+
+    /// The window's owner went out of sight (`true`) or came back. True when that makes it seen
+    /// again.
+    pub(super) fn set_owner_gone(&mut self, gone: bool) -> bool {
+        let was = self.hidden();
+        self.owner = gone;
+        was && !self.hidden()
+    }
+
+    /// Whether it is out of sight with its owner.
+    pub(super) fn owner_gone(self) -> bool {
+        self.owner
+    }
+
+    /// Whether the system minimized the window itself.
+    pub(super) fn minimized(self) -> bool {
+        self.minimized
     }
 
     /// The application hid the window (`true`) or showed it again. True when that makes it seen
@@ -308,6 +334,11 @@ impl Release {
         }
     }
 
+    /// Whether the window's own was let go of since it was last seen.
+    pub(super) fn released(self) -> bool {
+        self.released
+    }
+
     /// Whether anything may ever be let go of.
     pub(super) fn enabled(self) -> bool {
         self.enabled
@@ -323,7 +354,7 @@ impl Release {
             self.released = false;
             return false;
         }
-        let gone = vis.app || vis.minimized || system_minimized == Some(true);
+        let gone = vis.gone() || system_minimized == Some(true);
         if !self.enabled || self.released || !gone {
             return false;
         }
@@ -336,8 +367,13 @@ impl Release {
 /// frame makes a bitmap of the window's size again, which holds nothing of the last frame. The
 /// window's own buffer is the caller's, which has the surface.
 pub(super) fn let_go(bmp: &mut Bitmap, gfx: &mut Gfx, damage: &mut Damage) {
-    *bmp = Bitmap::new(1, 1);
+    let_go_frame(bmp, damage);
     gfx.release_caches();
+}
+
+/// [`let_go`] without the caches, for a window that shares them with one that is still seen.
+pub(super) fn let_go_frame(bmp: &mut Bitmap, damage: &mut Damage) {
+    *bmp = Bitmap::new(1, 1);
     damage.all();
 }
 

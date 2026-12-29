@@ -37,7 +37,7 @@ application's session asks; the ids stay because its plan names them.
 | F7 | The shell's context menu for a file | mdfile's plan, section 6, item 14, and its spike S4 |
 | L8 | Dragging files out to other applications | mdfile's plan, section 6, items 15 and 18, and its spike S3. Inbound wants it too. The host's part that turns winit's drop target off is built: [features/host-winit-drop-target.md](features/host-winit-drop-target.md) |
 | L9 | Files on the clipboard | mdfile's plan, section 6, item 12. Pictures: mdmail handles its own |
-| W1b (windows) | Several windows, and tabs torn into windows, in one host loop | mdfile's plan, section 6, item 16, and its spike S6 |
+| W1b (tabs) | Tabs torn into windows. Several windows in one host loop are built: [features/w1b-several-windows.md](features/w1b-several-windows.md) | mdfile's plan, section 6, item 16, and its spike S6 |
 
 mdfile also waits for CS3, CS10 and CS11 below (its item 13).
 
@@ -45,7 +45,7 @@ mdfile also waits for CS3, CS10 and CS11 below (its item 13).
 
 | Id | What | Size, risk | Builds on | Notes |
 |---|---|---|---|---|
-| W1b | **The rest of the window host**, apart from several windows (above): on Linux a backdrop, which needs a present with alpha (stock softbuffer presents Xrgb8888, so frosted chrome is black); on macOS the native frame's specifics, the menu bar and the open-documents event; key releases | L, high | `host`, `shadow`, `menu_bar`, `open_documents` | |
+| W1b | **The rest of the window host**, apart from tabs torn into windows (above): on Linux a backdrop, which needs a present with alpha (stock softbuffer presents Xrgb8888, so frosted chrome is black); on macOS the native frame's specifics, the menu bar and the open-documents event; key releases | L, high | `host`, `shadow`, `menu_bar`, `open_documents` | |
 | W7 | **Notifications on macOS**, through `objc2-user-notifications` as decided below. Windows is done; Linux is built and has not been tried on a desktop | M, high | `notify` | |
 | W9 | **Translations.** Every text the toolkit itself draws goes through a table an application can replace; plural forms; `fmt` taking a locale's separators | L, medium | `fmt`, `overlay`, `notice`, `settings`, `stale` |  |
 | W10 | **The tray on Linux when its watcher restarts** (Sözlük). The StatusNotifierItem registers with the `StatusNotifierWatcher` once, in `Tray::new`, and not again when the watcher restarts or comes up after the application. The icon is then gone while the application thinks it is there, and a window hidden to the tray has no way back. Wanted: watch the watcher's name on the bus (`NameOwnerChanged`), register again when it comes back, and tell the application when the icon is gone or back (an `Event` beside `Clicked`). The Linux backend has not been tried against a real tray either | M, medium | `tray` (`tray/sni.rs`), `host` (`Cx::show_window`) | |
