@@ -163,6 +163,8 @@ and 58.1 ms at `11712487` (medians; the middle half 56.8 to 59.1 and 57.2 to 59.
   be broken visibly because another one did the same were taken out.
 - **Not seen by a person:** anything on a visible desktop. That covers the look, Mica, snap layouts,
   two monitors of different scale, the taskbar buttons and the keyboard.
-- **Linux and macOS:** type-checked with Clippy only (Linux also with `host-shadow` and `host-gtk`).
-  No window was opened there. That owned windows go on there while their owner is minimized is
-  tested as a rule only.
+- **Linux:** the host's tests that open no window were run (`host`, and `host-shadow`); `host-gtk`
+  was only type-checked. The tests with real windows are for Windows only, and no window was opened
+  on Linux.
+- **macOS:** type-checked with Clippy only, not run.
+- That owned windows go on there while their owner is minimized is tested as a rule only.
