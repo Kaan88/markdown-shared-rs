@@ -5,11 +5,13 @@
 //!
 //! The main window has two buttons. **New download** opens a progress window: independent, with a
 //! taskbar button of its own, of a fixed size, and without taking the keyboard
-//! (`Config::activate(false)`), because a download can begin while the person types. A worker
-//! thread sends its progress to that one window (`Proxy::send_to`); what it sends after the window
-//! was closed is dropped by the host. **Options** opens a window owned by the main one and modal
-//! to it (`Config::modal_to`): it is centred over it, stays above it, and until it is closed the
-//! main window takes no input. Escape and its close button both arrive as `CloseRequested`.
+//! (`Config::activate(false)`), because a download can begin while the person types. It is
+//! smaller than the usual least size and says none: a later window opens at the size asked for.
+//! A worker thread sends its progress to that one window (`Proxy::send_to`); what it sends after
+//! the window was closed is dropped by the host. **Options** opens a window owned by the main one
+//! and modal to it (`Config::modal_to`): it is centred over it, stays above it, and until it is
+//! closed the main window takes no input. Escape and its close button both arrive as
+//! `CloseRequested`.
 //!
 //! The application keeps one [`View`] for each window, found by `Cx::window_key` at the head of
 //! every call and dropped in `App::window_closed`. Closing the main window leaves the others open.
@@ -18,8 +20,9 @@
 //!
 //! `--script` does all of this with nobody at the mouse and prints each step. `--seconds N` ends
 //! it after N seconds. `--measure N` opens progress windows until N windows are open, prints for
-//! each the time from the request to its first frame on the screen, and then does nothing, so
-//! that its memory and its idle work can be read from outside.
+//! each its size and the time from the request to its first frame on the screen, and then does
+//! nothing, so that its memory and its idle work can be read from outside. With `--seconds` it
+//! says at the end how many frames were drawn after the last window was there.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -157,6 +160,8 @@ struct Downloads {
     /// When each window that has not been seen yet was asked for (`--measure`).
     asked: BTreeMap<WindowKey, Instant>,
     frames: u64,
+    /// How many of them had been drawn when all windows of `--measure` had been seen.
+    frames_when_ready: Option<u64>,
 }
 
 fn main_config() -> Config {
@@ -251,7 +256,7 @@ impl App for Downloads {
         }
         match self.measure {
             0 => {}
-            1 => println!("ready"),
+            1 => cx.timer_at("ready", now + Duration::from_millis(500)),
             _ => cx.timer_at("open", now + Duration::from_millis(300)),
         }
     }
@@ -259,7 +264,15 @@ impl App for Downloads {
     fn timer_fired(&mut self, cx: &mut Cx<'_, Msg>, name: &str) {
         if name == "end" {
             println!("end after {} frames", self.frames);
+            if let Some(then) = self.frames_when_ready {
+                println!("{} of them while idle", self.frames - then);
+            }
             cx.exit();
+            return;
+        }
+        if name == "ready" {
+            self.frames_when_ready = Some(self.frames);
+            println!("ready");
             return;
         }
         if name == "open" {
@@ -269,7 +282,8 @@ impl App for Downloads {
             if self.views.len() < self.measure {
                 cx.timer_at("open", cx.now() + Duration::from_millis(200));
             } else {
-                println!("ready");
+                // Once the last one has been drawn and shown.
+                cx.timer_at("ready", cx.now() + Duration::from_millis(500));
             }
             return;
         }
@@ -327,15 +341,20 @@ impl App for Downloads {
                 cx.request_redraw_all();
                 cx.accessibility_changed();
             }
-            // No window is open, so this comes with `WindowKey::NONE`; opening one works.
-            Msg::ComeBack => match cx.open_window(main_config()) {
-                Ok(key) => {
-                    println!("back as {key:?}");
-                    self.views.insert(key, View::new(Content::Main));
-                    self.main = Some(key);
+            // No window is open, so this comes with `WindowKey::NONE`; opening one works. No
+            // `Event::Theme` came meanwhile either: the mode is read again.
+            Msg::ComeBack => {
+                let dark = mdshared_ui::platform::system_is_dark();
+                self.pal = if dark { DARK } else { LIGHT };
+                match cx.open_window(main_config().dark(dark)) {
+                    Ok(key) => {
+                        println!("back as {key:?}");
+                        self.views.insert(key, View::new(Content::Main));
+                        self.main = Some(key);
+                    }
+                    Err(e) => eprintln!("windows: {e}"),
                 }
-                Err(e) => eprintln!("windows: {e}"),
-            },
+            }
         }
     }
 
@@ -452,7 +471,9 @@ impl App for Downloads {
             && self.measure > 0
         {
             let ms = at.elapsed().as_secs_f64() * 1000.0;
-            println!("first frame of {:?} after {ms:.1} ms", cx.window_key());
+            let (w, h) = cx.size();
+            let key = cx.window_key();
+            println!("first frame of {key:?}, {w} by {h}, after {ms:.1} ms");
         }
     }
 
@@ -556,6 +577,7 @@ fn main() {
         measure: number("--measure").unwrap_or(0) as usize,
         asked: BTreeMap::new(),
         frames: 0,
+        frames_when_ready: None,
     };
     if let Err(e) = host::run(main_config().dark(dark), app) {
         eprintln!("windows: {e}");
