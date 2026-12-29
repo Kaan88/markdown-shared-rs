@@ -418,7 +418,7 @@ fn put(window: &Window, config: &Config, owner: Option<(&Window, Option<ScreenRe
         OpenAt::Saved(saved) => {
             // Maximizing shows a hidden window for a moment, and would activate it.
             let restore = || window_state::restore_place(window, &saved).is_some();
-            if super::run::opening(window, config, false, restore) {
+            if super::run::unasked(window, config, restore) {
                 return;
             }
             OpenAt::Owner

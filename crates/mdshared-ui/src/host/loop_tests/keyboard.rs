@@ -499,6 +499,31 @@ fn a_window_that_opened_by_itself_has_the_keyboard_when_it_is_shown_again() {
 }
 
 #[test]
+fn a_window_made_without_the_keyboard_comes_back_with_its_owner_without_it() {
+    plain(|r| {
+        let tool = r.open(titled("tool").owned_by(ONE).activate(false));
+        let owner = r.hwnd(ONE);
+        r.cx(ONE, |cx| cx.hide_window());
+        r.settle();
+        // Not only in the end: at no moment, or the owner would lose it and get it back.
+        let had = Rc::new(RefCell::new(Vec::new()));
+        let to = had.clone();
+        r.host().app.on_seen = Some(Box::new(move |cx, ()| {
+            if cx.window_key() == tool {
+                to.borrow_mut().push(system::active());
+            }
+        }));
+        r.cx(ONE, |cx| cx.show_window());
+        r.settle();
+        let had = had.borrow();
+        assert!(
+            !had.is_empty() && had.iter().all(|h| *h == owner),
+            "{had:?}"
+        );
+    });
+}
+
+#[test]
 fn an_owned_window_minimized_and_then_asked_forward_is_seen() {
     plain(|r| {
         let two = r.open(titled("two").owned_by(ONE));

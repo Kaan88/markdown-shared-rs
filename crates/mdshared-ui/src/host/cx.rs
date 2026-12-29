@@ -576,8 +576,8 @@ impl<M: 'static> Cx<'_, M> {
     /// settings line) or the desktop does not let a window be placed (Wayland outside KDE):
     /// the window then opens at [`Config::size`](super::Config::size) where the system puts it.
     /// In the background ([`Config::background`](super::Config::background)) it neither
-    /// activates nor raises the window, and before the first show of one that is not to have the
-    /// keyboard from it ([`Config::activate`](super::Config::activate)) it does not activate it.
+    /// activates nor raises the window, and it does not activate one made without the keyboard
+    /// ([`Config::activate`](super::Config::activate)).
     /// The size the host reports follows by an
     /// [`Event::Resize`](super::Event::Resize).
     ///
@@ -591,7 +591,7 @@ impl<M: 'static> Cx<'_, M> {
             return false;
         }
         let window = self.window;
-        super::run::opening(window, self.config, self.st.shown, || {
+        super::run::unasked(window, self.config, || {
             // One call for both: under KDE on Wayland the move is KWin's, a moment later, and
             // a maximize made here after it would be undone by it.
             crate::window_state::restore_place(window, saved).is_some()

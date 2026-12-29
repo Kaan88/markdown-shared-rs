@@ -70,6 +70,8 @@ struct Probe {
     stays: bool,
     on_start: Option<Once>,
     on_draw: Option<Hook<()>>,
+    /// A frame was presented to a window that is on the screen.
+    on_seen: Option<Hook<()>>,
     on_timer: Option<Hook<String>>,
     on_event: Option<Hook<Event>>,
 }
@@ -115,6 +117,11 @@ impl App for Probe {
         if report.ok {
             self.log
                 .push((cx.window_key(), Said::Presented(report.on_screen)));
+        }
+        if report.on_screen
+            && let Some(f) = self.on_seen.as_mut()
+        {
+            f(cx, ());
         }
     }
 

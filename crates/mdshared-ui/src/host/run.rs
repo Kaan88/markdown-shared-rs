@@ -69,20 +69,19 @@ pub(super) fn quietly<R>(background: bool, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// [`quietly`] for what the host does to a window until it has been seen (`shown`: it has): one that
-/// is not to have the keyboard from its first show ([`Config::activate`](super::Config::activate))
-/// is not activated by it either, also when it opens maximized (Windows).
-pub(super) fn opening<R>(w: &Window, c: &super::Config, shown: bool, f: impl FnOnce() -> R) -> R {
+/// [`quietly`] for the host's own placing and showing of a window: one made without the keyboard
+/// ([`Config::activate`](super::Config::activate)) is not activated by it either, also when it is
+/// maximized (Windows).
+pub(super) fn unasked<R>(w: &Window, c: &super::Config, f: impl FnOnce() -> R) -> R {
     #[cfg(windows)]
-    if !shown
-        && !c.activate
+    if !c.activate
         && let Some(h) = hwnd(w)
     {
         return quietly(c.background, || {
             platform::background::without_activating(h, f)
         });
     }
-    let _ = (w, shown);
+    let _ = w;
     quietly(c.background, f)
 }
 
@@ -385,9 +384,7 @@ impl<A: App> Turn<'_, A> {
             self.refresh_tree(true);
         }
         let window = &self.pane.win.window;
-        opening(window, &self.pane.config, !first, || {
-            window.set_visible(true)
-        });
+        unasked(window, &self.pane.config, || window.set_visible(true));
         self.pane.st.on_screen = true;
         // winit shows a window made without the keyboard without giving it one every time, not only
         // the first. Shown again by the application it is a window like any other. Before the
