@@ -119,7 +119,7 @@ impl<A: App> Turn<'_, A> {
     /// Draws the damage and presents it. Nothing while the window cannot be seen: the damage
     /// waits.
     pub(super) fn frame(&mut self, now: Instant) {
-        if self.pane.st.vis.hidden() {
+        if self.pane.st.vis.hidden() || self.closing() {
             return;
         }
         // A held layer frame ([`Cx::hold_layers`]) is the last one drawn until it is committed:

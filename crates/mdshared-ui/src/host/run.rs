@@ -360,6 +360,10 @@ impl<A: App> Turn<'_, A> {
         self.sync_shadow(assumed);
         self.pane.st.damage.all();
         self.frame(now);
+        if self.closing() {
+            // Asked before, or in the draw: it is not shown for a moment first.
+            return;
+        }
         if first {
             self.refresh_tree(true);
         }
@@ -566,6 +570,9 @@ impl<A: App> Turn<'_, A> {
     #[cfg(all(feature = "a11y", windows))]
     pub(super) fn refresh_tree(&mut self, always: bool) {
         self.pane.st.touched = false;
+        if self.closing() {
+            return;
+        }
         let win = &mut self.pane.win;
         let Ok(mut access) = self.pane.access.lock() else {
             return;

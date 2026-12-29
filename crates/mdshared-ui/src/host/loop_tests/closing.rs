@@ -177,6 +177,111 @@ fn windows_that_open_windows_and_close_each_other_come_to_rest() {
 }
 
 #[test]
+fn the_end_of_the_only_window_by_the_system_ends_the_application() {
+    plain(|r| {
+        r.log();
+        let h = r.hwnd(ONE);
+        system::destroy(h);
+        r.settle();
+        assert!(r.ended, "nothing would ever wake or show it again");
+        let log = r.log();
+        let last: Vec<&Said> = log.iter().rev().take(2).map(|(_, s)| s).collect();
+        assert_eq!(last, [&Said::NoneLeft, &Said::Closed(ONE)], "{log:?}");
+    });
+}
+
+#[test]
+fn a_window_that_is_closing_is_neither_drawn_nor_shown_nor_asked_for_its_tree() {
+    plain(|r| {
+        let two = r.open(titled("two"));
+        r.cx(two, |cx| cx.hide_window());
+        #[cfg(feature = "a11y")]
+        {
+            let h = r.hwnd(ONE);
+            assert!(system::ask_for_tree(h));
+            let h = r.hwnd(two);
+            assert!(system::ask_for_tree(h));
+        }
+        r.settle();
+        r.log();
+        // Asked in either order, and by way of another window.
+        r.cx(two, move |cx| {
+            cx.show_window();
+            cx.accessibility_changed();
+            cx.close_window(two);
+        });
+        r.settle();
+        assert_eq!(r.log_of(two), []);
+        let three = r.open(titled("three"));
+        r.log();
+        r.cx(ONE, move |cx| {
+            cx.with_window(three, |cx| {
+                cx.request_redraw_all();
+                cx.accessibility_changed();
+            });
+            cx.close_window(three);
+        });
+        r.settle();
+        assert_eq!(r.log_of(three), []);
+        // With no redraw due, which would have put the tree off.
+        #[cfg(feature = "a11y")]
+        {
+            let asked = r.open(titled("asked"));
+            let h = r.hwnd(asked);
+            assert!(system::ask_for_tree(h));
+            r.settle();
+            r.log();
+            r.cx(asked, move |cx| {
+                cx.accessibility_changed();
+                cx.close_window(asked);
+            });
+            r.settle();
+            assert_eq!(r.log_of(asked), []);
+        }
+        // In the middle of its own frame.
+        let four = r.open(titled("four"));
+        r.log();
+        r.on(move |host, el| {
+            host.with(el, four, |t| {
+                t.pane.st.damage.all();
+                t.desk.book.close(four);
+                t.window_event(WindowEvent::RedrawRequested);
+                t.after();
+            });
+        });
+        r.settle();
+        assert_eq!(r.log_of(four), []);
+        // Closed in its own first draw: it is drawn, and never comes on the screen.
+        r.host().app.on_draw = Some(Box::new(|cx, ()| {
+            if cx.title() == "five" {
+                cx.close_window(cx.window_key());
+            }
+        }));
+        let five = r.cx(ONE, |cx| cx.open_window(titled("five"))).unwrap();
+        r.settle();
+        let log = r.log_of(five);
+        assert!(log.contains(&Said::Drew), "{log:?}");
+        assert!(!log.contains(&Said::Presented(true)), "{log:?}");
+        // The log is silent about a closing window: the window itself, before it is gone.
+        let seen = r.on(|host, el| {
+            let mut key = None;
+            host.with(el, ONE, |t| {
+                t.call(Instant::now(), |_, cx| {
+                    key = Some(cx.open_window(titled("five")).unwrap());
+                });
+            });
+            let shown = host.with(el, key.unwrap(), |t| {
+                t.first_show(Instant::now());
+                assert!(t.closing(), "asked in the draw");
+                system::visible(crate::host::run::hwnd(&t.pane.win.window).unwrap())
+            });
+            shown.unwrap()
+        });
+        assert!(!seen, "it was on the screen for a moment");
+    });
+}
+
+#[test]
 fn a_panic_caught_in_another_windows_call_leaves_that_window_open() {
     plain(|r| {
         let dialog = r.open(titled("two").modal_to(ONE));
