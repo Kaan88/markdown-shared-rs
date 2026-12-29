@@ -182,6 +182,49 @@ fn a_window_that_comes_back_with_its_owner_leaves_the_keyboard_to_it() {
         r.cx(ONE, |cx| cx.show_window());
         r.settle();
         assert_eq!(system::active(), r.hwnd(dialog));
+        assert!(!system::enabled(owner), "the dialog is still open");
+    });
+}
+
+#[test]
+fn an_owner_stays_disabled_whatever_is_done_to_it_until_its_dialog_goes() {
+    plain(|r| {
+        let owner = r.hwnd(ONE);
+        type Act = fn(&mut Cx<'_, Job>);
+        let hide: Act = |cx| cx.hide_window();
+        let show: Act = |cx| cx.show_window();
+        let toggle: Act = |cx| cx.toggle_maximize();
+        let minimize: Act = |cx| cx.minimize();
+        let restore: Act = |cx| cx.restore();
+        let acts = [hide, show, toggle, toggle, minimize, restore];
+        // However the dialog goes: closed, hidden first, or taken by the system.
+        for end in 0..3 {
+            let dialog = r.open(titled("dialog").modal_to(ONE));
+            for (i, act) in acts.into_iter().enumerate() {
+                r.cx(ONE, act);
+                r.settle();
+                assert!(!system::enabled(owner), "after act {i}");
+                assert!(r.pane(ONE).st.blocked);
+            }
+            if end == 1 {
+                r.cx(dialog, |cx| cx.hide_window());
+                r.settle();
+                assert!(system::enabled(owner), "free while it is hidden");
+            }
+            if end == 2 {
+                system::destroy(r.hwnd(dialog));
+            } else {
+                r.cx(ONE, move |cx| cx.close_window(dialog));
+            }
+            r.settle();
+            assert!(system::enabled(owner), "end {end}");
+            // And it is not disabled again by the same acts.
+            for (i, act) in acts.into_iter().enumerate() {
+                r.cx(ONE, act);
+                r.settle();
+                assert!(system::enabled(owner), "after act {i}");
+            }
+        }
     });
 }
 

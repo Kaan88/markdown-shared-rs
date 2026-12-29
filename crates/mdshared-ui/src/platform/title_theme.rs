@@ -20,8 +20,14 @@
 //! the window (installing the procedure if [`install`] was not called), and from then on the
 //! procedure, after winit has handled a `WM_SETTINGCHANGE`, sets the recorded mode again
 //! ([`platform::style_window`](super::style_window), the DWM attribute the host set it with).
-//! `WM_ENTERSIZEMOVE`, after which it calls [`owner::move_begins`](super::owner::move_begins), is
-//! the one other message it does anything on.
+//! Being the one procedure of ours in front of every host window, it does two things more:
+//!
+//! - after `WM_ENTERSIZEMOVE` it calls [`owner::move_begins`](super::owner::move_begins);
+//! - at `WM_STYLECHANGING` it leaves a disabled window disabled. winit knows nothing of
+//!   `WS_DISABLED` and writes the whole style again after a show, a hide and a maximize, which would
+//!   give the owner of an open modal window its input back. `EnableWindow`, with which the host
+//!   disables and enables, writes no style in this way and is not held up.
+//!
 //! Nothing else is answered or changed: winit still sees the message first and still sends its
 //! `ThemeChanged`. The mode is read after winit's procedure returns, so an application that
 //! follows the system (it calls `Cx::set_dark` from `Event::Theme`) gets the mode it set
@@ -49,8 +55,9 @@ use std::cell::RefCell;
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, SetLastError, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, GetWindowLongPtrW, GetWindowThreadProcessId,
-    SetWindowLongPtrW, WM_ENTERSIZEMOVE, WM_NCDESTROY, WM_SETTINGCHANGE, WNDPROC,
+    CallWindowProcW, DefWindowProcW, GWL_STYLE, GWLP_WNDPROC, GetWindowLongPtrW,
+    GetWindowThreadProcessId, STYLESTRUCT, SetWindowLongPtrW, WM_ENTERSIZEMOVE, WM_NCDESTROY,
+    WM_SETTINGCHANGE, WM_STYLECHANGING, WNDPROC, WS_DISABLED,
 };
 
 /// A window whose procedure was replaced by [`procedure`], the one it replaced (winit's, or
@@ -193,6 +200,13 @@ unsafe extern "system" fn procedure(
         // SAFETY: the default procedure for the message received.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
+    if msg == WM_STYLECHANGING && wparam as i32 == GWL_STYLE {
+        // SAFETY: for this message `lparam` points at the STYLESTRUCT the system passes, writable
+        // for the length of the call.
+        if let Some(style) = unsafe { (lparam as *mut STYLESTRUCT).as_mut() } {
+            style.styleNew |= style.styleOld & WS_DISABLED;
+        }
+    }
     // SAFETY: `prev` came from `GetWindowLongPtrW(GWLP_WNDPROC)` of this window, a window
     // procedure or a handle `CallWindowProcW` knows how to call; `WNDPROC` is an optional
     // function pointer, the same size as that value. The message is the one received. No
@@ -597,6 +611,32 @@ pub(crate) mod tests {
         assert_eq!(take_notes(), [Note::System(false)]);
         assert!(!installed(hwnd as isize));
         assert_eq!(kept(hwnd as isize), None);
+    }
+
+    #[test]
+    fn a_style_written_anew_leaves_a_disabled_window_disabled_and_an_enabled_one_enabled() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
+        let hwnd = window();
+        assert!(install(hwnd as isize));
+        // SAFETY: a live window of this thread; no call takes a pointer.
+        let enable = |on: bool| unsafe { EnableWindow(hwnd, on.into()) };
+        // SAFETY: as above.
+        let enabled = || unsafe { IsWindowEnabled(hwnd) != 0 };
+        // What winit does after a show or a maximize: the whole style, as it knows it.
+        // SAFETY: as above.
+        let write = || unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, WS_OVERLAPPED as isize) };
+        write();
+        assert!(enabled());
+        for _ in 0..2 {
+            enable(false);
+            write();
+            assert!(!enabled());
+            enable(true);
+            assert!(enabled(), "the host's own word counts");
+            write();
+            assert!(enabled());
+        }
+        destroy(hwnd);
     }
 
     #[test]
