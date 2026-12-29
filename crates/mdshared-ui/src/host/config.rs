@@ -208,7 +208,8 @@ impl Config {
 
     /// Whether showing the window for the first time gives it the keyboard. On by default. Off
     /// for one that opens by itself (a download that began): on Windows it then comes up without
-    /// taking the keyboard, and takes it from a press as any other. It can still come up over the
+    /// taking the keyboard, also maximized ([`OpenAt::Saved`]), and takes it from a press as any
+    /// other. It can still come up over the
     /// window the person works in; [`background`](Self::background) puts it behind that one, and
     /// keeps it from ever taking the keyboard. Leave it on for a modal window: its owner takes no
     /// input any more, so a person who types would type to nobody.

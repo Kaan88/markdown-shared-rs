@@ -21,6 +21,11 @@
 //!   window nor raise it. The host wraps its own calls in it; what the person does (a click on the
 //!   taskbar button, Alt+Tab) is not inside it and activates the window as usual.
 //!
+//! `SW_MAXIMIZE` activates the window whatever those flags and the style say. So [`quietly`] also
+//! sets a hook of the thread for as long as it lasts (`WH_CBT`), which refuses to activate a window
+//! that is kept. [`without_activating`] refuses it for one window that is not kept in the background
+//! but must not take the keyboard by its first show.
+//!
 //! A minimize is made here ([`minimize`], `SW_SHOWMINNOACTIVE`), not by winit: winit's
 //! `SW_MINIMIZE` activates the next window, which would move the foreground.
 //!
@@ -42,11 +47,12 @@ use std::cell::{Cell, RefCell};
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, SetLastError, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowLongW, GetWindowPlacement, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, IsZoomed, MA_NOACTIVATE, STYLESTRUCT, SW_HIDE, SW_MAXIMIZE,
-    SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SetWindowLongPtrW, SetWindowLongW, SetWindowPlacement, SetWindowPos, ShowWindow,
+    CallNextHookEx, CallWindowProcW, DefWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowPlacement,
+    GetWindowThreadProcessId, HCBT_ACTIVATE, HHOOK, IsIconic, IsWindowVisible, IsZoomed,
+    MA_NOACTIVATE, STYLESTRUCT, SW_HIDE, SW_MAXIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowLongW,
+    SetWindowPlacement, SetWindowPos, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_CBT,
     WINDOWPLACEMENT, WINDOWPOS, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_STYLECHANGING,
     WM_WINDOWPOSCHANGING, WNDPROC, WPF_RESTORETOMAXIMIZED, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
 };
@@ -63,6 +69,8 @@ thread_local! {
     static ENTRIES: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
     /// How deep the thread is in [`quietly`].
     static QUIET: Cell<u32> = const { Cell::new(0) };
+    /// The window [`without_activating`] works on now, 0 for none.
+    static HELD_BACK: Cell<isize> = const { Cell::new(0) };
 }
 
 fn prev_of(hwnd: isize) -> Option<isize> {
@@ -196,7 +204,7 @@ fn behind_foreground(window: HWND) {
 }
 
 /// Runs `f` with every change of place of a window kept in the background made without
-/// activating it and without raising it (`SWP_NOACTIVATE | SWP_NOZORDER`). Nested calls are
+/// activating it and without raising it (`SWP_NOACTIVATE | SWP_NOZORDER`, and [`Refusal`]). Nested calls are
 /// fine; the guard ends with the outermost, also when `f` panics.
 pub(crate) fn quietly<R>(f: impl FnOnce() -> R) -> R {
     struct Guard;
@@ -207,7 +215,69 @@ pub(crate) fn quietly<R>(f: impl FnOnce() -> R) -> R {
     }
     QUIET.with(|q| q.set(q.get() + 1));
     let _guard = Guard;
+    let _refusal = Refusal::begin();
     f()
+}
+
+/// Runs `f` without activating the window `hwnd` of this thread by it, kept in the background or not.
+/// Other windows are activated as usual, and so is this one afterwards. It ends with `f`, also when
+/// `f` panics.
+pub(crate) fn without_activating<R>(hwnd: isize, f: impl FnOnce() -> R) -> R {
+    struct Guard(isize);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HELD_BACK.set(self.0);
+        }
+    }
+    let _guard = Guard(HELD_BACK.replace(hwnd));
+    let _refusal = Refusal::begin();
+    f()
+}
+
+/// Whether `hwnd` is not to be activated now.
+fn refuses(hwnd: isize) -> bool {
+    hwnd != 0 && (HELD_BACK.get() == hwnd || QUIET.get() > 0 && prev_of(hwnd).is_some())
+}
+
+/// The thread's hook that refuses the activations [`refuses`] names, from [`begin`](Refusal::begin)
+/// until it is dropped. Null when the system gave none: the flags and the style are then all there is.
+struct Refusal(HHOOK);
+
+impl Refusal {
+    fn begin() -> Refusal {
+        // SAFETY: `refuse` has a hook procedure's signature. The hook is for this thread alone, so
+        // it needs no module.
+        Refusal(unsafe {
+            SetWindowsHookExW(
+                WH_CBT,
+                Some(refuse),
+                std::ptr::null_mut(),
+                GetCurrentThreadId(),
+            )
+        })
+    }
+}
+
+impl Drop for Refusal {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: the hook `begin` made, taken off once, on its thread.
+            unsafe { UnhookWindowsHookEx(self.0) };
+        }
+    }
+}
+
+/// The hook of [`Refusal`].
+///
+/// # Safety
+/// Called by Windows as a `WH_CBT` hook of this thread.
+unsafe extern "system" fn refuse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // For this code `wparam` is the window about to be activated; 1 keeps it from that.
+    if code == HCBT_ACTIVATE as i32 && refuses(wparam as isize) {
+        return 1;
+    }
+    // SAFETY: passes on what was received; the first argument is not looked at.
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
 
 /// Runs `change`, which may make `window` (of this thread) visible, and hides it again when it
@@ -469,6 +539,26 @@ mod tests {
         );
         // SAFETY: a window of this thread, destroyed once.
         unsafe { DestroyWindow(hwnd) };
+    }
+
+    #[test]
+    fn only_the_windows_meant_are_refused_and_only_for_as_long_as_it_lasts() {
+        let kept = window() as isize;
+        let other = window() as isize;
+        assert!(keep(kept));
+        assert!(!refuses(kept) && !refuses(other) && !refuses(0));
+        quietly(|| assert!(refuses(kept) && !refuses(other) && !refuses(0)));
+        without_activating(other, || {
+            assert!(refuses(other) && !refuses(kept) && !refuses(0));
+            without_activating(kept, || assert!(refuses(kept) && !refuses(other)));
+            assert!(refuses(other));
+        });
+        let _ = std::panic::catch_unwind(|| without_activating(other, || panic!("unwinds")));
+        assert!(!refuses(kept) && !refuses(other));
+        for hwnd in [kept, other] {
+            // SAFETY: a window of this thread, destroyed once.
+            unsafe { DestroyWindow(hwnd as HWND) };
+        }
     }
 
     /// A hidden window of this thread with a frame that can be maximized, far off every screen

@@ -377,6 +377,119 @@ fn a_window_asked_for_past_the_edge_is_moved_onto_the_work_area() {
     });
 }
 
+/// The settings value of a window at (40, 60) of 320 by 240 on the monitor the first one is on.
+fn saved(r: &mut Real, maximized: bool) -> String {
+    let now = r.cx(ONE, |cx| crate::window_state::capture(cx.window()));
+    let mut state = now.expect("measured");
+    state.rect = Rect::new(40.0, 60.0, 320.0, 240.0);
+    state.maximized = maximized;
+    state.to_setting()
+}
+
+#[test]
+fn a_window_opens_at_its_saved_place_with_the_keyboard_only_when_it_is_to_have_it() {
+    plain(|r| {
+        let one = r.hwnd(ONE);
+        let work = r
+            .cx(ONE, |cx| crate::place::work_area(cx.window()))
+            .unwrap();
+        for maximized in [false, true] {
+            let saved = saved(r, maximized);
+            let plain = || titled("two").open_at(OpenAt::Saved(saved.clone()));
+            for (config, takes) in [
+                (plain(), true),
+                (plain().activate(false), false),
+                (plain().background(true), false),
+            ] {
+                let case = format!("maximized {maximized}, takes {takes}");
+                let two = r.cx(ONE, move |cx| {
+                    let two = cx.open_window(config).unwrap();
+                    let seen = cx.with_window(two, |cx| cx.window().is_visible());
+                    assert_eq!(seen, Some(Some(false)), "its first frame is not drawn");
+                    if !takes {
+                        assert_eq!(system::active(), one, "put there without the keyboard");
+                    }
+                    two
+                });
+                r.settle();
+                let h = r.hwnd(two);
+                assert!(system::visible(h), "{case}");
+                assert_eq!(system::active(), if takes { h } else { one }, "{case}");
+                assert_eq!(r.pane(two).st.maximized, maximized, "{case}");
+                let c = r.cx(two, |cx| cx.content_rect()).unwrap();
+                if maximized {
+                    assert!(c.w >= work.w && c.h >= work.h, "{case} {c:?}");
+                    // It goes back to the place that was saved.
+                    r.cx(two, |cx| cx.toggle_maximize());
+                    r.settle();
+                }
+                let scale = f64::from(r.pane(two).st.scale);
+                let px = |v: f64| (v * scale).round() as i32;
+                let c = r.cx(two, |cx| cx.content_rect()).unwrap();
+                assert_eq!(
+                    (c.x, c.y, c.w as i32, c.h as i32),
+                    (px(40.0), px(60.0), px(320.0), px(240.0)),
+                    "{case}"
+                );
+                r.cx(ONE, move |cx| cx.close_window(two));
+                r.settle();
+                system::activate(one);
+                r.settle();
+            }
+        }
+        // One that does not read is as none.
+        let two = r.open(titled("two").open_at(OpenAt::Saved("x=1".into())));
+        let h = r.hwnd(two);
+        assert!(system::visible(h));
+    });
+}
+
+#[test]
+fn a_first_window_put_back_maximized_by_the_application_takes_no_keyboard_it_was_not_to_have() {
+    plain(|r| {
+        let one = r.hwnd(ONE);
+        let saved = saved(r, true);
+        // Before its first frame, as an application does that reads the place itself.
+        let two = r.cx(ONE, move |cx| {
+            let two = cx.open_window(titled("two").activate(false)).unwrap();
+            let placed = cx.with_window(two, |cx| cx.restore_place(&saved));
+            assert_eq!(placed, Some(true));
+            assert_eq!(system::active(), one);
+            two
+        });
+        r.settle();
+        let h = r.hwnd(two);
+        assert!(system::visible(h) && r.pane(two).st.maximized);
+        assert_eq!(system::active(), one);
+    });
+}
+
+#[test]
+fn a_window_in_the_background_takes_the_keyboard_by_nothing_the_application_does_to_it() {
+    plain(|r| {
+        let one = r.hwnd(ONE);
+        let two = r.open(titled("two").background(true));
+        type Act = fn(&mut Cx<'_, Job>);
+        let acts: [(&str, Act); 8] = [
+            ("maximize", |cx| cx.toggle_maximize()),
+            ("hide", |cx| cx.hide_window()),
+            ("show", |cx| cx.show_window()),
+            ("minimize", |cx| cx.minimize()),
+            ("restore", |cx| cx.restore()),
+            ("to its normal size", |cx| cx.toggle_maximize()),
+            ("hide", |cx| cx.hide_window()),
+            ("show", |cx| cx.show_window()),
+        ];
+        for (what, act) in acts {
+            r.cx(two, act);
+            r.settle();
+            assert_eq!(system::active(), one, "{what}");
+        }
+        let h = r.hwnd(two);
+        assert!(system::visible(h) && !r.pane(two).st.maximized);
+    });
+}
+
 #[test]
 fn a_host_that_keeps_to_one_window_opens_another_after_it_has_closed() {
     staying(|r| {

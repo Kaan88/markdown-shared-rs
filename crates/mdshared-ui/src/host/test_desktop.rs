@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, IsWindowEnabled};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetActiveWindow, IsWindowEnabled, SetActiveWindow,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DestroyWindow, DispatchMessageW, EnumThreadWindows, GW_OWNER, GWL_STYLE,
     GWLP_WNDPROC, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic, IsWindow,
@@ -69,6 +71,12 @@ pub(super) fn minimized(h: isize) -> bool {
 pub(super) fn active() -> isize {
     // SAFETY: no arguments; the answer may be null.
     unsafe { GetActiveWindow() as isize }
+}
+
+/// Gives the keyboard to the window, a visible one of this thread.
+pub(super) fn activate(h: isize) {
+    // SAFETY: as in `enabled`.
+    unsafe { SetActiveWindow(h as HWND) };
 }
 
 /// The window's owner as the system knows it; 0 for none.
