@@ -453,13 +453,8 @@ fn put(window: &Window, config: &Config, owner: Option<(&Window, Option<ScreenRe
             let Some(m) = on else {
                 return;
             };
-            let whole = ScreenRect {
-                x: m.position().x,
-                y: m.position().y,
-                w: m.size().width,
-                h: m.size().height,
-            };
-            inside((i64::from(x), i64::from(y)), size(m.scale_factor()), whole)
+            let work = place::work_area_of(&m);
+            inside((i64::from(x), i64::from(y)), size(m.scale_factor()), work)
         }
         OpenAt::System | OpenAt::Saved(_) => return,
     };

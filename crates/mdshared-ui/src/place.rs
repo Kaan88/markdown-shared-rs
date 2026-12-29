@@ -6,6 +6,7 @@
 //! on the session bus; elsewhere on Wayland [`set`] returns false and the caller can say so.
 
 use mdshared_app::sister::Rect;
+use winit::monitor::MonitorHandle;
 use winit::window::Window;
 
 /// `area` cut into two halves side by side: left, then right. An odd width gives the extra pixel
@@ -26,7 +27,11 @@ pub fn halves(area: Rect) -> (Rect, Rect) {
 /// X11 and Wayland the whole monitor: a panel is not subtracted here, and [`set`] keeps a window
 /// out from under KDE's panels itself.
 pub fn work_area(window: &Window) -> Option<Rect> {
-    let monitor = window.current_monitor()?;
+    Some(work_area_of(&window.current_monitor()?))
+}
+
+/// [`work_area`] of a monitor, for a window that is to go there.
+pub(crate) fn work_area_of(monitor: &MonitorHandle) -> Rect {
     let (at, size) = (monitor.position(), monitor.size());
     let whole = Rect {
         x: at.x,
@@ -34,25 +39,19 @@ pub fn work_area(window: &Window) -> Option<Rect> {
         w: size.width,
         h: size.height,
     };
-    Some(work_of_monitor(window).unwrap_or(whole))
+    work_of_monitor(monitor).unwrap_or(whole)
 }
 
 #[cfg(windows)]
-fn work_of_monitor(window: &Window) -> Option<Rect> {
-    use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-    };
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
-        return None;
-    };
+fn work_of_monitor(monitor: &MonitorHandle) -> Option<Rect> {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+    use winit::platform::windows::MonitorHandleExtWindows;
+    // SAFETY: a record of plain numbers, for which all zero is a value.
     let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-    // SAFETY: `info` is a live MONITORINFO with its size set; the handle is this window's.
-    let ok = unsafe {
-        let monitor = MonitorFromWindow(handle.hwnd.get() as _, MONITOR_DEFAULTTONEAREST);
-        GetMonitorInfoW(monitor, &mut info)
-    };
+    // SAFETY: `info` is a live MONITORINFO with its size set; a handle whose monitor is gone makes
+    // the call answer 0.
+    let ok = unsafe { GetMonitorInfoW(monitor.hmonitor() as _, &mut info) };
     let work = info.rcWork;
     (ok != 0 && work.right > work.left && work.bottom > work.top).then(|| Rect {
         x: work.left,
@@ -66,12 +65,11 @@ fn work_of_monitor(window: &Window) -> Option<Rect> {
 /// in points from the bottom left; winit's monitor is in pixels from the top left, so the frame's
 /// insets on each side are taken off the monitor's rectangle ([`inset`]).
 #[cfg(target_os = "macos")]
-fn work_of_monitor(window: &Window) -> Option<Rect> {
+fn work_of_monitor(monitor: &MonitorHandle) -> Option<Rect> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSScreen;
     use objc2_foundation::{NSNumber, NSString};
     use winit::platform::macos::MonitorHandleExtMacOS;
-    let monitor = window.current_monitor()?;
     let id = monitor.native_id();
     let mtm = MainThreadMarker::new()?;
     let key = NSString::from_str("NSScreenNumber");
@@ -97,7 +95,7 @@ fn work_of_monitor(window: &Window) -> Option<Rect> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn work_of_monitor(_window: &Window) -> Option<Rect> {
+fn work_of_monitor(_monitor: &MonitorHandle) -> Option<Rect> {
     None
 }
 

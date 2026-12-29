@@ -38,7 +38,8 @@ pub enum OpenAt {
     Owner,
     /// In the middle of the work area of the monitor it would open on, or of its owner's.
     Centre,
-    /// Its top-left corner at `(x, y)` on the desktop, in physical screen px.
+    /// Its top-left corner at `(x, y)` on the desktop, in physical screen px. On no monitor at
+    /// all: where the system puts it.
     At { x: i32, y: i32 },
     /// Where a settings value of [`window_state`](crate::window_state) says it was
     /// ([`Cx::restore_place`](super::Cx::restore_place)). One that does not read counts as not

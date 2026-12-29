@@ -202,3 +202,23 @@ fn a_window_opens_over_its_owner_and_a_fixed_one_cannot_be_sized() {
         assert_eq!((c.x, c.y), (40, 60));
     });
 }
+
+#[test]
+fn a_window_asked_for_past_the_edge_is_moved_onto_the_work_area() {
+    plain(|r| {
+        let work = r
+            .cx(ONE, |cx| crate::place::work_area(cx.window()))
+            .unwrap();
+        let (x, y) = (work.x + work.w as i32 - 10, work.y + work.h as i32 - 10);
+        let two = r.open(titled("two").open_at(OpenAt::At { x, y }));
+        let c = r.cx(two, |cx| cx.content_rect()).unwrap();
+        assert_eq!(c.x + c.w as i32, work.x + work.w as i32);
+        assert_eq!(c.y + c.h as i32, work.y + work.h as i32);
+        // The monitor's own work area is the window's.
+        let same = r.cx(ONE, |cx| {
+            let on = cx.window().current_monitor().unwrap();
+            crate::place::work_area_of(&on)
+        });
+        assert_eq!(same, work);
+    });
+}
